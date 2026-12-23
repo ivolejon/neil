@@ -88,7 +88,7 @@ async function run([repoArg, taskPath, configPath], signal) {
   const repo = root.replace(/\n$/, '');
   const { stdout: head } = await git(repo, 'rev-parse', '--verify', 'HEAD^{commit}');
   const base = head.trim();
-  const runDir = await mkdtemp(join(tmpdir(), 'team-runner-'));
+  const runDir = await mkdtemp(join(tmpdir(), 'bassino-'));
   console.log(`Run directory: ${runDir}\nBase commit: ${base}`);
   await writeFile(join(runDir, 'run.json'), JSON.stringify({ repo, base }, null, 2) + '\n');
   const workdirs = Object.fromEntries(roles.map(role => [role, join(runDir, role)]));

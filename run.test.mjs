@@ -30,7 +30,7 @@ async function fixture(t) {
     });
   };
   const artifacts = async () => {
-    const name = (await readdir(dir)).find(name => name.startsWith('team-runner-'));
+    const name = (await readdir(dir)).find(name => name.startsWith('bassino-'));
     assert.ok(name);
     return join(dir, name);
   };

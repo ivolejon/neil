@@ -1,20 +1,20 @@
 # Handoff
 
-Team Runner is a local, harness-agnostic prototype for ordinary coding tasks. It uses Node.js and Git only. Each role runs a configurable non-interactive CLI command in its own temporary checkout: implementation and test planning run in parallel, then a separate reviewer receives the patch and notes. No automatic push, merge, or patch application.
+Bassino is a local, harness-agnostic prototype for ordinary coding tasks. It uses Node.js and Git only. Each role runs a configurable non-interactive CLI command in its own temporary checkout: implementation and test planning run in parallel, then a separate reviewer receives the patch and notes. No automatic push, merge, or patch application.
 
 ## Resume on another computer
 
-Install Node.js 20+ and Git on macOS or Linux. Copy `team-runner.bundle` to the new computer, then run:
+Install Node.js 20+ and Git on macOS or Linux. Copy `bassino.bundle` to the new computer, then run:
 
 ```sh
 mkdir -p ~/development
 cd ~/development
-git clone /path/to/team-runner.bundle team-runner
-cd team-runner
+git clone /path/to/bassino.bundle Bassino
+cd Bassino
 npm test
 ```
 
-The bundle contains Git history, not CLI installations, provider credentials, source repos, or temporary run artifacts. Install and authenticate your chosen agent CLIs separately. Read `README.md` for the adapter contract and `team.pi.example.json` for an example. Checkouts aren't a security sandbox.
+The bundle contains Git history, not CLI installations, provider credentials, source repos, or temporary run artifacts. Install and authenticate your chosen agent CLIs separately. Read `README.md` for the adapter contract and `bassino.pi.example.json` for an example. Checkouts aren't a security sandbox.
 
 ## Verified and next step
 
@@ -27,7 +27,7 @@ A live pilot ran on a disposable repo with one observable change and one edge ca
 
 Findings from the pilot:
 
-- `team.pi.example.json` used `--no-mcp`, which Pi 0.99.2 rejects. Removed.
+- `bassino.pi.example.json` used `--no-mcp`, which Pi 0.99.2 rejects. Removed.
 - OpenCode resolves its project root from `PWD` instead of the process cwd, so role commands that inherit a stale `PWD` see the wrong workspace. The runner now sets `PWD` to the role checkout.
 - OpenCode's read-only reviewer needs explicit `external_directory` access to the run directory to read `implementation.patch` and the notes; the planner should deny external directories.
 - OpenRouter credentials hit a workspace budget cap during setup, so the OpenCode adapter was configured as a custom `opencode-go` provider. Non-interactive text output didn't expose model cost; only wall time was recorded.

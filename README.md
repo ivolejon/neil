@@ -1,4 +1,4 @@
-# Team Runner
+# Bassino
 
 A small local runner for coding agents. No Docker, server, dependencies or harness SDK. Requires Node.js 20+ and Git on macOS or Linux.
 
@@ -7,7 +7,7 @@ A small local runner for coding agents. No Docker, server, dependencies or harne
 Put a goal and acceptance criteria in a Markdown file. The target repository must have at least one commit. Example using Pi (installed and authenticated separately):
 
 ```sh
-node run.mjs /path/to/target-repo /path/to/task.md team.pi.example.json
+node run.mjs /path/to/target-repo /path/to/task.md bassino.pi.example.json
 ```
 
 1. The runner captures `HEAD` and checks it out in three separate temporary repositories. Uncommitted and untracked source files aren't copied. The checkouts are shallow and have no configured remote.
@@ -33,7 +33,7 @@ Separate repositories prevent accidental editing in a shared checkout; they are 
 A live pilot has been run once; see `HANDOFF.md` for results and next steps. To run another one:
 
 1. Make a disposable Git repo with a small function and an existing test command. Write a task with one observable change and one edge case, such as trimming surrounding whitespace while preserving empty input.
-2. Run the same task from the same commit once with a single coding agent and once with the team runner. For the team run, use a second real harness for `test-plan` or `review` to verify that the adapters interoperate. Use the same implementer harness and model in both runs.
+2. Run the same task from the same commit once with a single coding agent and once with Bassino. For the Bassino run, use a second real harness for `test-plan` or `review` to verify that the adapters interoperate. Use the same implementer harness and model in both runs.
 3. Run the same acceptance tests on both patches. Note the wall time, any review findings that changed your decision, and model cost if available. Keep the runner simple until the pilot shows what is missing.
 
 The local runner tests use fake adapters. A mixed-harness pilot with real model providers ran on a disposable repo; see `HANDOFF.md`.
