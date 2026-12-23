@@ -4,335 +4,520 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ivolejon/neil/internal/store"
 )
 
-// UsageMeta identifies the turn that adapter usage belongs to.
+// UsageMeta is the per-turn identity stamped onto usage parsed from an
+// adapter. The runner supplies it so adapter output cannot spoof another
+// agent or turn.
 type UsageMeta struct {
 	Agent string
 	Turn  int
 	At    string
 }
 
-// piUsage mirrors Pi's provider-reported usage object. Pointers preserve the
-// difference between an explicit zero and a value the adapter did not report.
-type piUsage struct {
-	Input      *int64 `json:"input"`
-	Output     *int64 `json:"output"`
-	CacheRead  *int64 `json:"cacheRead"`
-	CacheWrite *int64 `json:"cacheWrite"`
-	Total      *int64 `json:"totalTokens"`
-	Cost       *struct {
-		Input      *float64 `json:"input"`
-		Output     *float64 `json:"output"`
-		CacheRead  *float64 `json:"cacheRead"`
-		CacheWrite *float64 `json:"cacheWrite"`
-		Total      *float64 `json:"total"`
-	} `json:"cost"`
-}
+const (
+	usageSourcePiJSON  = "pi-json"
+	usageSourceFile    = "usage-file"
+	usageSourceUnknown = "unknown"
+	usageModelUnknown  = "unknown"
+)
 
-type piUsageEnvelope struct {
-	Model         string   `json:"model"`
-	ResponseModel string   `json:"responseModel"`
-	Usage         *piUsage `json:"usage"`
-}
+var usageSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
-// CollectAdapterUsage extracts usage for one turn. Pi's JSON stream is
-// authoritative when the agent command runs Pi in JSON mode; otherwise (or
-// when the stream carried no usage) the optional NEIL_USAGE_FILE protocol is
-// read. If neither source reports usage, one explicit source=unknown record is
-// returned so missing data is never mistaken for zero spend.
-func CollectAdapterUsage(agentArgs []string, stdout []byte, usageFile string, meta UsageMeta) []store.UsageRecord {
-	var records []store.UsageRecord
-	if piJSONMode(agentArgs) {
-		records = append(records, parsePiJSONUsage(stdout, meta)...)
+func int64Pointer(value int64) *int64       { return &value }
+func float64Pointer(value float64) *float64 { return &value }
+
+func nonNegativeInt64(value *int64) *int64 {
+	if value == nil || *value < 0 {
+		return nil
 	}
-	if len(records) == 0 && usageFile != "" {
-		if data, err := os.ReadFile(usageFile); err == nil {
-			records = append(records, parseUsageFile(data, meta)...)
+	v := *value
+	return &v
+}
+
+func nonNegativeFloat64(value *float64) *float64 {
+	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || *value < 0 {
+		return nil
+	}
+	v := *value
+	return &v
+}
+
+func cleanUsageModel(model string) string {
+	model = strings.TrimSpace(model)
+	if model == "" || len(model) > 128 || strings.IndexFunc(model, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) >= 0 {
+		return usageModelUnknown
+	}
+	return model
+}
+
+func cleanUsageSource(source, fallback string) string {
+	source = strings.TrimSpace(source)
+	if source == "" || !usageSourcePattern.MatchString(source) {
+		return fallback
+	}
+	return source
+}
+
+func cleanUsageAt(at string) string {
+	at = strings.TrimSpace(at)
+	if at == "" {
+		return ""
+	}
+	if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+		return ""
+	}
+	return at
+}
+
+func stampUsageRecord(record store.UsageRecord, meta UsageMeta, source string) store.UsageRecord {
+	if meta.Agent != "" {
+		record.Agent = meta.Agent
+		record.Slot = meta.Agent
+		record.Account = meta.Agent
+	}
+	if meta.Turn > 0 {
+		record.Turn = meta.Turn
+	}
+	if meta.At != "" {
+		record.At = meta.At
+	} else {
+		record.At = cleanUsageAt(record.At)
+	}
+	if source != "" {
+		record.Source = source
+	} else {
+		record.Source = cleanUsageSource(record.Source, usageSourceFile)
+	}
+	record.Model = cleanUsageModel(record.Model)
+	return record
+}
+
+func decodeJSONValue(data []byte) (any, bool) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	return value, true
+}
+
+func asObject(value any) (map[string]any, bool) {
+	obj, ok := value.(map[string]any)
+	return obj, ok
+}
+
+func asInt64(value any) *int64 {
+	switch v := value.(type) {
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return nonNegativeInt64(&n)
+		}
+		f, err := v.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f != math.Trunc(f) || f > math.MaxInt64 {
+			return nil
+		}
+		n := int64(f)
+		return &n
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v != math.Trunc(v) || v > math.MaxInt64 {
+			return nil
+		}
+		n := int64(v)
+		return &n
+	case int64:
+		return nonNegativeInt64(&v)
+	default:
+		return nil
+	}
+}
+
+func asFloat64(value any) *float64 {
+	switch v := value.(type) {
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil {
+			return nil
+		}
+		return nonNegativeFloat64(&f)
+	case float64:
+		return nonNegativeFloat64(&v)
+	default:
+		return nil
+	}
+}
+
+func firstValue(obj map[string]any, keys ...string) (any, bool) {
+	for _, key := range keys {
+		if value, present := obj[key]; present {
+			return value, true
 		}
 	}
-	if len(records) == 0 {
-		records = []store.UsageRecord{unknownUsage(meta)}
+	return nil, false
+}
+
+func parsePiCost(value any) *float64 {
+	switch v := value.(type) {
+	case map[string]any:
+		if total, present := firstValue(v, "total", "costUsd"); present {
+			return asFloat64(total)
+		}
+		return nil
+	default:
+		return asFloat64(v)
+	}
+}
+
+// applyPiUsageFields maps Pi's usage shape (input/output/cacheRead/cacheWrite/
+// totalTokens/cost.total), and the equivalent flat camelCase schema aliases,
+// onto a UsageRecord. Only present fields are set; missing fields stay nil so
+// they remain unknown rather than becoming zero.
+func applyPiUsageFields(record *store.UsageRecord, obj map[string]any) {
+	if value, present := firstValue(obj, "inputTokens", "input"); present {
+		record.InputTokens = asInt64(value)
+	}
+	if value, present := firstValue(obj, "outputTokens", "output"); present {
+		record.OutputTokens = asInt64(value)
+	}
+	if value, present := firstValue(obj, "cacheReadTokens", "cacheRead"); present {
+		record.CacheReadTokens = asInt64(value)
+	}
+	if value, present := firstValue(obj, "cacheWriteTokens", "cacheWrite"); present {
+		record.CacheWriteTokens = asInt64(value)
+	}
+	if value, present := firstValue(obj, "totalTokens"); present {
+		record.TotalTokens = asInt64(value)
+	}
+	if value, present := firstValue(obj, "costUsd"); present {
+		record.CostUSD = asFloat64(value)
+	}
+	if value, present := firstValue(obj, "cost"); present {
+		if cost := parsePiCost(value); cost != nil {
+			record.CostUSD = cost
+		}
+	}
+}
+
+func parseTimestampMillis(value any) int64 {
+	switch v := value.(type) {
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n
+		}
+		if f, err := v.Float64(); err == nil && f > 0 && f == math.Trunc(f) && f <= math.MaxInt64 {
+			return int64(f)
+		}
+	case float64:
+		if v > 0 && v == math.Trunc(v) && v <= math.MaxInt64 {
+			return int64(v)
+		}
+	case int64:
+		return v
+	}
+	return 0
+}
+
+// ParsePiJSONUsage reads Pi's --mode json event stream (JSONL) and extracts
+// authoritative assistant message_end usage plus compaction summary usage.
+// Streaming message_update records repeat cumulative usage and are ignored so
+// they cannot be double-counted. Non-JSON lines are skipped because stdout may
+// contain adapter noise, but no usage is invented when none is reported.
+func ParsePiJSONUsage(stdout []byte, meta UsageMeta) []store.UsageRecord {
+	records := make([]store.UsageRecord, 0)
+	lastModel := usageModelUnknown
+	for _, raw := range bytes.Split(stdout, []byte{'\n'}) {
+		line := bytes.TrimSuffix(raw, []byte{'\r'})
+		value, ok := decodeJSONValue(line)
+		if !ok {
+			continue
+		}
+		event, ok := asObject(value)
+		if !ok {
+			continue
+		}
+		typ, _ := event["type"].(string)
+		switch typ {
+		case "message_end":
+			message, ok := asObject(event["message"])
+			if !ok {
+				continue
+			}
+			role, _ := message["role"].(string)
+			if role != "assistant" {
+				continue
+			}
+			usageValue, present := message["usage"]
+			if !present || usageValue == nil {
+				continue
+			}
+			usage, ok := asObject(usageValue)
+			if !ok {
+				continue
+			}
+			model := usageModelUnknown
+			if rawModel, ok := message["model"].(string); ok {
+				model = cleanUsageModel(rawModel)
+			}
+			record := store.UsageRecord{Model: model, Source: usageSourcePiJSON}
+			applyPiUsageFields(&record, usage)
+			if meta.At == "" {
+				if millis := parseTimestampMillis(message["timestamp"]); millis > 0 {
+					record.At = time.UnixMilli(millis).UTC().Format(dateFormat)
+				}
+			}
+			record = stampUsageRecord(record, meta, usageSourcePiJSON)
+			records = append(records, record)
+			lastModel = record.Model
+		case "compaction_end":
+			result, ok := asObject(event["result"])
+			if !ok {
+				continue
+			}
+			usageValue, present := result["usage"]
+			if !present || usageValue == nil {
+				continue
+			}
+			usage, ok := asObject(usageValue)
+			if !ok {
+				continue
+			}
+			record := store.UsageRecord{Model: lastModel, Source: usageSourcePiJSON}
+			applyPiUsageFields(&record, usage)
+			record = stampUsageRecord(record, meta, usageSourcePiJSON)
+			records = append(records, record)
+		}
 	}
 	return records
 }
 
-func unknownUsage(meta UsageMeta) store.UsageRecord {
-	return store.UsageRecord{
-		At: meta.At, Agent: meta.Agent, Slot: meta.Agent, Account: meta.Agent,
-		Turn: meta.Turn, Model: "unknown", Source: "unknown",
+func parseUsageFileObject(obj map[string]any, meta UsageMeta) (store.UsageRecord, bool) {
+	record := store.UsageRecord{}
+	recognized := false
+	for _, key := range []string{
+		"inputTokens", "input", "outputTokens", "output",
+		"cacheReadTokens", "cacheRead", "cacheWriteTokens", "cacheWrite",
+		"totalTokens", "costUsd", "cost", "usage",
+	} {
+		if _, present := obj[key]; present {
+			recognized = true
+			break
+		}
 	}
+	for _, key := range []string{"model", "source", "agent", "slot", "account", "turn", "at"} {
+		if _, present := obj[key]; present {
+			recognized = true
+			break
+		}
+	}
+	if !recognized {
+		return store.UsageRecord{}, false
+	}
+	if value, ok := obj["at"].(string); ok {
+		record.At = value
+	}
+	if value, ok := obj["agent"].(string); ok {
+		record.Agent = value
+	}
+	if value, ok := obj["slot"].(string); ok {
+		record.Slot = value
+	}
+	if value, ok := obj["account"].(string); ok {
+		record.Account = value
+	}
+	if value, ok := obj["model"].(string); ok {
+		record.Model = value
+	}
+	if value, ok := obj["source"].(string); ok {
+		record.Source = value
+	}
+	if value, present := obj["turn"]; present {
+		if turn := asInt64(value); turn != nil && *turn > 0 && *turn <= math.MaxInt32 {
+			record.Turn = int(*turn)
+		}
+	}
+	applyPiUsageFields(&record, obj)
+	if nestedValue, present := obj["usage"]; present {
+		if nested, ok := asObject(nestedValue); ok {
+			applyPiUsageFields(&record, nested)
+		}
+	}
+	return stampUsageRecord(record, meta, ""), true
 }
 
-func piJSONMode(args []string) bool {
-	if len(args) == 0 || filepath.Base(args[0]) != "pi" {
+func parseUsageFileValue(value any, meta UsageMeta) []store.UsageRecord {
+	switch v := value.(type) {
+	case map[string]any:
+		if record, ok := parseUsageFileObject(v, meta); ok {
+			return []store.UsageRecord{record}
+		}
+	case []any:
+		records := make([]store.UsageRecord, 0, len(v))
+		for _, element := range v {
+			if obj, ok := asObject(element); ok {
+				if record, ok := parseUsageFileObject(obj, meta); ok {
+					records = append(records, record)
+				}
+			}
+		}
+		return records
+	}
+	return nil
+}
+
+// ParseUsageFile reads the optional NEIL_USAGE_FILE protocol. It accepts one
+// JSON object, a JSON array of objects, or JSON Lines objects. Records may use
+// the shared UsageRecord field names or Pi-style fields (either flat, such as
+// input/output/cacheRead/cacheWrite/totalTokens/cost, or nested under usage).
+// The default source is usage-file; missing numeric fields stay unknown.
+func ParseUsageFile(data []byte, meta UsageMeta) []store.UsageRecord {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if value, ok := decodeJSONValue(trimmed); ok {
+		return parseUsageFileValue(value, meta)
+	}
+	records := make([]store.UsageRecord, 0)
+	for _, raw := range bytes.Split(data, []byte{'\n'}) {
+		line := bytes.TrimSuffix(raw, []byte{'\r'})
+		value, ok := decodeJSONValue(line)
+		if !ok {
+			continue
+		}
+		records = append(records, parseUsageFileValue(value, meta)...)
+	}
+	return records
+}
+
+// piJSONMode reports whether agentArgs invoke Pi in JSON event-stream mode.
+func piJSONMode(agentArgs []string) bool {
+	if len(agentArgs) == 0 || filepath.Base(agentArgs[0]) != "pi" {
 		return false
 	}
-	mode := ""
-	for i := 1; i < len(args); i++ {
-		arg := args[i]
+	for i := 1; i < len(agentArgs); i++ {
+		arg := agentArgs[i]
 		if arg == "--" || arg == "{prompt}" {
 			break
 		}
 		switch {
 		case arg == "--mode":
-			if i+1 < len(args) {
-				mode = args[i+1]
+			if i+1 < len(agentArgs) {
+				if agentArgs[i+1] == "json" {
+					return true
+				}
 				i++
 			}
-		case strings.HasPrefix(arg, "--mode="):
-			mode = strings.TrimPrefix(arg, "--mode=")
+		case arg == "--mode=json":
+			return true
 		}
 	}
-	return mode == "json"
+	return false
 }
 
-func parsePiJSONUsage(stdout []byte, meta UsageMeta) []store.UsageRecord {
-	type message struct {
-		Role          string   `json:"role"`
-		Model         string   `json:"model"`
-		ResponseModel string   `json:"responseModel"`
-		Usage         *piUsage `json:"usage"`
+func sumKnownInt64(left, right *int64) *int64 {
+	if left == nil || right == nil {
+		return nil
 	}
-	type event struct {
-		Type    string   `json:"type"`
-		Message *message `json:"message"`
+	return int64Pointer(*left + *right)
+}
+
+func sumKnownFloat64(left, right *float64) *float64 {
+	if left == nil || right == nil {
+		return nil
 	}
-	// Aggregate per model across the turn's authoritative message_end events.
-	type accumulator struct {
-		model                                       string
-		messages                                    int
-		input, output, cacheRead, cacheWrite, total *int64
-		cost                                        *float64
-		inputSet, outputSet                         bool
-		cacheReadSet, cacheWriteSet                 bool
-		totalSet, costSet                           bool
-	}
-	accumulators := map[string]*accumulator{}
-	var order []string
-	add := func(model string, usage *piUsage) {
-		if usage == nil {
-			return
-		}
-		// A usage object with no numeric fields at all is not reportable usage.
-		if usage.Input == nil && usage.Output == nil && usage.CacheRead == nil && usage.CacheWrite == nil && usage.Total == nil && usage.Cost == nil {
-			return
-		}
-		model = strings.TrimSpace(model)
-		if model == "" {
-			model = "unknown"
-		}
-		acc := accumulators[model]
-		if acc == nil {
-			acc = &accumulator{model: model, inputSet: true, outputSet: true, cacheReadSet: true, cacheWriteSet: true, totalSet: true, costSet: true}
-			accumulators[model] = acc
+	return float64Pointer(*left + *right)
+}
+
+// aggregateUsageByModel combines multiple reported records for the same model
+// into one per-turn record. A metric stays unknown unless every contributing
+// record reported it, so aggregation never fills a missing value with zero.
+func aggregateUsageByModel(records []store.UsageRecord) []store.UsageRecord {
+	order := make([]string, 0, len(records))
+	merged := make(map[string]*store.UsageRecord, len(records))
+	for _, record := range records {
+		model := cleanUsageModel(record.Model)
+		record.Model = model
+		current, ok := merged[model]
+		if !ok {
+			copy := record
+			merged[model] = &copy
 			order = append(order, model)
+			continue
 		}
-		acc.messages++
-		addInt := func(sum **int64, present *bool, value *int64) {
-			if value == nil {
-				*present = false
-				return
-			}
-			if !*present {
-				return
-			}
-			if *sum == nil {
-				v := *value
-				*sum = &v
-			} else {
-				v := **sum + *value
-				*sum = &v
-			}
+		current.InputTokens = sumKnownInt64(current.InputTokens, record.InputTokens)
+		current.OutputTokens = sumKnownInt64(current.OutputTokens, record.OutputTokens)
+		current.CacheReadTokens = sumKnownInt64(current.CacheReadTokens, record.CacheReadTokens)
+		current.CacheWriteTokens = sumKnownInt64(current.CacheWriteTokens, record.CacheWriteTokens)
+		current.TotalTokens = sumKnownInt64(current.TotalTokens, record.TotalTokens)
+		current.CostUSD = sumKnownFloat64(current.CostUSD, record.CostUSD)
+		if current.At == "" {
+			current.At = record.At
 		}
-		addInt(&acc.input, &acc.inputSet, usage.Input)
-		addInt(&acc.output, &acc.outputSet, usage.Output)
-		addInt(&acc.cacheRead, &acc.cacheReadSet, usage.CacheRead)
-		addInt(&acc.cacheWrite, &acc.cacheWriteSet, usage.CacheWrite)
-		addInt(&acc.total, &acc.totalSet, usage.Total)
-
-		var cost *float64
-		if usage.Cost != nil {
-			if usage.Cost.Total != nil {
-				cost = usage.Cost.Total
-			} else if usage.Cost.Input != nil || usage.Cost.Output != nil || usage.Cost.CacheRead != nil || usage.Cost.CacheWrite != nil {
-				sum := 0.0
-				for _, v := range []*float64{usage.Cost.Input, usage.Cost.Output, usage.Cost.CacheRead, usage.Cost.CacheWrite} {
-					if v != nil {
-						sum += *v
-					}
-				}
-				cost = &sum
-			}
+		if current.Agent == "" {
+			current.Agent = record.Agent
 		}
-		if cost == nil {
-			acc.costSet = false
-		} else if acc.costSet {
-			if acc.cost == nil {
-				v := *cost
-				acc.cost = &v
-			} else {
-				v := *acc.cost + *cost
-				acc.cost = &v
-			}
+		if current.Turn == 0 {
+			current.Turn = record.Turn
+		}
+		if current.Source == "" {
+			current.Source = record.Source
 		}
 	}
-
-	for _, line := range bytes.Split(stdout, []byte{'\n'}) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 || line[0] != '{' {
-			continue
-		}
-		var e event
-		if err := json.Unmarshal(line, &e); err != nil || e.Type != "message_end" || e.Message == nil {
-			continue
-		}
-		if e.Message.Role != "assistant" && e.Message.Role != "" {
-			continue
-		}
-		model := e.Message.Model
-		if strings.TrimSpace(model) == "" {
-			model = e.Message.ResponseModel
-		}
-		add(model, e.Message.Usage)
-	}
-
-	records := make([]store.UsageRecord, 0, len(order))
+	out := make([]store.UsageRecord, 0, len(order))
 	for _, model := range order {
-		acc := accumulators[model]
-		record := store.UsageRecord{
-			At: meta.At, Agent: meta.Agent, Slot: meta.Agent, Account: meta.Agent,
-			Turn: meta.Turn, Model: acc.model, Source: "pi-json",
-		}
-		if acc.inputSet {
-			record.InputTokens = acc.input
-		}
-		if acc.outputSet {
-			record.OutputTokens = acc.output
-		}
-		if acc.cacheReadSet {
-			record.CacheReadTokens = acc.cacheRead
-		}
-		if acc.cacheWriteSet {
-			record.CacheWriteTokens = acc.cacheWrite
-		}
-		if acc.totalSet {
-			record.TotalTokens = acc.total
-		}
-		if acc.costSet {
-			record.CostUSD = acc.cost
-		}
-		// If component fields were summed but total was absent everywhere,
-		// leave TotalTokens nil and let store derive it from the components.
-		records = append(records, record)
+		out = append(out, *merged[model])
 	}
-	return records
+	return out
 }
 
-func parseUsageFile(data []byte, meta UsageMeta) []store.UsageRecord {
-	var rawRecords []json.RawMessage
-	dec := json.NewDecoder(bytes.NewReader(data))
-	for {
-		var raw json.RawMessage
-		err := dec.Decode(&raw)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			break
-		}
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 {
-			continue
-		}
-		if raw[0] == '[' {
-			var list []json.RawMessage
-			if json.Unmarshal(raw, &list) == nil {
-				rawRecords = append(rawRecords, list...)
-			}
-			continue
-		}
-		rawRecords = append(rawRecords, raw)
+func unknownUsageRecord(meta UsageMeta) store.UsageRecord {
+	return store.UsageRecord{
+		At:      meta.At,
+		Agent:   meta.Agent,
+		Slot:    meta.Agent,
+		Account: meta.Agent,
+		Turn:    meta.Turn,
+		Model:   usageModelUnknown,
+		Source:  usageSourceUnknown,
 	}
+}
 
+// CollectAdapterUsage selects the adapter usage source for one completed turn
+// and returns per-model records. Pi JSON mode is read from stdout; otherwise
+// (or when Pi emitted no usage) the optional NEIL_USAGE_FILE is read. When no
+// usage is available, one explicit source=unknown record is returned so the
+// missing usage is never interpreted as zero.
+func CollectAdapterUsage(agentArgs []string, stdout []byte, usageFile string, meta UsageMeta) []store.UsageRecord {
 	var records []store.UsageRecord
-	for _, raw := range rawRecords {
-		var env piUsageEnvelope
-		if err := json.Unmarshal(raw, &env); err != nil {
-			continue
-		}
-		var direct store.UsageRecord
-		if err := json.Unmarshal(raw, &direct); err != nil {
-			continue
-		}
-		model := direct.Model
-		if model == "" {
-			model = env.Model
-		}
-		if model == "" {
-			model = env.ResponseModel
-		}
-		usage := env.Usage
-		if usage == nil && (direct.InputTokens != nil || direct.OutputTokens != nil || direct.CacheReadTokens != nil || direct.CacheWriteTokens != nil || direct.TotalTokens != nil) {
-			usage = &piUsage{
-				Input: direct.InputTokens, Output: direct.OutputTokens,
-				CacheRead: direct.CacheReadTokens, CacheWrite: direct.CacheWriteTokens,
-				Total: direct.TotalTokens,
-			}
-		}
-		record := store.UsageRecord{
-			At: meta.At, Agent: meta.Agent, Slot: meta.Agent, Account: meta.Agent,
-			Turn: meta.Turn, Model: model,
-			InputTokens: direct.InputTokens, OutputTokens: direct.OutputTokens,
-			CacheReadTokens: direct.CacheReadTokens, CacheWriteTokens: direct.CacheWriteTokens,
-			TotalTokens: direct.TotalTokens, CostUSD: direct.CostUSD,
-		}
-		if usage != nil {
-			if record.InputTokens == nil {
-				record.InputTokens = usage.Input
-			}
-			if record.OutputTokens == nil {
-				record.OutputTokens = usage.Output
-			}
-			if record.CacheReadTokens == nil {
-				record.CacheReadTokens = usage.CacheRead
-			}
-			if record.CacheWriteTokens == nil {
-				record.CacheWriteTokens = usage.CacheWrite
-			}
-			if record.TotalTokens == nil {
-				record.TotalTokens = usage.Total
-			}
-			if record.CostUSD == nil && usage.Cost != nil {
-				if usage.Cost.Total != nil {
-					record.CostUSD = usage.Cost.Total
-				} else if usage.Cost.Input != nil || usage.Cost.Output != nil || usage.Cost.CacheRead != nil || usage.Cost.CacheWrite != nil {
-					sum := 0.0
-					for _, v := range []*float64{usage.Cost.Input, usage.Cost.Output, usage.Cost.CacheRead, usage.Cost.CacheWrite} {
-						if v != nil {
-							sum += *v
-						}
-					}
-					record.CostUSD = &sum
-				}
-			}
-		}
-		// Records with no numeric usage at all are still retained as explicit
-		// unknown records rather than silently dropped.
-		if record.Model == "" {
-			record.Model = "unknown"
-		}
-		source := direct.Source
-		if source == "" {
-			source = "usage-file"
-		}
-		record.Source = source
-		records = append(records, record)
+	if piJSONMode(agentArgs) {
+		records = ParsePiJSONUsage(stdout, meta)
 	}
-	return records
+	if len(records) == 0 && usageFile != "" {
+		if data, err := os.ReadFile(usageFile); err == nil {
+			records = ParseUsageFile(data, meta)
+		}
+	}
+	if len(records) == 0 {
+		return []store.UsageRecord{unknownUsageRecord(meta)}
+	}
+	return aggregateUsageByModel(records)
 }
