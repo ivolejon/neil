@@ -123,12 +123,12 @@ func TestInstallInteractiveChooser(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	result, err := Install(nil, os.Getenv, strings.NewReader("3\n\n"), &out, true)
+	result, err := Install(nil, os.Getenv, strings.NewReader("\x1b[B\x1b[B \r"), &out, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	prompt := out.String()
-	for _, want := range []string{"[x] Pi", "[x] Claude Code", "[x] OpenCode", "[ ] Codex", "Toggle numbers"} {
+	for _, want := range []string{"[x] Pi", "[x] Claude Code", "[x] OpenCode", "[ ] Codex", "Space toggle"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("missing %q in menu:\n%s", want, prompt)
 		}

@@ -210,7 +210,7 @@ Install `neil` on `PATH` first. Then run:
 neil install
 ```
 
-In a terminal this opens an interactive chooser for **Pi**, **Claude Code**, **OpenCode**, and **Codex / shared Agent Skills**. Each row shows whether the harness was detected and whether its destination is writable. Toggle rows by number (`1 3`), use `a` for all, `n` for none, Enter to install the selected rows, or `q` to cancel. Detected writable harnesses are selected by default; without a terminal, the same detected targets are installed directly.
+In a terminal this opens an interactive chooser for **Pi**, **Claude Code**, **OpenCode**, and **Codex / shared Agent Skills**. Each row shows whether the harness was detected and whether its destination is writable. Move with ↑/↓ (or j/k), toggle with Space, use `a` for all, `n` for none, Enter to install the selected rows, or `q`/Esc to cancel. Detected writable harnesses are selected by default; without a terminal, the same detected targets are installed directly.
 
 Targets differ by harness capability:
 

@@ -10,9 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/ivolejon/neil"
 )
@@ -21,6 +19,7 @@ const usage = `Usage:
   neil install [TARGETS...] [--pi-dir <path>] [--skills-dir <path>] [--force]
 
 With a terminal and no targets, shows an interactive chooser.
+Use arrow keys or j/k to move, Space to toggle, a/n for all/none, Enter install, q cancel.
 Targets:
   pi         Pi extension and skill (~/.pi/agent/extensions/neil.ts, ~/.pi/agent/skills/neil/SKILL.md)
   claude     Claude Code skill (~/.claude/skills/neil/SKILL.md)
@@ -270,21 +269,109 @@ func (c config) writable(id string) bool {
 	return true
 }
 
+func (c config) shortPath(path string) string {
+	if path == c.home {
+		return "~"
+	}
+	if strings.HasPrefix(path, c.home+string(os.PathSeparator)) {
+		return "~" + path[len(c.home):]
+	}
+	return path
+}
+
 func (c config) pathSummary(id string) string {
-	var paths []string
-	seen := make(map[string]bool)
-	for _, s := range c.specs(id) {
-		if !seen[s.path] {
-			seen[s.path] = true
-			paths = append(paths, s.path)
+	switch id {
+	case "pi":
+		return c.shortPath(c.piRoot())
+	case "claude":
+		return c.shortPath(filepath.Join(c.claudeRoot(), "skills"))
+	case "opencode":
+		return c.shortPath(filepath.Join(c.openCodeRoot(), "skills"))
+	default:
+		return c.shortPath(c.skillRoot())
+	}
+}
+
+type menuKey int
+
+const (
+	keyNone menuKey = iota
+	keyUp
+	keyDown
+	keySpace
+	keyEnter
+	keyCancel
+	keyAll
+	keyClear
+)
+
+func readMenuKey(r *bufio.Reader) (menuKey, error) {
+	b, err := r.ReadByte()
+	if err != nil {
+		return keyNone, err
+	}
+	switch b {
+	case 3, 'q', 'Q':
+		return keyCancel, nil
+	case ' ':
+		return keySpace, nil
+	case '\r', '\n':
+		return keyEnter, nil
+	case 'a', 'A':
+		return keyAll, nil
+	case 'n', 'N':
+		return keyClear, nil
+	case 'k':
+		return keyUp, nil
+	case 'j':
+		return keyDown, nil
+	case 27:
+		// Escape alone cancels; an escape sequence starting with [ or O is an arrow.
+		if r.Buffered() == 0 {
+			return keyCancel, nil
+		}
+		first, err := r.ReadByte()
+		if err != nil {
+			return keyCancel, nil
+		}
+		if first != '[' && first != 'O' {
+			return keyNone, nil
+		}
+		if r.Buffered() == 0 {
+			return keyNone, nil
+		}
+		second, err := r.ReadByte()
+		if err != nil {
+			return keyNone, nil
+		}
+		switch second {
+		case 'A':
+			return keyUp, nil
+		case 'B':
+			return keyDown, nil
+		default:
+			return keyNone, nil
 		}
 	}
-	return strings.Join(paths, ", ")
+	return keyNone, nil
 }
 
 func chooseTargets(c config, in io.Reader, out io.Writer) ([]string, error) {
 	if in == nil || out == nil {
 		return nil, errors.New("interactive install requires input and output")
+	}
+	var restore func()
+	if f, ok := in.(*os.File); ok && IsTerminal(f) {
+		if r, err := makeRaw(f); err == nil {
+			restore = r
+			defer restore()
+		}
+	}
+	color := false
+	if f, ok := out.(*os.File); ok && IsTerminal(f) {
+		color = true
+		fmt.Fprint(out, "\x1b[?1049h\x1b[?25l")
+		defer fmt.Fprint(out, "\x1b[?25h\x1b[?1049l")
 	}
 	ids := []string{"pi", "claude", "opencode", "codex"}
 	selected := make(map[string]bool)
@@ -293,13 +380,19 @@ func chooseTargets(c config, in io.Reader, out io.Writer) ([]string, error) {
 			selected[id] = true
 		}
 	}
-	reader := bufio.NewReader(in)
-	for {
-		fmt.Fprintln(out, "Install Neil for")
+	cursor := 0
+	notice := ""
+	rendered := 0
+	render := func() {
+		lines := []string{"Install Neil for"}
 		for i, id := range ids {
 			mark := "[ ]"
 			if selected[id] {
 				mark = "[x]"
+			}
+			cursorMark := "  "
+			if i == cursor {
+				cursorMark = ">"
 			}
 			var notes []string
 			if !c.detected(id) {
@@ -312,21 +405,58 @@ func chooseTargets(c config, in io.Reader, out io.Writer) ([]string, error) {
 			if len(notes) > 0 {
 				note = " (" + strings.Join(notes, ", ") + ")"
 			}
-			fmt.Fprintf(out, "  %d. %s %s — %s%s\n", i+1, mark, c.label(id), c.pathSummary(id), note)
+			line := fmt.Sprintf("%s %d. %s %s — %s%s", cursorMark, i+1, mark, c.label(id), c.pathSummary(id), note)
+			if color && i == cursor {
+				line = "\x1b[1m" + line + "\x1b[0m"
+			}
+			lines = append(lines, line)
 		}
-		fmt.Fprint(out, "Toggle numbers (e.g. 1 3), 'a' all, 'n' none, Enter install, q cancel: ")
-		line, err := reader.ReadString('\n')
-		line = strings.TrimSpace(line)
-		if err != nil && line == "" {
+		lines = append(lines, notice, "↑/↓ or j/k move · Space toggle · a all · n none · Enter install · q cancel")
+		if color {
+			fmt.Fprint(out, "\x1b[2J\x1b[H"+strings.Join(lines, "\n"))
+			rendered = len(lines)
+		} else if rendered == 0 {
+			fmt.Fprint(out, strings.Join(lines, "\n"))
+			rendered = len(lines)
+		}
+	}
+	reader := bufio.NewReader(in)
+	for {
+		render()
+		key, err := readMenuKey(reader)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				fmt.Fprintln(out)
+				return nil, nil
+			}
+			return nil, err
+		}
+		switch key {
+		case keyUp:
+			cursor = (cursor - 1 + len(ids)) % len(ids)
+			notice = ""
+		case keyDown:
+			cursor = (cursor + 1) % len(ids)
+			notice = ""
+		case keySpace:
+			selected[ids[cursor]] = !selected[ids[cursor]]
+			notice = ""
+		case keyAll:
+			for _, id := range ids {
+				selected[id] = true
+			}
+			notice = ""
+		case keyClear:
+			for _, id := range ids {
+				delete(selected, id)
+			}
+			notice = ""
+		case keyCancel:
 			fmt.Fprintln(out)
 			return nil, nil
-		}
-		if line == "q" || line == "quit" {
-			return nil, nil
-		}
-		if line == "" {
+		case keyEnter:
 			if len(selected) == 0 {
-				fmt.Fprintln(out, "Select at least one target.")
+				notice = "Select at least one target with Space."
 				continue
 			}
 			var chosen []string
@@ -335,34 +465,8 @@ func chooseTargets(c config, in io.Reader, out io.Writer) ([]string, error) {
 					chosen = append(chosen, id)
 				}
 			}
+			fmt.Fprintln(out)
 			return chosen, nil
-		}
-		if line == "a" || line == "all" {
-			for _, id := range ids {
-				selected[id] = true
-			}
-			continue
-		}
-		if line == "n" || line == "none" {
-			for _, id := range ids {
-				delete(selected, id)
-			}
-			continue
-		}
-		fields := strings.FieldsFunc(line, func(r rune) bool { return !unicode.IsDigit(r) })
-		changed := false
-		for _, field := range fields {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(ids) {
-				fmt.Fprintf(out, "Invalid choice %q; use numbers 1-%d.\n", field, len(ids))
-				continue
-			}
-			id := ids[n-1]
-			selected[id] = !selected[id]
-			changed = true
-		}
-		if !changed {
-			fmt.Fprintln(out, "Enter numbers from the list, 'a', 'n', 'q', or press Enter to install.")
 		}
 	}
 }
