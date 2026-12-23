@@ -59,7 +59,7 @@ func parseConfig(data []byte) (config, error) {
 	if len(c.Agent) == 0 || c.Agent[0] == "" || c.Agent[0] == "{prompt}" {
 		return c, argError
 	}
-	timeout, err := integer("timeoutSeconds", 300, 1, 86400)
+	timeout, err := integer("timeoutSeconds", 3600, 1, 86400)
 	if err != nil {
 		return c, err
 	}

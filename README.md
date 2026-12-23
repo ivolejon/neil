@@ -76,7 +76,7 @@ neil run /path/to/repo "Update docs"    # explicit repo + prompt
 neil run /path/to/repo task.md neil.pi.example.json  # explicit files
 ```
 
-On success Neil prints `Branch: chore/neil-…` by default, review commands, and the dashboard command. It leaves your current checkout untouched and never pushes. A more detailed task file can include acceptance criteria and commands, for example:
+For a prompt/quickstart run, Neil automatically starts a detached local dashboard and prints `Dashboard: http://127.0.0.1:…/`. It stays available for live viewing and replay after the command exits. On success it prints `Branch: chore/neil-…` by default, review commands, and the `neil dashboard <run-directory>` command for replay. It leaves your current checkout untouched and never pushes. A more detailed task file can include acceptance criteria and commands, for example:
 
 ```markdown
 # Add a `--version` flag
@@ -141,7 +141,7 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | --- | --- |
 | `maxAgents` | Optional concurrent active-agent cap (omit for default 10; range 1–256, at least 2 with peer review). Counts initial agents and onboarded recruits until retirement, including idle agents. |
 | `maxTurnsPerAgent` | Maximum turns for each agent (default 4; 1–1000). Reaching the limit ends the identity. |
-| `timeoutSeconds` / `runTimeoutSeconds` | Time limit for one turn / the whole run. |
+| `timeoutSeconds` / `runTimeoutSeconds` | Time limit for one turn (default 3600 seconds) / the whole run. |
 | `wakeStaggerSeconds` | Delay between starts within a round. |
 | `claimTtlSeconds` | How long a claim is visible as active. |
 | `peerReview` | Whether a peer must approve before merge (`true` by default). |

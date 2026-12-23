@@ -77,6 +77,15 @@ func fakeGitRepo(t *testing.T) string {
 	return root
 }
 
+func fakeExecutable(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "neil")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$1\" = dashboard ]; then echo http://127.0.0.1:12345/; fi\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestNaturalPromptRunUsesGeneratedConfig(t *testing.T) {
 	repo := fakeGitRepo(t)
 	fakeBin := t.TempDir()
@@ -90,7 +99,7 @@ func TestNaturalPromptRunUsesGeneratedConfig(t *testing.T) {
 	t.Setenv("PI_MODEL", "")
 	t.Setenv("PI_PROVIDER", "")
 	var out bytes.Buffer
-	if err := RunPrompt(context.Background(), []string{"--repo", repo, "Do", "the", "thing"}, &out, os.Args[0], t.TempDir(), os.Getenv); err != nil {
+	if err := RunPrompt(context.Background(), []string{"--repo", repo, "Do", "the", "thing"}, &out, fakeExecutable(t), t.TempDir(), os.Getenv); err != nil {
 		t.Fatalf("RunPrompt: %v\n%s", err, out.String())
 	}
 	data, err := os.ReadFile(marker)
@@ -100,8 +109,8 @@ func TestNaturalPromptRunUsesGeneratedConfig(t *testing.T) {
 	if !strings.Contains(string(data), "Do the thing") {
 		t.Fatalf("prompt did not reach agent: %s", data)
 	}
-	if !strings.Contains(out.String(), "temporary Pi config") {
-		t.Fatalf("did not explain generated config: %s", out.String())
+	if !strings.Contains(out.String(), "temporary Pi config") || !strings.Contains(out.String(), "Dashboard: http://127.0.0.1:") {
+		t.Fatalf("did not print generated config/dashboard URL: %s", out.String())
 	}
 }
 
@@ -120,7 +129,7 @@ func TestQuickstartAndDoctor(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var out bytes.Buffer
-	if err := Quickstart(context.Background(), []string{repo}, strings.NewReader("Do quick work\n\n\n"), &out, os.Args[0], t.TempDir(), os.Getenv); err != nil {
+	if err := Quickstart(context.Background(), []string{repo}, strings.NewReader("Do quick work\n\n\n"), &out, fakeExecutable(t), t.TempDir(), os.Getenv); err != nil {
 		t.Fatalf("Quickstart: %v\n%s", err, out.String())
 	}
 	if data, err := os.ReadFile(marker); err != nil || !strings.Contains(string(data), "Do quick work") {
