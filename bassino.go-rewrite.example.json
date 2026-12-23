@@ -1,0 +1,11 @@
+{
+  "workers": 4,
+  "agent": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
+  "timeoutSeconds": 600,
+  "maxTurnsPerSlot": 12,
+  "runTimeoutSeconds": 14400,
+  "wakeStaggerSeconds": 5,
+  "claimTtlSeconds": 3600,
+  "checks": "go test ./...",
+  "peerReview": true
+}

@@ -42,8 +42,31 @@ Decisions taken for the worker model:
 - Board notes and messages are delivered at turn boundaries in this version. Mid-turn delivery waits for a harness session or hook layer.
 - `jobctl` is not used by Bassino or by its test workflow.
 
-Next steps:
+The JS baseline is frozen: 12 tests pass and cover the worker model, CLI, peer review, merge checks, replacement generations, timeouts, board, messages, snapshots and identities. A live pilot with real models has not been run yet.
+
+## Rewrite on another computer
+
+The Go rewrite is planned to run on a different computer. Prepare that machine with Git, Go 1.23+ and the chosen agent CLI installed and authenticated.
+
+1. Transfer this repository either by cloning the private GitHub repo (`https://github.com/ivolejon/bassino`) or by copying `/root/development/bassino.bundle` and running `git clone /path/to/bassino.bundle Bassino`.
+2. Run `cd Bassino && npm test` on the new computer to confirm the JS baseline.
+3. Make a disposable clone of Bassino for the rewrite run so the source checkout stays untouched:
+
+   ```sh
+   git clone Bassino /tmp/bassino-go-rewrite
+   ```
+
+4. From the Bassino checkout, run the JS runner against that disposable clone, using the rewrite task and example config:
+
+   ```sh
+   node run.mjs /tmp/bassino-go-rewrite docs/go-rewrite-task.md bassino.go-rewrite.example.json
+   ```
+
+   `docs/go-rewrite-task.md` is the task spec. It asks for a Go implementation alongside the untouched JS reference, matching CLI and on-disk behavior, with no Node runtime requirement in Go tests. `bassino.go-rewrite.example.json` sets `checks` to `go test ./...` and gives the run a larger turn and wall-clock budget.
+
+5. Inspect the printed run directory, especially `implementation.patch`, `shared/board.jsonl`, `shared/reviews.jsonl` and turn logs. Apply the patch to a checkout at the reported base, then run `go build ./...`, `go vet ./...`, `go test ./...` and `go test -race ./...` before replacing the JS tree.
+
+Other next steps after the rewrite:
 
 1. Run a live pilot of the worker model with 2-4 Pi workers on a disposable repo, including a task with a subtle behavioral edge case. Compare wall time, board notes, review findings, merges and final patch with a solo worker.
-2. Dogfooding test: point the worker model at a disposable clone of Bassino itself and ask it to rewrite the project in Go as a bounded task. Keep the JS implementation and its tests as the behavioral spec, install the Go toolchain first, and inspect the resulting patch before replacing the JS tree.
-3. Keep the CLI and file-based board as the messaging layer. Bassino does not use MCP. A2A is only a later option if workers ever run remotely, and ACP only if persistent harness sessions or mid-turn notices become necessary.
+2. Keep the CLI and file-based board as the messaging layer. Bassino does not use MCP. A2A is only a later option if workers ever run remotely, and ACP only if persistent harness sessions or mid-turn notices become necessary.

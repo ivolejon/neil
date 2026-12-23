@@ -121,7 +121,7 @@ test('two workers claim, review, merge and produce a combined patch', async t =>
     }
     console.log(slot + ' merged=' + merged);
   `;
-  await run({ workers: 2, agent: node(worker), maxTurnsPerSlot: 4, peerReview: true });
+  await run({ workers: 2, agent: node(worker), maxTurnsPerSlot: 4, peerReview: true, wakeStaggerSeconds: 0.01 });
   const runDir = await artifacts();
   const patch = await readFile(join(runDir, 'implementation.patch'), 'utf8');
   assert.match(patch, /\+worker1/);
@@ -237,6 +237,39 @@ test('a retiring worker gets a replacement generation with the board snapshot', 
   const board = await readFile(join(runDir, 'shared', 'board.jsonl'), 'utf8');
   assert.match(board, /replacement worker1-g2 ran/);
   assert.match(board, /"type":"RETIRE"/);
+});
+
+test('a single worker merges without peer review when peerReview is disabled', async t => {
+  const { repo, run, artifacts } = await fixture(t);
+  const worker = `
+    const fs = require('node:fs');
+    const { execFileSync } = require('node:child_process');
+    const bassino = (...args) => execFileSync('bassino', args, { encoding: 'utf8' });
+    const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
+    git('fetch', 'origin', 'main');
+    git('checkout', '-b', 'single/work', 'origin/main');
+    fs.writeFileSync('single.txt', 'single\\n');
+    git('add', '-A');
+    git('commit', '-m', 'single: add single.txt');
+    git('push', 'origin', 'single/work');
+    bassino('merge', 'single/work');
+    bassino('board', 'write', 'PATCH_SUMMARY', 'files=single.txt | idea=add single | evidence=node --test passes', '--delegation', 'single');
+    bassino('retire', '--reason', 'single merged');
+    console.log('single merged');
+  `;
+  await run({
+    workers: 1,
+    agent: node(worker),
+    maxTurnsPerSlot: 1,
+    peerReview: false,
+    checks: 'node --test',
+    wakeStaggerSeconds: 0.01,
+  });
+  const runDir = await artifacts();
+  const patch = await readFile(join(runDir, 'implementation.patch'), 'utf8');
+  assert.match(patch, /\+single/);
+  assert.match(patch, /single\.txt/);
+  assert.equal(await readFile(join(repo, 'greeting.txt'), 'utf8'), 'uncommitted source edit\n');
 });
 
 test('times out a worker, keeps diagnostics and leaves the source repo alone', async t => {
