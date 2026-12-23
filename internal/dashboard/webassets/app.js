@@ -69,7 +69,8 @@ function prepare(snapshot) {
     const record = JSON.stringify([e.at, e.slot, e.account, e.kind, e.label]);
     const occurrence = occurrences.get(record) || 0;
     occurrences.set(record, occurrence + 1);
-    return { ...e, time: stamp(e.at), markerKey: `${record}:${occurrence}` };
+    const acks = Array.isArray(e.acks) ? e.acks.map(a => ({ ...a, at: a.at ? stamp(a.at) : NaN })) : [];
+    return { ...e, acks, time: stamp(e.at), markerKey: `${record}:${occurrence}` };
   });
   let end = Math.max(start, Number.isFinite(finished) ? finished : observed);
   for (const i of identities) {
@@ -82,6 +83,20 @@ function prepare(snapshot) {
   }
   for (const e of events) if (Number.isFinite(e.time)) end = Math.max(end, e.time);
   return { ...snapshot, start, end, finished, identities, turns, events };
+}
+
+function teamCounts(identities, turns, at) {
+  const seen = new Set();
+  const retired = new Set();
+  for (const i of identities) {
+    if (i.at > at || !Number.isFinite(i.at)) continue;
+    const key = identityKey(i.slot, i.account);
+    seen.add(key);
+    if (i.retired <= at) retired.add(key);
+  }
+  // Older runs can have turn records without the corresponding identity log.
+  for (const t of turns) if (t.at <= at) seen.add(identityKey(t.slot, t.account));
+  return { active: seen.size - retired.size, total: seen.size };
 }
 
 function refreshChoices() {
@@ -324,6 +339,44 @@ function renderLanes(identities, turns, events) {
   positionEventPopover();
 }
 
+function ackSummary(event, at) {
+  const acks = event.acks || [];
+  const delivered = acks.filter(a => Number.isFinite(a.at) && a.at <= at);
+  const protocol = event.protocol || (event.to === 'team' ? 'broadcast' : 'a2a');
+  if (protocol === 'broadcast') {
+    return {
+      state: acks.length === 0 ? 'none' : delivered.length === acks.length ? 'acked' : delivered.length ? 'partial' : 'pending',
+      text: acks.length ? `Ack ${delivered.length}/${acks.length}` : 'No recipients',
+    };
+  }
+  const recipientName = event.to || (event.label || '').replace(/^To /, '');
+  const ack = delivered.find(a => a.account === recipientName);
+  return { state: ack ? 'acked' : 'pending', text: ack ? 'Acked' : 'Pending ack' };
+}
+
+function messageMeta(event, time) {
+  const meta = node('div', 'entry-meta message-meta');
+  const route = node('span', 'message-route');
+  const sender = node('span', 'message-agent');
+  sender.append(node('span', 'agent-mark'), node('span', '', event.account || event.slot || 'Run'));
+  const recipientName = event.to || event.label.replace(/^To /, '');
+  route.append(sender, node('span', 'message-arrow', '→'), node('span', 'message-agent message-recipient', recipientName));
+  const protocol = event.protocol || (recipientName === 'team' ? 'broadcast' : 'a2a');
+  const protocolPill = node('span', 'msg-pill protocol', protocol);
+  protocolPill.dataset.protocol = protocol;
+  protocolPill.title = protocol === 'broadcast' ? 'Team broadcast message' : 'Direct agent-to-agent message';
+  const acks = event.acks || [];
+  const ack = ackSummary(event, position);
+  const ackPill = node('span', 'msg-pill ack-pill');
+  ackPill.dataset.ack = ack.state;
+  ackPill.textContent = ack.text;
+  const statusLines = acks.map(a => `${a.account}: ${Number.isFinite(a.at) && a.at <= position ? `delivered in next turn at ${clock(a.at)}` : 'not yet delivered in a recorded turn'}`);
+  ackPill.title = 'Ack means included in the recipient\'s next recorded turn' + (statusLines.length ? ` · ${statusLines.join(' · ')}` : '');
+  if (event.messageId) meta.title = `${event.messageId} · ${event.at}`;
+  meta.append(route, protocolPill, ackPill, time);
+  return meta;
+}
+
 function renderEvents(events) {
   for (const [kind, title, noEvents] of eventKinds()) {
     const group = events.filter(e => e.kind === kind).reverse();
@@ -335,15 +388,17 @@ function renderEvents(events) {
       const heading = node('h3', '', title);
       heading.id = `heading-${kind}`;
       section.setAttribute('aria-labelledby', heading.id);
+      const note = kind === 'message' ? node('p', 'muted panel-note', 'Sender → recipient. a2a is direct, broadcast is to the team. Ack means delivered in the recipient\'s next recorded turn.') : null;
       section.append(heading);
+      if (note) section.append(note);
       $('events').append(section);
-      panel = { section, heading };
+      panel = { section, heading, note };
       panels.set(kind, panel);
     }
     panel.signature = signature;
     panel.heading.replaceChildren(document.createTextNode(title), node('span', 'chip', group.length));
     if (!group.length) {
-      panel.section.replaceChildren(panel.heading, empty(`${noEvents} for this selection at this point.`));
+      panel.section.replaceChildren(panel.heading, ...(panel.note ? [panel.note] : []), empty(`${noEvents} for this selection at this point.`));
       panel.list = null;
       continue;
     }
@@ -353,11 +408,15 @@ function renderEvents(events) {
     for (const event of group) {
       const entry = node('li', 'entry');
       if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
-      const meta = node('div', 'entry-meta');
       const time = node('time', 'mono', clock(event.time));
       time.dateTime = event.at;
       time.title = event.at;
-      meta.append(node('strong', '', event.label), node('span', '', event.account || event.slot || 'Run'), time);
+      let meta;
+      if (event.kind === 'message') meta = messageMeta(event, time);
+      else {
+        meta = node('div', 'entry-meta');
+        meta.append(node('strong', '', event.label), node('span', '', event.account || event.slot || 'Run'), time);
+      }
       entry.append(meta);
       if (event.text) entry.append(node('p', 'entry-text', event.text));
       list.append(entry);
@@ -368,25 +427,34 @@ function renderEvents(events) {
       panel.list.replaceChildren(...list.childNodes);
       panel.list.scrollTop = scroll;
     } else {
-      panel.section.replaceChildren(panel.heading, list);
+      panel.section.replaceChildren(panel.heading, ...(panel.note ? [panel.note] : []), list);
       panel.list = list;
     }
+  }
+}
+
+function runStatusText(run, position) {
+  if (position < run.finished) return 'Before recorded finish';
+  switch (run.status) {
+    case 'running': return 'Run marked running';
+    case 'failed': return 'Run failed';
+    case 'completed': return run.resultBranch ? `Run completed · Branch: ${run.resultBranch}` : 'Run completed';
+    default: return 'Run state unknown';
   }
 }
 
 function render() {
   const { start, end, finished } = run;
   $('run-name').textContent = run.name || 'Agent activity';
+  const limitLabel = run.agentLimitMode === 'concurrent' ? 'concurrent agent limit' : 'lifetime agent budget';
   const team = run.initialAgents
-    ? `${run.initialAgents} initial · ${run.maxAgents} lifetime agent budget`
+    ? `${run.initialAgents} initial · ${run.maxAgents} ${limitLabel}`
     : `${run.workers} configured ${run.workers === 1 ? 'slot' : 'slots'}`;
   $('run-meta').textContent = `Local run · read-only · ${team}${run.base ? ` · base ${run.base.slice(0, 12)}` : ''}`;
   $('run-meta').title = run.base || '';
   const status = $('run-status');
   status.dataset.state = position < finished ? 'historical' : run.status;
-  status.textContent = position < finished ? 'Before recorded finish' : ({
-    running: 'Run marked running', completed: 'Run completed', failed: 'Run failed',
-  })[run.status] || 'Run state unknown';
+  status.textContent = runStatusText(run, position);
   $('mode').textContent = follow ? 'Following latest' : playing ? 'Playing replay' : 'Replay paused';
   $('play').textContent = playing ? 'Pause replay' : 'Play replay';
   $('play').disabled = end === start;
@@ -401,8 +469,8 @@ function render() {
   const identities = run.identities.filter(i => i.at <= position && inFocus(i));
   const turns = run.turns.filter(t => t.at <= position && inFocus(t));
   const events = run.events.filter(e => e.time <= position && inFocus(e));
-  const agents = new Set([...turns, ...identities].map(r => identityKey(r.slot, r.account)));
-  const metrics = [['Recorded agents', agents.size], ['Turns started', turns.length],
+  const { active, total } = teamCounts(run.identities, run.turns, position);
+  const metrics = [['Team active at selected time', active], ['Team total by selected time', total], ['Turns started', turns.length],
     ['Failed turns', turns.filter(t => turnState(t)[0] === 'failed').length],
     ...eventKinds().map(([kind, title]) => [title, events.filter(e => e.kind === kind).length])];
   $('metrics').replaceChildren(...metrics.map(([label, count]) => {

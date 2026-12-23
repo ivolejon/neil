@@ -1,8 +1,8 @@
 # neil
 
-**Neil turns a coding task into a patch by letting a team of agents organize its own work.**
+**Neil lets a team of agents organize its own work and delivers the result as a local Git branch.**
 
-You provide a Git repository and a task. Agents share the same goal, choose what to tackle, and review each other's changes. Neil starts their turns, enforces the merge rules, and collects the work that landed into one patch for you to review.
+You provide a Git repository and a task. Agents share the same goal, choose what to tackle, and review each other's changes. Neil starts their turns, enforces the merge rules, and publishes what landed for you to review.
 
 [Quickstart](#quickstart) · [Agent commands](#follow-one-change-through-the-team) · [How Neil runs the team](#how-neil-runs-the-team) · [Run results](#inspect-the-result)
 
@@ -45,13 +45,13 @@ You'll need **Go 1.23 or newer**, **Git**, and an agent CLI on macOS or Linux. T
    - Add a regression test for the flag and run `go test ./...`.
    ```
 
-3. **Run the team.** Replace the target path with your project. The example starts two agents, requires peer review, and runs `go test ./...` before each merge. `maxAgents` limits how many agents can join over the whole run. For other projects, copy [the config](neil.pi.example.json) and set `checks` to that project's test command.
+3. **Run the team.** Replace the target path with your project. The example starts two agents, requires peer review, and runs `go test ./...` before each merge. `maxAgents` defaults to 10 and caps how many agents can be active at once, including agents waiting for another turn. For other projects, copy [the config](neil.pi.example.json) and set `checks` to that project's test command.
 
    ```sh
    ./neil run /path/to/target-repo task.md neil.pi.example.json
    ```
 
-   Neil prints the run directory and starting commit when it starts. At the end it prints the patch path when export succeeds.
+   Neil prints the run directory and starting commit when it starts. On success it prints `Branch: chore/neil-…` by default. It leaves your current checkout as-is.
 
 ## Follow one change through the team
 
@@ -74,7 +74,7 @@ A review is tied to a specific commit. If the branch changes, request a new revi
 
 ### Where the work lives
 
-Neil captures the target repository's committed `HEAD` as the **base** and creates a local team repository at that commit. Every agent gets a separate checkout whose Git `origin` points to the team repository. At the end, Neil diffs the base against team `main` to produce the patch.
+Neil captures the target repository's committed `HEAD` as the **base** and creates a local team repository at that commit. Every agent gets a separate checkout whose Git `origin` points to the team repository. After a successful run, Neil publishes the exact tip of team `main` to a new local branch in the target repository.
 
 ```mermaid
 flowchart LR
@@ -83,7 +83,7 @@ flowchart LR
     Team <-->|Clone, fetch, push branches| A2["agent-2 checkout"]
     A1 <-->|Read and write| Shared["Board, messages, reviews"]
     A2 <-->|Read and write| Shared
-    Team -->|Diff base to team main| Patch["implementation.patch"]
+    Team -->|Publish exact main tip on success| Result["New local branch in target repository"]
 ```
 
 ### Agents, turns, and recruitment
@@ -92,10 +92,12 @@ An **agent** has a stable identity such as `agent-1`, with its own checkout, inb
 
 1. **Start the team.** Neil starts two agents when peer review is on, one when it is off. Each receives the goal, its identity, the current team `main` commit, and shared context.
 2. **Wake agents with new context.** In later rounds, an eligible agent wakes when it has unread board notes or messages. Agents can end a turn while waiting for a peer and pick up again when they receive new context.
-3. **Process recruitment between rounds.** An active agent can request help with a concrete task. Queuing a request is not approval: Neil processes requests in recorded order after the round, subject to the lifetime agent budget. An accepted recruit receives its delegated task, the source agent's identity, and shared context in its first turn, even if the source agent retired.
-4. **Keep identities separate.** Retirement does not return budget or trigger a replacement. Neil never reuses an identity, and a recruit does not inherit anyone's inbox. Record handoffs on the board or in Git.
+3. **End identities when they retire or run out of turns.** An agent can explicitly retire with a reason; Neil also records retirement when an agent reaches `maxTurnsPerAgent`. A retirement frees room for recruitment only after the current round has drained, so a recruit cannot start while the retiring agent's process is still running.
+4. **Process recruitment between rounds.** An active agent can explicitly request help with `neil recruit`. Queuing is not approval: after the round drains, Neil processes requests in recorded order, rejecting any it cannot accommodate within the active-agent cap. Requests are not deferred. An accepted recruit receives its task, the source agent's identity, and shared context in its first turn, even if the source agent retired.
 
-A run completes when there are no eligible agents to wake and no accepted recruits waiting for a first turn. If a turn fails or the run times out, Neil stops scheduling work. It still attempts to save the patch for work already merged, records the failure in `run.json`, and exits nonzero.
+For example, with `maxAgents: 3`, agents `agent-1` through `agent-3` can all be active, even if some are waiting for new context. Once `agent-2` retires and the round drains, a queued request can bring in `agent-4`: three active agents, four total. Retirement alone never triggers recruitment. Neil never reuses an identity, and a recruit does not inherit anyone's inbox. Record handoffs on the board or in Git.
+
+A run completes when there are no eligible agents to wake and no accepted recruits waiting for a first turn. If a turn fails or the run times out, Neil stops scheduling work. It records the failure in `run.json` and exits nonzero without publishing a branch. If you explicitly requested a patch, Neil still attempts to export the work already merged.
 
 ### Configure the team
 
@@ -103,25 +105,54 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 
 | Setting | What it controls |
 | --- | --- |
-| `maxAgents` | Required lifetime budget (1–256, at least 2 with peer review). Counts both initial agents and approved recruits. |
-| `maxTurnsPerAgent` | Maximum turns for each agent (default 4; 1–1000). |
+| `maxAgents` | Concurrent active-agent cap (default 10; range 1–256, at least 2 with peer review). Counts initial agents and onboarded recruits until retirement, including idle agents. |
+| `maxTurnsPerAgent` | Maximum turns for each agent (default 4; 1–1000). Reaching the limit ends the identity. |
 | `timeoutSeconds` / `runTimeoutSeconds` | Time limit for one turn / the whole run. |
 | `wakeStaggerSeconds` | Delay between starts within a round. |
 | `claimTtlSeconds` | How long a claim is visible as active. |
 | `peerReview` | Whether a peer must approve before merge (`true` by default). |
 | `checks` | Shell command run against the proposed merge in the integration checkout. |
 | `agent` | Command and arguments for the agent CLI. Neil substitutes an argument that is exactly `{prompt}`, or sends the prompt on stdin if no such argument exists. |
+| `output` | Optional branch and patch settings. Omit for a local `chore/{runId}` branch and no patch. |
 
-Migrating an old config? Remove `workers`, set `maxAgents` to the lifetime budget you want, and rename `maxTurnsPerSlot` to `maxTurnsPerAgent`. Neil rejects the old keys for new runs.
+Migrating an old config? Remove `workers`, set `maxAgents` if you want a limit other than 10, and rename `maxTurnsPerSlot` to `maxTurnsPerAgent`. Neil rejects the old keys for new runs.
 
 ## Inspect the result
 
-Open the printed run directory. Start with `run.json` for the outcome, then read the patch and follow the logs for anything you want to understand.
+By default, a successful run creates a local `chore/{runId}` branch, where `runId` is the run directory's basename (for example, `chore/neil-12345`). The neutral `chore` prefix does not infer a feature type. The branch points to the exact team `main` tip, including its commit history; with no commits landed, it points to the base. Neil imports the Git objects it needs and creates a new local ref. It doesn't check out that branch, change your current branch or `HEAD`, stage anything, modify your worktree or index, contact a remote, or push. An explicitly requested patch path is a separate file write.
+
+Review the result without switching branches. Use the `base` value from `run.json` and the short branch name printed by Neil:
+
+```sh
+BASE=commit-from-run-json
+BRANCH=chore/neil-12345
+git -C /path/to/target-repo log --oneline "$BASE..$BRANCH"
+git -C /path/to/target-repo diff "$BASE" "$BRANCH"
+```
+
+### Customize outputs
+
+Set `output` in the run config, for example:
+
+```json
+{
+  "output": { "branch": "feat/agent-dashboard-{runId}", "patch": false }
+}
+```
+
+- **`branch`**: Omit for `chore/{runId}`, set a string such as `feat/agent-dashboard` to override, or set `false` to disable publication. Names must have the form `<type>/<description>`, with a nonempty lowercase type such as `feat`, `fix`, `docs`, `chore`, or a custom lowercase type. `{runId}` is the only supported placeholder. Neil validates the name before running. Neil never overwrites an existing branch or publishes to a branch already checked out in any worktree, even if it is unborn.
+- **`patch`**: Omit or set `false` for no patch, set a path such as `"./artifacts/neil.patch"` for an explicit export, or set `true` for the legacy `implementation.patch` in Neil's run directory. Relative paths resolve from the target repository root; absolute paths also work. The destination's parent directory must exist. Neil refuses to overwrite an existing destination.
+
+For patch-only output use `"branch": false` with a patch destination. Setting both options to `false` leaves only diagnostic run artifacts. If you request both, Neil exports the patch first and only tries to publish the branch if patch export succeeds. An output collision or publication failure produces a nonzero exit; the team repository remains available.
+
+### Run files and recovery
+
+Open the printed run directory for `run.json` and the logs. `run.json` includes `resultBranch` only if a branch was created and `patchPath` only if a patch was exported. Neil also prints `Branch:` and `Patch:` for those artifacts. New runs record `agentLimitMode: "concurrent"`; `agentsUsed` is the historical total and can exceed `maxAgents`.
 
 ```text
 <run directory>/
   run.json                   Base, final main, status, agent counts and turns by agent
-  implementation.patch       Changes merged into team main
+  implementation.patch       Only if output.patch was explicitly set to true
   shared/
     board.jsonl              Claims, findings, and merge summaries
     identities.jsonl         Agent onboarding and retirement history
@@ -133,11 +164,13 @@ Open the printed run directory. Start with `run.json` for the outcome, then read
   turns/agent-1/t1/          Prompt, stdout, stderr, and turn metadata
 ```
 
-To check the patch against a clean copy of the exact starting commit, replace the paths and use the `base` value from `run.json`:
+If the run failed, inspect the landed work in `shared/team.git` (for example, `git -C "$RUN/shared/team.git" log --oneline main`, with `RUN` set to the printed run directory). The target has no result branch from that run, but you can recover commits from the local team repository or use an explicitly exported patch if available.
+
+To check an exported patch against a clean copy of the exact starting commit, use the `base` and `patchPath` values from `run.json`:
 
 ```sh
 BASE=commit-from-run-json
-PATCH=/absolute/path/to/run/implementation.patch
+PATCH=/absolute/path/to/exported.patch
 
 git clone /path/to/target-repo neil-review
 cd neil-review
@@ -162,9 +195,20 @@ While Neil is working, copy the printed run directory into a second terminal:
 
 Open the printed URL in a browser on the same machine. The server is read-only, binds only to loopback, and needs no internet connection, frontend build, or extra runtime dependencies. Stop it with Ctrl+C; Neil can keep running independently.
 
-The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to read its event and press Escape to close it. Older runs can still be replayed, with their original identities and filters; a legacy run without a finish marker may have an unknown state.
+The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. Messages show sender → recipient with a protocol pill (`a2a` for a direct message, `broadcast` for the team) and an ack pill. An ack here means the message was included in the recipient's next recorded turn (its read cursor passed the message); it is not an explicit confirmation from the agent. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to read its event and press Escape to close it. Team counts show active and total recorded identities at the selected time, regardless of the agent filter. An idle agent counts as active until its retirement marker, even in a completed replay. Older runs retain their original identities and filters; stable-agent runs without `agentLimitMode` still show a lifetime agent budget, and a legacy run without a finish marker may have an unknown state.
 
-The dashboard shows records, not agent thoughts or process liveness: an abruptly stopped run can leave a turn marked open. It doesn't serve prompts, adapter output, or repository files. Board entries, messages, and recruitment tasks may still contain sensitive local text, so don't forward the server or share its content indiscriminately.
+The dashboard shows records, not agent thoughts or process liveness: an abruptly stopped run can leave a turn marked open. It shows the result branch at the completed point in the timeline, if one was published. It doesn't serve patch paths, prompts, adapter output, or repository files. Board entries, messages, and recruitment tasks may still contain sensitive local text, so don't forward the server or share its content indiscriminately.
+
+## Run Neil from Pi
+
+This repository includes an optional [Pi extension](.pi/extensions/neil.ts). Build `./neil` from this repository, then start Pi here (or use `/reload` in an open, trusted project session). The extension uses `NEIL_BIN` if set, otherwise the local `./neil` or `neil` on `PATH`.
+
+```text
+/neil run /path/to/target-repo task.md neil.pi.example.json
+/neil status
+```
+
+Quote paths with spaces. Neil runs in the background while you keep using Pi. The extension shows a local dashboard URL and notifies you on success or failure with the log path and any published branch or exported patch recorded by Neil. It does not send log or agent text to the model, start another model turn, switch branches, or apply a patch. It monitors one run at a time per Pi session. Reloading or leaving the session closes its dashboard and stops notifications, but the Neil run and its log remain. To reopen the dashboard later, use `neil dashboard <run-directory>` with the path printed in the log.
 
 ## Check Neil itself
 
@@ -173,4 +217,7 @@ go build ./...
 go vet ./...
 go test ./...
 go test -race ./...
+node --test internal/dashboard/replay_test.cjs
 ```
+
+With Pi on `PATH`, you can also run the extension's offline RPC smoke test: `node --test .pi/tests/neil_rpc_test.cjs`.

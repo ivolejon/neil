@@ -34,21 +34,25 @@ func (p *progress) log(format string, args ...any) {
 }
 
 type runRecord struct {
-	Repo          string         `json:"repo"`
-	Base          string         `json:"base"`
-	InitialAgents int            `json:"initialAgents"`
-	MaxAgents     int            `json:"maxAgents"`
-	PeerReview    bool           `json:"peerReview"`
-	Checks        string         `json:"checks"`
-	ClaimTTL      int            `json:"claimTtlSeconds"`
-	Status        string         `json:"status"`
-	StartedAt     string         `json:"startedAt"`
-	Main          string         `json:"main,omitempty"`
-	AgentsUsed    int            `json:"agentsUsed"`
-	Turns         int            `json:"turns"`
-	TurnsByAgent  map[string]int `json:"turnsByAgent"`
-	Error         string         `json:"error,omitempty"`
-	FinishedAt    string         `json:"finishedAt,omitempty"`
+	Repo           string         `json:"repo"`
+	Base           string         `json:"base"`
+	InitialAgents  int            `json:"initialAgents"`
+	MaxAgents      int            `json:"maxAgents"`
+	AgentLimitMode string         `json:"agentLimitMode"`
+	PeerReview     bool           `json:"peerReview"`
+	Checks         string         `json:"checks"`
+	ClaimTTL       int            `json:"claimTtlSeconds"`
+	Status         string         `json:"status"`
+	StartedAt      string         `json:"startedAt"`
+	Main           string         `json:"main,omitempty"`
+	OutputVersion  int            `json:"outputVersion"`
+	ResultBranch   string         `json:"resultBranch,omitempty"`
+	PatchPath      string         `json:"patchPath,omitempty"`
+	AgentsUsed     int            `json:"agentsUsed"`
+	Turns          int            `json:"turns"`
+	TurnsByAgent   map[string]int `json:"turnsByAgent"`
+	Error          string         `json:"error,omitempty"`
+	FinishedAt     string         `json:"finishedAt,omitempty"`
 }
 
 type agentState struct {
@@ -78,7 +82,7 @@ func setupTeam(ctx context.Context, dir, team, repo, base string) error {
 	if _, err := gitutil.Run(ctx, team, "symbolic-ref", "HEAD", "refs/heads/main"); err != nil {
 		return err
 	}
-	_, err := gitutil.Run(ctx, team, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repo, base+":refs/heads/main")
+	_, err := gitutil.RunLocal(ctx, team, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repo, base+":refs/heads/main")
 	return err
 }
 
@@ -150,15 +154,34 @@ func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir,
 		message := failure.Error()
 		record.Status, record.Error = "failed", &message
 	}
-	if err := errors.Join(failure, writeJSON(turnFile, record)); err != nil {
-		return err
-	}
+	return errors.Join(failure, writeJSON(turnFile, record))
+}
+
+// finishTurn runs only after the round has drained and the turn was recorded
+// successfully. An exhausted turn budget is not itself a turn failure.
+func finishTurn(p *progress, c config, a *agentState, dir string) error {
 	identity, err := store.GetIdentity(dir, a.id)
 	if err != nil {
-		return err
+		return fmt.Errorf("read identity for %s: %w", a.id, err)
 	}
-	a.retired = identity != nil && identity.Account == a.id && identity.Status == "retired"
-	p.log("Finished %s turn %d\n", a.id, turn)
+	if identity == nil || identity.Account != a.id || identity.Generation != 0 {
+		return fmt.Errorf("missing or mismatched identity for %s", a.id)
+	}
+	switch identity.Status {
+	case "retired":
+		a.retired = true
+	case "active":
+		if a.turns >= c.MaxTurnsPerAgent {
+			reason := fmt.Sprintf("Reached maxTurnsPerAgent (%d)", c.MaxTurnsPerAgent)
+			if _, _, err := store.RetireIdentity(dir, a.id, a.id, reason); err != nil {
+				return fmt.Errorf("retire %s after its final turn: %w", a.id, err)
+			}
+			a.retired = true
+		}
+	default:
+		return fmt.Errorf("unexpected identity status for %s: %q", a.id, identity.Status)
+	}
+	p.log("Finished %s turn %d\n", a.id, a.turns)
 	return nil
 }
 
@@ -183,7 +206,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		}
 		var runnable []*agentState
 		for _, agent := range r.agents {
-			if agent.retired || agent.turns >= c.MaxTurnsPerAgent {
+			if agent.retired {
 				continue
 			}
 			// Every newly onboarded identity gets a first turn even in the
@@ -206,7 +229,17 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 		}
 		if len(runnable) == 0 {
-			return recruitErr
+			if recruitErr != nil {
+				return recruitErr
+			}
+			// Check for requests queued between the last decision pass and
+			// quiescence. Don't wait for requests or defer rejected ones.
+			before := len(r.agents)
+			recruitErr = r.processRecruitments(ctx, p, c.MaxAgents, dir, team, nil)
+			if len(r.agents) == before {
+				return recruitErr
+			}
+			continue
 		}
 		failures := make([]error, len(runnable))
 		var round sync.WaitGroup
@@ -222,6 +255,11 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}()
 		}
 		round.Wait()
+		for i, agent := range runnable {
+			if failures[i] == nil {
+				failures[i] = finishTurn(p, c, agent, dir)
+			}
+		}
 		roundErr := errors.Join(recruitErr, errors.Join(failures...), context.Cause(ctx))
 		recruitErr = r.processRecruitments(ctx, p, c.MaxAgents, dir, team, roundErr)
 		if roundErr != nil {
@@ -232,7 +270,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 
 // processRecruitments runs after each drained round, with no adapter processes
 // still writing requests. Log order, not the scheduler's agent order, decides
-// who gets the remaining budget. A request survives its requester's retirement.
+// who gets available capacity. A request survives its requester's retirement.
 func (r *roster) processRecruitments(ctx context.Context, p *progress, maxAgents int, dir, team string, roundErr error) error {
 	requests, err := store.ReadRecruitRequests(dir)
 	if err != nil {
@@ -241,13 +279,19 @@ func (r *roster) processRecruitments(ctx context.Context, p *progress, maxAgents
 	if len(requests) < r.requestsHandled {
 		return errors.Join(roundErr, errors.New("recruit request log was truncated"))
 	}
+	active := 0
+	for _, agent := range r.agents {
+		if !agent.retired {
+			active++
+		}
+	}
 	for _, request := range requests[r.requestsHandled:] {
 		decision := store.RecruitDecision{RequestID: request.ID, Status: "rejected"}
 		switch {
 		case roundErr != nil || ctx.Err() != nil:
 			decision.Reason = "run stopped before another round could start"
-		case len(r.agents) >= maxAgents:
-			decision.Reason = fmt.Sprintf("maxAgents lifetime budget (%d) exhausted", maxAgents)
+		case active >= maxAgents:
+			decision.Reason = fmt.Sprintf("maxAgents concurrent limit (%d) reached", maxAgents)
 		default:
 			agent, err := r.onboard(ctx, dir, team, &request)
 			if err != nil {
@@ -255,6 +299,7 @@ func (r *roster) processRecruitments(ctx context.Context, p *progress, maxAgents
 				decision.Reason = "unable to prepare an agent: " + err.Error()
 			} else {
 				decision.Status, decision.Agent = "accepted", agent.id
+				active++
 			}
 		}
 		if err := store.AppendRecruitDecision(dir, decision); err != nil {
@@ -304,21 +349,29 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 		return err
 	}
 	base := strings.TrimSpace(head)
-	dir, err := os.MkdirTemp("", "neil-")
+	tempRoot, err := filepath.Abs(os.TempDir())
 	if err != nil {
 		return err
 	}
+	dir, err := os.MkdirTemp(tempRoot, "neil-")
+	if err != nil {
+		return err
+	}
+	output, err := c.Output.resolve(ctx, repo, dir)
+	if err != nil {
+		return errors.Join(err, os.Remove(dir))
+	}
 	runFile := filepath.Join(dir, "run.json")
 	record := runRecord{
-		Repo: repo, Base: base, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents,
+		Repo: repo, Base: base, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents, AgentLimitMode: "concurrent",
 		PeerReview: c.PeerReview, Checks: c.Checks, ClaimTTL: c.ClaimTTL,
-		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int),
+		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int), OutputVersion: 1,
 	}
 	if err := writeJSON(runFile, record); err != nil {
 		return err
 	}
 	// Close the lifecycle on setup failure. Once finalization has set
-	// FinishedAt, do not overwrite its metrics or patch outcome.
+	// FinishedAt, do not overwrite its metrics or artifact outcomes.
 	defer func() {
 		if result != nil && record.FinishedAt == "" {
 			record.Status, record.Error = "failed", result.Error()
@@ -360,55 +413,76 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if runErr == nil {
 		runErr = context.Cause(ctx)
 	}
-	// The round has drained. Give export its own deadline so a timed-out or
-	// interrupted run can still publish what reached team main.
+	// The round has drained. Give recovery its own deadline so a timed-out
+	// or interrupted run can still report team main and export a requested patch.
 	finalCtx, finish := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
 	defer finish()
-	return finalizeRun(finalCtx, &p, dir, paths.TeamGit, &record, team.agents, runErr)
+	return finalizeRun(finalCtx, ctx, &p, dir, paths.TeamGit, output, &record, team.agents, runErr)
 }
 
-func savePatch(ctx context.Context, team, patch, base, head string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(patch), ".implementation-*.patch")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if _, err := gitutil.Run(ctx, team, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--output="+name, base, head, "--"); err != nil {
-		return err
-	}
-	return os.Rename(name, patch)
+func finalizeRun(ctx, runCtx context.Context, p *progress, dir, team string, output runOutput, record *runRecord, agents []*agentState, runErr error) error {
+	return finalizeRunWith(ctx, runCtx, p, dir, team, output, record, agents, runErr, writeJSON, publishBranch, rollbackBranch)
 }
 
-func finalizeRun(ctx context.Context, p *progress, dir, team string, record *runRecord, agents []*agentState, runErr error) error {
+// finalizeRunWith keeps the publication and metadata steps explicit so failure
+// paths around creating a result branch can be exercised deterministically.
+func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string, output runOutput, record *runRecord, agents []*agentState, runErr error,
+	writeMetadata func(string, any) error, publish func(context.Context, context.Context, string, string, string, string) error, rollback func(context.Context, string, string, string) error) error {
 	record.AgentsUsed = len(agents)
 	for _, agent := range agents {
 		record.TurnsByAgent[agent.id] = agent.turns
 		record.Turns += agent.turns
 	}
-	patch := filepath.Join(dir, "implementation.patch")
-	head, exportErr := mainHead(ctx, team)
-	if exportErr == nil {
+	head, err := mainHead(ctx, team)
+	if err != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("read final team main: %w", err))
+	} else {
 		record.Main = head
-		exportErr = savePatch(ctx, team, patch, record.Base, head)
+		if output.patch != "" {
+			if err := savePatch(ctx, team, output.patch, record.Base, head); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("export %s: %w", filepath.Base(output.patch), err))
+			} else {
+				record.PatchPath = output.patch
+			}
+		}
 	}
-	if exportErr != nil {
-		runErr = errors.Join(runErr, fmt.Errorf("export implementation.patch: %w", exportErr))
+	if runErr == nil {
+		runErr = context.Cause(runCtx)
+	}
+	runFile := filepath.Join(dir, "run.json")
+	if runErr == nil && output.branch != "" {
+		// Verify the metadata destination before creating a branch. The final
+		// write after publication is still checked and rolled back below if it fails.
+		if err := writeMetadata(runFile, record); err != nil {
+			runErr = fmt.Errorf("prepare run metadata: %w", err)
+		} else if err := publish(ctx, runCtx, record.Repo, team, output.branch, head); err != nil {
+			runErr = fmt.Errorf("publish branch %q (team repo retained at %s): %w", output.branch, team, err)
+		} else {
+			record.ResultBranch = output.branch
+		}
 	}
 	record.Status = "completed"
 	if runErr != nil {
 		record.Status, record.Error = "failed", runErr.Error()
 	}
 	record.FinishedAt = time.Now().UTC().Format(dateFormat)
-	metadataErr := writeJSON(filepath.Join(dir, "run.json"), record)
+	metadataErr := writeMetadata(runFile, record)
 	if metadataErr != nil {
 		metadataErr = fmt.Errorf("finalize run.json: %w", metadataErr)
+		if record.ResultBranch != "" {
+			if err := rollback(ctx, record.Repo, record.ResultBranch, record.Main); err != nil {
+				metadataErr = errors.Join(metadataErr, fmt.Errorf("roll back result branch %q: %w", record.ResultBranch, err))
+			} else {
+				record.ResultBranch = ""
+			}
+		}
 	}
-	if exportErr == nil {
-		p.log("Main: %s\nAgents: %d used of %d lifetime budget\nTurns: %d\nPatch: %s\n", record.Main, record.AgentsUsed, record.MaxAgents, record.Turns, patch)
+	p.log("Main: %s\nAgents: %d total used (concurrent limit: %d)\nTurns: %d\n", record.Main, record.AgentsUsed, record.MaxAgents, record.Turns)
+	if metadataErr == nil && record.ResultBranch != "" {
+		p.log("Branch: %s\n", record.ResultBranch)
+	}
+	if record.PatchPath != "" {
+		p.log("Patch: %s\n", record.PatchPath)
 	}
 	return errors.Join(runErr, metadataErr)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -86,6 +87,16 @@ func (f fixture) git(args ...string) string {
 
 func (f fixture) run(script string, overrides map[string]any) (dir, output string, err error) {
 	f.t.Helper()
+	return f.runWithProgress(script, overrides, io.Discard)
+}
+
+func (f fixture) runWithProgress(script string, overrides map[string]any, progress io.Writer) (dir, output string, err error) {
+	f.t.Helper()
+	return f.runContext(context.Background(), script, overrides, progress)
+}
+
+func (f fixture) runContext(ctx context.Context, script string, overrides map[string]any, progress io.Writer) (dir, output string, err error) {
+	f.t.Helper()
 	agent := filepath.Join(f.dir, "fake agent")
 	f.write(agent, "#!/bin/sh\nset -eu\n"+script+"\n", 0700)
 	config := map[string]any{"maxAgents": 4, "agent": []string{agent}, "timeoutSeconds": 12, "maxTurnsPerAgent": 4, "runTimeoutSeconds": 30, "checks": `test "$(cat greeting.txt)" = hello`}
@@ -103,7 +114,7 @@ func (f fixture) run(script string, overrides map[string]any) (dir, output strin
 		f.t.Fatal(err)
 	}
 	var out bytes.Buffer
-	err = runner.Run(context.Background(), []string{f.repo, f.task, configPath}, &out, exe)
+	err = runner.Run(ctx, []string{f.repo, f.task, configPath}, io.MultiWriter(&out, progress), exe)
 	output = out.String()
 	if line, _, _ := strings.Cut(output, "\n"); strings.HasPrefix(line, "Run directory: ") {
 		dir = strings.TrimPrefix(line, "Run directory: ")
@@ -167,16 +178,20 @@ func (f fixture) sourceUntouched() {
 }
 
 type metrics struct {
-	InitialAgents int
-	MaxAgents     int
-	AgentsUsed    int
-	Turns         int
-	TurnsByAgent  map[string]int
-	Main          string
-	Status        string
-	Error         string
-	StartedAt     time.Time
-	FinishedAt    time.Time
+	OutputVersion  int
+	ResultBranch   string
+	PatchPath      string
+	InitialAgents  int
+	MaxAgents      int
+	AgentLimitMode string
+	AgentsUsed     int
+	Turns          int
+	TurnsByAgent   map[string]int
+	Main           string
+	Status         string
+	Error          string
+	StartedAt      time.Time
+	FinishedAt     time.Time
 }
 
 func readMetrics(t *testing.T, dir string) metrics {
@@ -210,10 +225,10 @@ cp "$NEIL_RUN/`+turnFile+`" "$NEIL_RUN/turn-at-start.json"
 		t.Fatal(err)
 	}
 	completed := readMetrics(t, dir)
-	if running.Status != "running" || running.InitialAgents != 1 || running.StartedAt.IsZero() || !running.FinishedAt.IsZero() {
+	if running.Status != "running" || running.InitialAgents != 1 || running.AgentLimitMode != "concurrent" || running.StartedAt.IsZero() || !running.FinishedAt.IsZero() {
 		t.Errorf("unexpected run marker during adapter: %+v", running)
 	}
-	if completed.Status != "completed" || !completed.StartedAt.Equal(running.StartedAt) || completed.FinishedAt.Before(completed.StartedAt) {
+	if completed.Status != "completed" || completed.AgentLimitMode != "concurrent" || !completed.StartedAt.Equal(running.StartedAt) || completed.FinishedAt.Before(completed.StartedAt) {
 		t.Errorf("unexpected completed run: %+v", completed)
 	}
 
@@ -281,7 +296,7 @@ else
   neil merge "$branch"
   neil board write PATCH_SUMMARY "files=$file | idea=add $file | evidence=git diff --check passes" --delegation "$NEIL_AGENT"
   neil retire --reason "$file merged"
-fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerAgent": 2})
+fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerAgent": 2, "output": legacyPatchOnly})
 	contains(t, read(t, dir, "implementation.patch"), "agent-1.txt", "agent-2.txt", "+agent-1", "+agent-2")
 	contains(t, read(t, dir, "shared/board.jsonl"), `"type":"ONBOARD"`, `"type":"CLAIM"`, `"type":"PATCH_SUMMARY"`, `"type":"RETIRE"`)
 	m := readMetrics(t, dir)
@@ -309,7 +324,7 @@ else
   wait_for approved
   if neil merge w1 > "$NEIL_RUN/failed-check" 2>&1; then exit 11; fi
   neil retire --reason "checks failed as expected"
-fi`, map[string]any{"maxTurnsPerAgent": 1, "checks": "echo expected check failure >&2; exit 1"})
+fi`, map[string]any{"maxTurnsPerAgent": 1, "checks": "echo expected check failure >&2; exit 1", "output": legacyPatchOnly})
 	if reason := read(t, dir, "no-review"); !strings.Contains(reason, "review request") && !strings.Contains(reason, "approval") {
 		t.Errorf("unexpected merge refusal: %s", reason)
 	}
@@ -342,21 +357,24 @@ case "$NEIL_AGENT" in
     neil retire --reason "done"
     ;;
   *) exit 12 ;;
-esac`, map[string]any{"maxTurnsPerAgent": 1, "peerReview": false, "maxAgents": 2})
+esac`, map[string]any{"maxTurnsPerAgent": 1, "peerReview": false, "maxAgents": 1})
 	if reply := read(t, dir, "queue-reply"); !strings.Contains(strings.ToLower(reply), "queued") || strings.Contains(strings.ToLower(reply), "accepted:") {
 		t.Errorf("ambiguous queue reply: %s", reply)
 	}
 	contains(t, read(t, dir, "recruit-prompt"), "Add a small file through the team and merge it.", "Delegated task from agent-1", "Test the greeting behavior", "Shared context board (recent)", "Use greeting.txt as the baseline", "agent-1 is retiring.")
 	contains(t, read(t, dir, "shared/board.jsonl"), "Tested the greeting behavior")
+	assertRetirements(t, dir, map[string]string{"agent-1": "handover on the board", "agent-2": "done"})
 	if m := readMetrics(t, dir); m.InitialAgents != 1 || m.AgentsUsed != 2 || m.Turns != 2 ||
 		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 1, "agent-2": 1}) {
 		t.Fatalf("unexpected metrics: %+v", m)
 	}
 }
 
-func TestRecruitmentUsesLogOrderAndLifetimeCapWithoutInboxInheritance(t *testing.T) {
+func TestRecruitmentUsesLogOrderAndConcurrentCapWithoutInboxInheritance(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(adapterFunctions+`
+if [ -e "$NEIL_RUN/$NEIL_AGENT-first-turn" ]; then exit; fi
+touch "$NEIL_RUN/$NEIL_AGENT-first-turn"
 case "$NEIL_AGENT" in
   agent-1)
     wait_for first-request
@@ -365,18 +383,15 @@ case "$NEIL_AGENT" in
     neil recruit "Check checks" &
     q=$!
     wait "$p"; wait "$q"
-    neil retire --reason "done"
     ;;
   agent-2)
     neil msg send agent-1 "private-for-agent-1"
     neil recruit "Verify team output"
     touch "$NEIL_RUN/first-request"
-    neil retire --reason "done"
     ;;
   agent-3)
     cat > "$NEIL_RUN/recruit-prompt"
     neil msg inbox > "$NEIL_RUN/recruit-inbox"
-    if neil msg send agent-1 "retired recipient" > "$NEIL_RUN/retired-msg" 2>&1; then exit 13; fi
     neil retire --reason "verified"
     ;;
   *) exit 12 ;;
@@ -397,11 +412,10 @@ esac`, map[string]any{"maxAgents": 3})
 			t.Errorf("decision %d is out of log order: %+v", i, decision)
 		}
 		if i > 0 && (decision.Status != "rejected" || !strings.Contains(decision.Reason, "maxAgents")) {
-			t.Errorf("request exceeded lifetime budget: %+v", decision)
+			t.Errorf("request exceeded concurrent limit: %+v", decision)
 		}
 	}
-	contains(t, output, "accepted: agent-3", "maxAgents lifetime budget (3) exhausted")
-	contains(t, read(t, dir, "retired-msg"), "agent-1", "retired")
+	contains(t, output, "accepted: agent-3", "maxAgents concurrent limit (3) reached")
 	prompt := read(t, dir, "recruit-prompt")
 	contains(t, prompt, "Delegated task from agent-2", "Verify team output")
 	for _, text := range []string{prompt, read(t, dir, "recruit-inbox")} {
@@ -409,9 +423,186 @@ esac`, map[string]any{"maxAgents": 3})
 			t.Errorf("new agent inherited a private message: %s", text)
 		}
 	}
-	if m := readMetrics(t, dir); m.InitialAgents != 2 || m.AgentsUsed != 3 || m.Turns != 3 ||
-		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 1, "agent-2": 1, "agent-3": 1}) {
+	if m := readMetrics(t, dir); m.InitialAgents != 2 || m.AgentsUsed != 3 || m.TurnsByAgent["agent-3"] != 1 {
 		t.Errorf("unexpected metrics: %+v", m)
+	}
+}
+
+func assertRetirements(t *testing.T, dir string, want map[string]string) {
+	t.Helper()
+	board, err := store.ReadJSONL[store.Note](store.RunPaths(dir).Board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, n := range board {
+		if n.Type != "RETIRE" {
+			continue
+		}
+		if _, ok := got[n.Account]; ok {
+			t.Errorf("duplicate RETIRE note for %s", n.Account)
+		}
+		got[n.Account] = n.Detail
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("retirement reasons: got %v, want %v", got, want)
+	}
+}
+
+func TestRetirementAllowsFourthAgentWhileWaitingAgentsStillCount(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    if [ -e "$NEIL_RUN/turns/agent-1/t3/turn.json" ]; then
+      wait_for agent-4-started
+      neil msg send agent-4 "Please try to recruit while peers are idle"
+    elif [ ! -e "$NEIL_RUN/turns/agent-1/t2/turn.json" ]; then
+      neil recruit "Check the first change"
+    fi
+    ;;
+  agent-2)
+    if [ -e "$NEIL_RUN/turns/agent-2/t2/turn.json" ]; then
+      neil recruit "Take over the review"
+      neil retire --reason "handover to a new reviewer"
+      touch "$NEIL_RUN/agent-2-retired"
+      wait_for agent-3-saw-retirement
+      test ! -e "$NEIL_RUN/agents/agent-4"
+    fi
+    ;;
+  agent-3)
+    if [ ! -e "$NEIL_RUN/turns/agent-3/t2/turn.json" ]; then
+      wait_for agent-2-retired
+      test ! -e "$NEIL_RUN/agents/agent-4"
+      touch "$NEIL_RUN/agent-3-saw-retirement"
+    fi
+    ;;
+  agent-4)
+    if [ -e "$NEIL_RUN/turns/agent-4/t2/turn.json" ]; then
+      neil recruit "This request exceeds the cap"
+    else
+      touch "$NEIL_RUN/agent-4-started"
+      if neil msg send agent-2 "already retired" > "$NEIL_RUN/retired-msg" 2>&1; then exit 13; fi
+    fi
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{"maxAgents": 3})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, output, "accepted: agent-3", "accepted: agent-4", "maxAgents concurrent limit (3) reached", "Agents: 4 total used (concurrent limit: 3)")
+	contains(t, read(t, dir, "retired-msg"), "agent-2", "retired")
+	m := readMetrics(t, dir)
+	if m.AgentsUsed != 4 || m.AgentLimitMode != "concurrent" ||
+		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 3, "agent-2": 2, "agent-3": 2, "agent-4": 2}) {
+		t.Errorf("unexpected metrics: %+v", m)
+	}
+	requests, err := store.ReadRecruitRequests(dir)
+	if err != nil || len(requests) != 3 || requests[1].Requester != "agent-2" || requests[2].Requester != "agent-4" {
+		t.Fatalf("unexpected requests: %+v, %v", requests, err)
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 3 {
+		t.Fatalf("unexpected decisions: %+v, %v", decisions, err)
+	}
+	for i, decision := range decisions {
+		if decision.RequestID != requests[i].ID {
+			t.Errorf("decision %d is out of log order: %+v", i, decision)
+		}
+		switch i {
+		case 0, 1:
+			if decision.Status != "accepted" || decision.Agent != fmt.Sprintf("agent-%d", i+3) {
+				t.Errorf("unexpected acceptance: %+v", decision)
+			}
+		case 2:
+			if decision.Status != "rejected" || !strings.Contains(decision.Reason, "concurrent limit") {
+				t.Errorf("idle identities did not block recruitment: %+v", decision)
+			}
+		}
+	}
+	identities, err := store.ReadIdentities(dir)
+	if err != nil || len(identities) != 5 || identities[3].Account != "agent-2" || identities[3].Status != "retired" ||
+		identities[3].RetiredAt == "" || identities[4].Account != "agent-4" || identities[4].CreatedAt < identities[3].RetiredAt {
+		t.Fatalf("unexpected lifecycle: %+v, %v", identities, err)
+	}
+	assertRetirements(t, dir, map[string]string{"agent-2": "handover to a new reviewer"})
+}
+
+func TestTurnExhaustionPersistsRetirementAndReleasesCapacity(t *testing.T) {
+	f := setup(t)
+	dir := f.runOK(`
+case "$NEIL_AGENT" in
+  agent-1) neil recruit "Do the next task" ;;
+  agent-2) : ;;
+  *) exit 12 ;;
+esac`, map[string]any{"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false})
+	if m := readMetrics(t, dir); m.Status != "completed" || m.AgentsUsed != 2 ||
+		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 1, "agent-2": 1}) {
+		t.Errorf("unexpected metrics: %+v", m)
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 1 || decisions[0].Status != "accepted" || decisions[0].Agent != "agent-2" {
+		t.Fatalf("unexpected decisions: %+v, %v", decisions, err)
+	}
+	identities, err := store.ReadIdentities(dir)
+	if err != nil || len(identities) != 4 || identities[1].Account != "agent-1" || identities[1].Status != "retired" || identities[1].RetiredAt == "" ||
+		identities[2].Account != "agent-2" || identities[2].CreatedAt < identities[1].RetiredAt ||
+		identities[3].Account != "agent-2" || identities[3].Status != "retired" || identities[3].RetiredAt == "" {
+		t.Fatalf("unexpected lifecycle: %+v, %v", identities, err)
+	}
+	assertRetirements(t, dir, map[string]string{"agent-1": "Reached maxTurnsPerAgent (1)", "agent-2": "Reached maxTurnsPerAgent (1)"})
+}
+
+type progressFunc func(string)
+
+func (f progressFunc) Write(p []byte) (int, error) {
+	f(string(p))
+	return len(p), nil
+}
+
+func TestRecruitmentQueuedBetweenRoundAndQuiescenceIsDecided(t *testing.T) {
+	f := setup(t)
+	var runDir string
+	var queueErr error
+	progress := progressFunc(func(line string) {
+		if strings.HasPrefix(line, "Run directory: ") {
+			runDir, _, _ = strings.Cut(strings.TrimPrefix(line, "Run directory: "), "\n")
+		}
+		if strings.HasPrefix(line, "Recruit request RQ1 from agent-1 rejected:") {
+			// RQ1 is the only request in the scheduler's first snapshot.
+			// Appending here does not write any board notes to wake agent-1.
+			_, queueErr = store.AppendRecruitRequest(runDir, "agent-1", "Check another file")
+		}
+	})
+	dir, output, err := f.runWithProgress(`neil recruit "Check the first file"`, map[string]any{"maxAgents": 1, "peerReview": false}, progress)
+	if err != nil || queueErr != nil {
+		t.Fatalf("run: %v, request: %v\n%s\n%s", err, queueErr, output, diagnostics(dir))
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 2 || decisions[1].RequestID != "RQ2" || decisions[1].Status != "rejected" {
+		t.Fatalf("between-round request not decided: %+v, %v", decisions, err)
+	}
+	if m := readMetrics(t, dir); m.Status != "completed" || m.AgentsUsed != 1 || m.Turns != 1 {
+		t.Errorf("unexpected metrics: %+v", m)
+	}
+}
+
+func TestExhaustionPersistsForSuccessfulPeerInFailedRound(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(`
+case "$NEIL_AGENT" in
+  agent-1) neil recruit "Check a follow-up" ;;
+  agent-2) exit 24 ;;
+  *) exit 12 ;;
+esac`, map[string]any{"maxAgents": 2, "maxTurnsPerAgent": 1})
+	if err == nil {
+		t.Fatalf("expected a failed round\n%s\n%s", output, diagnostics(dir))
+	}
+	contains(t, err.Error(), "agent-2: exited with 24")
+	assertRetirements(t, dir, map[string]string{"agent-1": "Reached maxTurnsPerAgent (1)"})
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 1 || decisions[0].Status != "rejected" || !strings.Contains(decisions[0].Reason, "run stopped") {
+		t.Fatalf("unexpected decisions: %+v, %v", decisions, err)
 	}
 }
 
@@ -431,7 +622,7 @@ case "$NEIL_AGENT" in
     neil recruit "Check the patch"
     ;;
   *) exit 12 ;;
-esac`, map[string]any{"peerReview": false})
+esac`, map[string]any{"peerReview": false, "output": legacyPatchOnly})
 	if runErr == nil || !strings.Contains(runErr.Error(), "recruit for") {
 		t.Fatalf("expected onboarding failure, got %v\n%s", runErr, output)
 	}
@@ -485,7 +676,7 @@ make_branch single/work single.txt
 neil merge single/work
 neil board write PATCH_SUMMARY "files=single.txt | idea=add single | evidence=git diff --check passes" --delegation single
 neil retire --reason "single merged"
-`, map[string]any{"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false})
+`, map[string]any{"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false, "output": legacyPatchOnly})
 	contains(t, read(t, dir, "implementation.patch"), "single.txt", "+agent-1")
 	m := readMetrics(t, dir)
 	if m.InitialAgents != 1 || m.AgentsUsed != 1 || !reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 1}) {
@@ -502,7 +693,7 @@ func TestTimeoutPreservesDiagnosticsAndKillsProcessGroup(t *testing.T) {
 printf 'started\n' >&2
 (sleep 1.5; touch "$NEIL_RUN/orphan") &
 wait
-`, map[string]any{"peerReview": false, kind.field: 1})
+`, map[string]any{"peerReview": false, kind.field: 1, "output": map[string]any{"patch": true}})
 			if err == nil || !strings.Contains(err.Error(), kind.message) {
 				t.Fatalf("unexpected run result: %v\n%s", err, output)
 			}
@@ -543,7 +734,7 @@ else
   make_branch unmerged unmerged.txt
   neil recruit "Verify this follow-up"
   sleep 30
-fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false})
+fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false, "output": map[string]any{"patch": true}})
 	if err == nil || !strings.Contains(err.Error(), "agent-2: timed out") {
 		t.Fatalf("unexpected result: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
@@ -566,6 +757,9 @@ fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false})
 		t.Errorf("request from failed round not explicitly rejected: %+v, %v", decisions, err)
 	}
 	contains(t, output, "Patch: "+filepath.Join(dir, "implementation.patch"))
+	if m.ResultBranch != "" || m.PatchPath != filepath.Join(dir, "implementation.patch") || strings.Contains(output, "\nBranch: ") {
+		t.Errorf("unexpected artifact report: %+v\n%s", m, output)
+	}
 	f.sourceUntouched()
 }
 
@@ -581,15 +775,44 @@ func TestAdapterNonzeroExitFailsRun(t *testing.T) {
 	if m.Status != "failed" || !strings.Contains(m.Error, "exited with 23") || m.StartedAt.IsZero() || m.FinishedAt.Before(m.StartedAt) {
 		t.Errorf("unexpected metadata: %+v", m)
 	}
-	if patch := read(t, dir, "implementation.patch"); patch != "" {
-		t.Errorf("unexpected patch: %s", patch)
-	}
+	assertNoArtifacts(t, dir, output, m)
 	f.sourceUntouched()
+}
+
+func TestPostTurnRecordOrIdentityFailureStopsRecruitmentButExportsPatch(t *testing.T) {
+	for _, tc := range []struct{ name, breakState, wantError string }{
+		{"turn record", `rm "$NEIL_RUN/turns/agent-1/t1/turn.json"; mkdir "$NEIL_RUN/turns/agent-1/t1/turn.json"`, "turn.json"},
+		{"identity lookup", `printf 'invalid\n' > "$NEIL_RUN/shared/identities.jsonl"`, "read identity for agent-1"},
+		{"missing identity", `rm "$NEIL_RUN/shared/identities.jsonl"`, "missing or mismatched identity for agent-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			dir, output, err := f.run(adapterFunctions+`
+make_branch landed landed.txt
+neil merge landed
+neil recruit "Check the merged change"
+neil retire --reason "done"
+`+tc.breakState, map[string]any{"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false, "output": map[string]any{"patch": true}})
+			if err == nil {
+				t.Fatalf("expected failure\n%s\n%s", output, diagnostics(dir))
+			}
+			contains(t, err.Error(), tc.wantError)
+			contains(t, read(t, dir, "implementation.patch"), "+++ b/landed.txt", "+agent-1")
+			assertRetirements(t, dir, map[string]string{"agent-1": "done"})
+			decisions, err := store.ReadRecruitDecisions(dir)
+			if err != nil || len(decisions) != 1 || decisions[0].Status != "rejected" || !strings.Contains(decisions[0].Reason, "run stopped") {
+				t.Fatalf("unexpected decisions: %+v, %v", decisions, err)
+			}
+			if m := readMetrics(t, dir); m.Status != "failed" || m.AgentsUsed != 1 || m.Turns != 1 || m.Main == f.base {
+				t.Errorf("unexpected metrics: %+v", m)
+			}
+		})
+	}
 }
 
 func TestPatchExportFailureStillFinalizesMetadata(t *testing.T) {
 	f := setup(t)
-	dir, output, err := f.run(`mkdir "$NEIL_RUN/implementation.patch"; exit 23`, map[string]any{"peerReview": false})
+	dir, output, err := f.run(`mkdir "$NEIL_RUN/implementation.patch"; exit 23`, map[string]any{"peerReview": false, "output": map[string]any{"patch": true}})
 	if err == nil {
 		t.Fatalf("expected both agent and export errors:\n%s", output)
 	}

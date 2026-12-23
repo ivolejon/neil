@@ -31,7 +31,7 @@ h3 { font-size: 1rem; }
 .status-stack, .actions, .toolbar, .legend, .lane-title, .entry-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .badge, .chip { display: inline-block; border: 1px solid var(--edge); border-radius: 2rem; background: var(--inset); padding: .24rem .65rem; font-size: .76rem; font-weight: 650; }
 .badge[data-state="running"] { border-color: var(--amber); color: var(--amber); }
-.badge[data-state="completed"] { border-color: var(--accent); color: var(--accent); }
+.badge[data-state="completed"] { border-color: var(--accent); color: var(--accent); overflow-wrap: anywhere; min-width: 0; }
 .badge[data-state="failed"], .notice[data-error="true"] { border-color: var(--error); color: var(--error); }
 .mode { color: var(--muted); font: .76rem var(--mono); }
 .notice { padding: .75rem 1rem; margin-bottom: 1rem; background: var(--inset); border: 1px solid var(--edge); border-radius: .55rem; }
@@ -90,6 +90,17 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .entry { padding: .55rem .55rem .65rem .7rem; border-top: 1px solid var(--edge); border-left: .18rem solid var(--agent, var(--edge)); }
 .entry-meta { color: var(--muted); gap: .2rem .55rem; overflow-wrap: anywhere; }
 .entry-meta strong { color: var(--fg); }
+.panel-note { margin: .25rem 0 0; font-size: .76rem; }
+.message-meta { gap: .3rem .45rem; }
+.message-route { display: inline-flex; align-items: center; gap: .32rem; color: var(--fg); font-weight: 650; flex-wrap: wrap; }
+.message-agent { display: inline-flex; align-items: center; gap: .28rem; }
+.message-arrow { color: var(--accent); font-family: var(--mono); }
+.msg-pill { display: inline-block; border: 1px solid var(--edge); border-radius: 2rem; padding: .04rem .42rem; font: .68rem/1.5 var(--mono); white-space: nowrap; }
+.msg-pill.protocol { color: var(--accent); border-color: currentColor; }
+.msg-pill.ack-pill[data-ack="acked"] { color: var(--accent); border-color: currentColor; }
+.msg-pill.ack-pill[data-ack="partial"] { color: var(--amber); border-color: currentColor; }
+.msg-pill.ack-pill[data-ack="pending"] { color: var(--amber); border-color: currentColor; border-style: dashed; }
+.msg-pill.ack-pill[data-ack="none"] { color: var(--muted); }
 .entry-text { margin-top: .25rem; font-size: .88rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .empty { color: var(--muted); font-size: .88rem; padding-top: .5rem; }
 footer { margin-top: 1.3rem; color: var(--muted); }

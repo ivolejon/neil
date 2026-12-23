@@ -14,6 +14,7 @@ type config struct {
 	Timeout, RunTimeout, WakeStagger                     time.Duration
 	Checks                                               string
 	PeerReview                                           bool
+	Output                                               outputConfig
 }
 
 func parseConfig(data []byte) (config, error) {
@@ -24,7 +25,7 @@ func parseConfig(data []byte) (config, error) {
 	}
 	fields, _ := value.(map[string]any)
 	for _, migration := range []struct{ field, message string }{
-		{"workers", "set maxAgents to the lifetime agent budget; peerReview determines the initial team"},
+		{"workers", "set maxAgents to the concurrent active-agent limit; peerReview determines the initial team"},
 		{"maxTurnsPerSlot", "use maxTurnsPerAgent instead"},
 		{"roles", "use maxAgents and agent instead"},
 	} {
@@ -43,10 +44,7 @@ func parseConfig(data []byte) (config, error) {
 		return 0, fmt.Errorf("%s must be an integer from %d to %d", name, min, max)
 	}
 	var err error
-	if fields["maxAgents"] == nil {
-		return c, fmt.Errorf("maxAgents is required (integer from 1 to 256)")
-	}
-	if c.MaxAgents, err = integer("maxAgents", 0, 1, 256); err != nil {
+	if c.MaxAgents, err = integer("maxAgents", 10, 1, 256); err != nil {
 		return c, err
 	}
 	args, _ := fields["agent"].([]any)
@@ -104,5 +102,6 @@ func parseConfig(data []byte) (config, error) {
 		}
 		c.InitialAgents = 2
 	}
-	return c, nil
+	c.Output, err = parseOutput(fields)
+	return c, err
 }

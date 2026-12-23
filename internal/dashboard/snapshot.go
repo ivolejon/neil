@@ -18,15 +18,17 @@ import (
 )
 
 type runRecord struct {
-	Base          string         `json:"base"`
-	Workers       int            `json:"workers,omitempty"`
-	InitialAgents *int           `json:"initialAgents,omitempty"`
-	MaxAgents     int            `json:"maxAgents,omitempty"`
-	AgentsUsed    *int           `json:"agentsUsed,omitempty"`
-	TurnsByAgent  map[string]int `json:"turnsByAgent,omitempty"`
-	Status        string         `json:"status"`
-	StartedAt     time.Time      `json:"startedAt"`
-	FinishedAt    *time.Time     `json:"finishedAt,omitempty"`
+	Base           string         `json:"base"`
+	Workers        int            `json:"workers,omitempty"`
+	InitialAgents  *int           `json:"initialAgents,omitempty"`
+	MaxAgents      int            `json:"maxAgents,omitempty"`
+	AgentLimitMode string         `json:"agentLimitMode,omitempty"`
+	AgentsUsed     *int           `json:"agentsUsed,omitempty"`
+	TurnsByAgent   map[string]int `json:"turnsByAgent,omitempty"`
+	Status         string         `json:"status"`
+	ResultBranch   string         `json:"resultBranch,omitempty"`
+	StartedAt      time.Time      `json:"startedAt"`
+	FinishedAt     *time.Time     `json:"finishedAt,omitempty"`
 }
 
 type snapshot struct {
@@ -63,6 +65,15 @@ type event struct {
 	Label     string     `json:"label"`
 	Text      string     `json:"text"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	MessageID string     `json:"messageId,omitempty"`
+	To        string     `json:"to,omitempty"`
+	Protocol  string     `json:"protocol,omitempty"`
+	Acks      []eventAck `json:"acks,omitempty"`
+}
+
+type eventAck struct {
+	Account string     `json:"account"`
+	At      *time.Time `json:"at,omitempty"`
 }
 
 // runFiles only receives fixed artifact paths and runner-generated directory
@@ -173,12 +184,17 @@ func (r runFiles) run() (runRecord, error) {
 	}
 	if run.InitialAgents != nil {
 		initial := *run.InitialAgents
-		if run.Workers != 0 || initial < 1 || initial > 2 || run.MaxAgents < initial || run.MaxAgents > 256 ||
-			(run.AgentsUsed != nil && (*run.AgentsUsed < 0 || *run.AgentsUsed > run.MaxAgents)) {
-			return run, errors.New("invalid run.json: expected 1–2 initial agents within an agent budget of at most 256")
+		if run.Workers != 0 || initial < 1 || initial > 2 || run.MaxAgents < initial || run.MaxAgents > 256 {
+			return run, errors.New("invalid run.json: expected 1–2 initial agents within an agent limit of at most 256")
+		}
+		if run.AgentsUsed != nil && (*run.AgentsUsed < 0 || (run.AgentLimitMode != "concurrent" && *run.AgentsUsed > run.MaxAgents)) {
+			return run, errors.New("invalid run.json: agentsUsed out of range for this run")
 		}
 	} else if run.Workers < 1 || run.Workers > 256 {
 		return run, errors.New("invalid run.json: expected 1–256 workers for a legacy run")
+	}
+	if run.Status != "completed" {
+		run.ResultBranch = ""
 	}
 	switch run.Status {
 	case "completed", "running", "failed":
@@ -348,11 +364,36 @@ func (r runFiles) collectEvents(s *snapshot) error {
 	}); err != nil {
 		return err
 	}
+	cursors, err := r.messageCursors()
+	if err != nil {
+		return err
+	}
 	if err := readLog(r, "messages.jsonl", func(m struct {
-		From, FromAccount, To, Text string
-		CreatedAt                   time.Time
+		Seq                       int
+		ID, From, FromAccount, To string
+		Text                      string
+		CreatedAt                 time.Time
 	}) {
-		s.Events = append(s.Events, event{At: m.CreatedAt.UTC(), Slot: m.From, Account: m.FromAccount, Kind: "message", Label: "To " + m.To, Text: m.Text})
+		created := m.CreatedAt.UTC()
+		protocol := "a2a"
+		if m.To == "team" {
+			protocol = "broadcast"
+		}
+		e := event{
+			At: created, Slot: m.From, Account: m.FromAccount, Kind: "message", Label: "To " + m.To, Text: m.Text,
+			MessageID: m.ID, To: m.To, Protocol: protocol,
+		}
+		if m.To != "team" {
+			e.Acks = []eventAck{{Account: m.To, At: deliveryAt(s, cursors, m.To, "", m.Seq, created)}}
+		} else {
+			for _, recipient := range teamRecipients(s, m.FromAccount, created) {
+				e.Acks = append(e.Acks, eventAck{
+					Account: recipient.Account,
+					At:      deliveryAt(s, cursors, recipient.Slot, recipient.Account, m.Seq, created),
+				})
+			}
+		}
+		s.Events = append(s.Events, e)
 	}); err != nil {
 		return err
 	}
@@ -367,6 +408,86 @@ func (r runFiles) collectEvents(s *snapshot) error {
 		return r.collectRecruitEvents(s)
 	}
 	return nil
+}
+
+// messageCursors reads the durable delivery positions written before each
+// scheduled turn. They let the replay show when a message entered a recipient's
+// next snapshot, without inferring delivery from overlapping turn intervals.
+func (r runFiles) messageCursors() (map[string]int, error) {
+	entries, err := r.dirs("shared", "cursors")
+	if err != nil {
+		return nil, err
+	}
+	cursors := make(map[string]int)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || !entry.Type().IsRegular() {
+			continue
+		}
+		slot := strings.TrimSuffix(name, ".json")
+		if !agentName.MatchString(slot) && !legacySlotName.MatchString(slot) {
+			continue
+		}
+		var cursor struct {
+			MessageSeq int `json:"messageSeq"`
+		}
+		err := r.readJSON(&cursor, "shared", "cursors", name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read cursor %s: %w", slot, err)
+		}
+		cursors[slot] = cursor.MessageSeq
+	}
+	return cursors, nil
+}
+
+func teamRecipients(s *snapshot, fromAccount string, at time.Time) []identity {
+	var recipients []identity
+	seen := make(map[string]bool)
+	for _, id := range s.Identities {
+		if id.Account == "" || id.Account == fromAccount || id.CreatedAt.After(at) || (id.RetiredAt != nil && !id.RetiredAt.After(at)) {
+			continue
+		}
+		key := id.Slot + "\n" + strconv.Itoa(id.Generation) + "\n" + id.Account
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		recipients = append(recipients, id)
+	}
+	sort.Slice(recipients, func(i, j int) bool {
+		if recipients[i].Account != recipients[j].Account {
+			return recipients[i].Account < recipients[j].Account
+		}
+		return recipients[i].Slot < recipients[j].Slot
+	})
+	return recipients
+}
+
+// deliveryAt reports the first recorded turn start that could have included a
+// message for this recipient. It is intentionally conservative: without a
+// cursor advanced past the message and a later recorded turn, the recipient has
+// not acknowledged reading it.
+func deliveryAt(s *snapshot, cursors map[string]int, slot, account string, seq int, created time.Time) *time.Time {
+	if slot == "" || cursors[slot] < seq {
+		return nil
+	}
+	var earliest time.Time
+	for _, turn := range s.Turns {
+		if turn.Slot != slot || (account != "" && turn.Account != account) || turn.StartedAt.Before(created) {
+			continue
+		}
+		if earliest.IsZero() || turn.StartedAt.Before(earliest) {
+			earliest = turn.StartedAt
+		}
+	}
+	if earliest.IsZero() {
+		return nil
+	}
+	earliest = earliest.UTC()
+	return &earliest
 }
 
 func (r runFiles) collectRecruitEvents(s *snapshot) error {

@@ -130,8 +130,39 @@ func TestStableAgentSnapshot(t *testing.T) {
 		}
 	}
 	b, err := json.Marshal(s)
-	if err != nil || strings.Contains(string(b), `"workers"`) || strings.Contains(string(b), `"generation"`) || strings.Contains(string(b), "PRIVATE_") {
+	if err != nil || strings.Contains(string(b), `"workers"`) || strings.Contains(string(b), `"generation"`) || strings.Contains(string(b), `"agentLimitMode"`) || strings.Contains(string(b), "PRIVATE_") {
 		t.Errorf("unexpected JSON: %s (%v)", b, err)
+	}
+}
+
+func TestConcurrentAgentLimitProjection(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, mode string
+		valid      bool
+	}{
+		{"concurrent", `,"agentLimitMode":"concurrent"`, true},
+		{"historical lifetime", "", false},
+		{"unrecognized mode", `,"agentLimitMode":"other"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			publish(t, dir, "run.json", `{"base":"abc123","initialAgents":2,"maxAgents":3,"agentsUsed":4`+tc.mode+`}`)
+			s, err := runFiles(dir).snapshot()
+			if !tc.valid {
+				if err == nil {
+					t.Fatal("accepted agentsUsed above maxAgents without concurrent mode")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := json.Marshal(s)
+			if err != nil || !strings.Contains(string(b), `"agentLimitMode":"concurrent"`) ||
+				!strings.Contains(string(b), `"maxAgents":3`) || !strings.Contains(string(b), `"agentsUsed":4`) {
+				t.Errorf("unexpected projection: %s (%v)", b, err)
+			}
+		})
 	}
 }
 
@@ -252,11 +283,16 @@ func TestServe(t *testing.T) {
 		t.Errorf("missing running metadata: %s", before)
 	}
 	publish(t, dir, turnPath, `{"slot":"worker1","account":"worker1-g1","turn":1,"startedAt":"2026-02-01T10:00:02Z","status":"failed","durationMs":15,"error":"PRIVATE_OUTPUT"}`)
-	publish(t, dir, "run.json", `{"base":"abc123","workers":2,"status":"failed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:03Z"}`)
+	publish(t, dir, "run.json", `{"base":"abc123","workers":2,"status":"failed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:03Z","resultBranch":"chore/invalid","patchPath":"/PRIVATE_PATCH"}`)
 	after, _ := request(http.MethodGet, "api/run", "", 200)
 	var s snapshot
-	if err := json.Unmarshal([]byte(after), &s); err != nil || s.Status != "failed" || s.FinishedAt == nil || len(s.Turns) != 1 || s.Turns[0].Status != "failed" || s.Turns[0].DurationMs != 15 || strings.Contains(after, "PRIVATE_") {
+	if err := json.Unmarshal([]byte(after), &s); err != nil || s.Status != "failed" || s.FinishedAt == nil || len(s.Turns) != 1 || s.Turns[0].Status != "failed" || s.Turns[0].DurationMs != 15 || strings.Contains(after, "PRIVATE_") || strings.Contains(after, `"resultBranch"`) || strings.Contains(after, `"patchPath"`) {
 		t.Errorf("missing clean terminal metadata: %s (%v)", after, err)
+	}
+	publish(t, dir, "run.json", `{"base":"abc123","initialAgents":2,"maxAgents":2,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:03Z","resultBranch":"feat/agent-dashboard","patchPath":"/PRIVATE_PATCH"}`)
+	completed, _ := request(http.MethodGet, "api/run", "", 200)
+	if !strings.Contains(completed, `"resultBranch":"feat/agent-dashboard"`) || strings.Contains(completed, "PRIVATE_") || strings.Contains(completed, `"patchPath"`) {
+		t.Errorf("expected only the branch to be published: %s", completed)
 	}
 	publish(t, dir, "shared/board.jsonl", "PRIVATE_INVALID_JSON")
 	bad, _ := request(http.MethodGet, "api/run", "", 500)
@@ -271,5 +307,48 @@ func TestServe(t *testing.T) {
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("server did not stop")
+	}
+}
+
+func TestMessageRouteProtocolAndAckProjection(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "run.json", `{"base":"abc123","initialAgents":2,"maxAgents":4,"agentsUsed":2,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:08Z"}`)
+	publish(t, dir, "shared/identities.jsonl", `{"slot":"agent-1","account":"agent-1","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+{"slot":"agent-2","account":"agent-2","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+`)
+	publish(t, dir, "shared/messages.jsonl", `{"seq":1,"id":"M1","from":"agent-1","fromAccount":"agent-1","to":"agent-2","text":"Direct request","createdAt":"2026-02-01T10:00:01Z"}
+{"seq":2,"id":"M2","from":"agent-1","fromAccount":"agent-1","to":"team","text":"Team update","createdAt":"2026-02-01T10:00:02Z"}
+{"seq":3,"id":"M3","from":"agent-2","fromAccount":"agent-2","to":"agent-1","text":"Waiting for a turn","createdAt":"2026-02-01T10:00:03Z"}
+`)
+	publish(t, dir, "turns/agent-1/t1/turn.json", `{"slot":"agent-1","account":"agent-1","turn":1,"startedAt":"2026-02-01T10:00:06Z","status":"completed","durationMs":1000}`)
+	publish(t, dir, "turns/agent-2/t1/turn.json", `{"slot":"agent-2","account":"agent-2","turn":1,"startedAt":"2026-02-01T10:00:05Z","status":"completed","durationMs":1000}`)
+	publish(t, dir, "shared/cursors/agent-1.json", `{"boardSeq":0,"messageSeq":2}`)
+	publish(t, dir, "shared/cursors/agent-2.json", `{"boardSeq":0,"messageSeq":2}`)
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Events) != 3 {
+		t.Fatalf("events: %+v", s.Events)
+	}
+	direct, broadcast, pending := s.Events[0], s.Events[1], s.Events[2]
+	if direct.MessageID != "M1" || direct.To != "agent-2" || direct.Protocol != "a2a" || len(direct.Acks) != 1 || direct.Acks[0].Account != "agent-2" || direct.Acks[0].At == nil || direct.Acks[0].At.Format(time.RFC3339) != "2026-02-01T10:00:05Z" {
+		t.Errorf("direct message projection: %+v", direct)
+	}
+	if broadcast.MessageID != "M2" || broadcast.To != "team" || broadcast.Protocol != "broadcast" || len(broadcast.Acks) != 1 || broadcast.Acks[0].Account != "agent-2" || broadcast.Acks[0].At == nil || broadcast.Acks[0].At.Format(time.RFC3339) != "2026-02-01T10:00:05Z" {
+		t.Errorf("broadcast message projection: %+v", broadcast)
+	}
+	if pending.MessageID != "M3" || pending.Protocol != "a2a" || len(pending.Acks) != 1 || pending.Acks[0].Account != "agent-1" || pending.Acks[0].At != nil {
+		t.Errorf("pending message projection: %+v", pending)
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	containsAll := []string{`"messageId":"M1"`, `"to":"agent-2"`, `"protocol":"a2a"`, `"account":"agent-2"`, `"protocol":"broadcast"`}
+	for _, want := range containsAll {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("missing %s in %s", want, b)
+		}
 	}
 }

@@ -24,9 +24,20 @@ func Env() []string {
 
 // Run returns Git's stdout, or an error including its diagnostics.
 func Run(ctx context.Context, dir string, args ...string) (string, error) {
+	return run(ctx, dir, Env(), args...)
+}
+
+// RunLocal permits only Git's local-file transport, even if Git config has
+// remote URL rewrites or an inherited environment would allow more protocols.
+func RunLocal(ctx context.Context, dir string, args ...string) (string, error) {
+	env := append(Env(), "GIT_ALLOW_PROTOCOL=file", "GIT_NO_LAZY_FETCH=1")
+	return run(ctx, dir, env, args...)
+}
+
+func run(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = Env()
+	cmd.Env = env
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.Output()

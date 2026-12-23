@@ -23,7 +23,7 @@ func agentPrompt(task, dir, head string, c config, a *agentState, snapshot store
 	if !c.PeerReview {
 		review = "Peer approval is not required in this run. Verify your own work before merging."
 	}
-	return fmt.Sprintf(`You are %[1]s. Your team started with %[2]d agent(s) and has a lifetime budget of %[3]d.
+	return fmt.Sprintf(`You are %[1]s. Your team started with %[2]d agent(s) and can have at most %[3]d active at once, including agents waiting for a turn.
 Claim work, do it, verify it, coordinate through the shared board and messages, and merge work into the local team main.
 
 ## Overall goal
@@ -61,7 +61,7 @@ Claim work, do it, verify it, coordinate through the shared board and messages, 
 7. Merge with 'neil merge <branch>'. This runs %[13]s and advances local main only when the check passes. Resolve conflicts or failures and request review again when required.
 8. Publish 'neil board write PATCH_SUMMARY "files=A | idea=B | evidence=C" --delegation <id>' after a merge, then continue with the next piece or retire.
 9. If a concrete task needs another agent, queue it with 'neil recruit "<task>"'. Neil considers queued requests after the current round; a queued request is not an acceptance. Check 'neil recruit --status' for decisions. Durable context belongs on the board or in Git, not only in your checkout.
-10. Retire only after finishing or explicitly handing over work: 'neil retire --reason "..."'. Retirement ends your identity and does not free any budget. Neil never recruits a replacement automatically.
+10. Retire only after finishing or explicitly handing over work: 'neil retire --reason "..."'. Retirement (including at the per-agent turn limit) ends your identity and frees capacity after the round drains. Neil never recruits a replacement automatically.
 
 Board notes: FACT/OBSERVED/FAIL/CLAIM (max 100 chars), PATCH_SUMMARY/SUGGESTION (max 300 chars; PATCH_SUMMARY needs files= | idea= | evidence=; SUGGESTION needs change= | evidence=). Use neil board read, neil board grep "a&b|c", neil board unfold G1,G2.
 Messages: neil msg send <agent-N|team> "text", neil msg inbox.
