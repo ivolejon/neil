@@ -50,7 +50,7 @@ async function runRole({ role, argv, cwd, runDir, prompt, timeoutMs, signal }) {
     console.log(`Starting ${role}`);
     await new Promise((resolve, reject) => {
       const child = spawn(command, args, {
-        cwd, env: gitEnv, detached: true,
+        cwd, env: { ...gitEnv, PWD: cwd }, detached: true,
         stdio: [takesArg ? 'ignore' : handles[0].fd, handles[1].fd, handles[2].fd],
       });
       let reason;

@@ -1,8 +1,8 @@
 {
   "timeoutSeconds": 300,
   "roles": {
-    "implement": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--", "{prompt}"],
-    "test-plan": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--tools", "read,grep,find,ls", "--", "{prompt}"],
-    "review": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--tools", "read,grep,find,ls", "--", "{prompt}"]
+    "implement": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
+    "test-plan": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--tools", "read,grep,find,ls", "--", "{prompt}"],
+    "review": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--tools", "read,grep,find,ls", "--", "{prompt}"]
   }
 }

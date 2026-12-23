@@ -18,7 +18,7 @@ The printed run directory contains the checkouts, role prompts, stdout and stder
 
 ## Use another harness
 
-`team.json` contains a `roles` object with `implement`, `test-plan`, and `review` command arrays, and optional `timeoutSeconds` (per invocation, default 300). Each role can use a different harness or model. Commands run directly, without shell expansion, in the role checkout. Use a command on `PATH` or an absolute path for a wrapper.
+`team.json` contains a `roles` object with `implement`, `test-plan`, and `review` command arrays, and optional `timeoutSeconds` (per invocation, default 300). Each role can use a different harness or model. Commands run directly, without shell expansion, in the role checkout, with `PWD` set to that checkout. Use a command on `PATH` or an absolute path for a wrapper.
 
 - An exact `{prompt}` argument is replaced by the full prompt. Otherwise the prompt is sent on standard input, with EOF immediately after it.
 - Use non-interactive CLI mode. Return final notes on stdout, diagnostics on stderr, and a nonzero exit status if the run fails. A wrapper can translate the harness's interface into this contract.
@@ -28,13 +28,15 @@ The printed run directory contains the checkouts, role prompts, stdout and stder
 
 Separate repositories prevent accidental editing in a shared checkout; they are **not a security sandbox**. Adapters run as your user, inherit your environment (except `GIT_*` variables), and can access files and the network subject to their own permissions. Only run trusted adapters against repos you are authorized to send to their configured model providers. Don't run with production credentials or against untrusted code. Pin the permissions you want in your adapter, and don't turn on any auto-push behavior. Prompts and logs can contain source code or sensitive information; don't share the run directory blindly.
 
-## Next: run a small pilot
+## Pilot
+
+A live pilot has been run once; see `HANDOFF.md` for results and next steps. To run another one:
 
 1. Make a disposable Git repo with a small function and an existing test command. Write a task with one observable change and one edge case, such as trimming surrounding whitespace while preserving empty input.
 2. Run the same task from the same commit once with a single coding agent and once with the team runner. For the team run, use a second real harness for `test-plan` or `review` to verify that the adapters interoperate. Use the same implementer harness and model in both runs.
 3. Run the same acceptance tests on both patches. Note the wall time, any review findings that changed your decision, and model cost if available. Keep the runner simple until the pilot shows what is missing.
 
-The local runner tests use fake adapters. A mixed-harness run with real model providers is not yet verified.
+The local runner tests use fake adapters. A mixed-harness pilot with real model providers ran on a disposable repo; see `HANDOFF.md`.
 
 ## Test without API calls
 
@@ -42,4 +44,4 @@ The local runner tests use fake adapters. A mixed-harness run with real model pr
 npm test
 ```
 
-Tests use fake adapters, covering both input modes, isolated checkouts, patch handoff and worker timeout. No API credentials or installation step needed.
+Tests use fake adapters, covering both input modes, isolated checkouts, consistent `PWD`, patch handoff and worker timeout. No API credentials or installation step needed.

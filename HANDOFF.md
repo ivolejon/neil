@@ -18,6 +18,18 @@ The bundle contains Git history, not CLI installations, provider credentials, so
 
 ## Verified and next step
 
-The tests use fake CLIs and cover stdin and argument prompts, isolated checkouts, patch handoff, and timeout. No live model calls or cross-harness run have been verified yet.
+The local tests use fake CLIs and cover stdin and argument prompts, isolated checkouts, patch handoff, worker timeout, and a consistent `PWD` in each role checkout.
 
-Next, run the pilot in the README on a disposable repo. Use Pi (or another CLI) for implementation and a different harness for review. Compare the results with the same implementer running solo on the same task and baseline. Before adding features, check whether independent review changed a decision or caught a missed case.
+A live pilot ran on a disposable repo with one observable change and one edge case (trim surrounding whitespace, keep empty and whitespace-only input empty):
+
+- Solo Pi (`opencode-go/deepseek-v4.1-flash`) took 28.9 s, fixed the function correctly, added two regression tests, and passed every acceptance case.
+- Team run with the same Pi implementer took 102.8 s. OpenCode planned tests (`claude-haiku-5-5`) and reviewed (`glm-5.3`) with read-only tools. The implementation was equally correct and passed every acceptance case, but the implementer added no regression tests; the reviewer caught that gap and recommended adding the planned cases.
+
+Findings from the pilot:
+
+- `team.pi.example.json` used `--no-mcp`, which Pi 0.99.2 rejects. Removed.
+- OpenCode resolves its project root from `PWD` instead of the process cwd, so role commands that inherit a stale `PWD` see the wrong workspace. The runner now sets `PWD` to the role checkout.
+- OpenCode's read-only reviewer needs explicit `external_directory` access to the run directory to read `implementation.patch` and the notes; the planner should deny external directories.
+- OpenRouter credentials hit a workspace budget cap during setup, so the OpenCode adapter was configured as a custom `opencode-go` provider. Non-interactive text output didn't expose model cost; only wall time was recorded.
+
+Next, repeat the pilot with a subtle behavioral edge case to measure whether independent review catches a missed behavior, not only missing tests. Keep the runner simple until another task shows what is missing.

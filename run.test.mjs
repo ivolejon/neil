@@ -44,6 +44,7 @@ test('runs mixed CLI adapters from the same commit and hands a patch to review',
       const fs = require('node:fs');
       if (!fs.readFileSync(0, 'utf8').includes('Change the greeting.')) process.exit(1);
       if (fs.readFileSync('greeting.txt', 'utf8') !== 'hello\\n') process.exit(2);
+      if (fs.realpathSync(process.env.PWD) !== fs.realpathSync(process.cwd())) process.exit(3);
       fs.writeFileSync('greeting.txt', 'hej\\n');
       fs.writeFileSync('new.txt', 'new file\\n');
       console.log('implemented');
@@ -52,11 +53,13 @@ test('runs mixed CLI adapters from the same commit and hands a patch to review',
       const fs = require('node:fs');
       if (!process.argv[1].includes('Change the greeting.')) process.exit(1);
       if (fs.readFileSync('greeting.txt', 'utf8') !== 'hello\\n') process.exit(2);
+      if (fs.realpathSync(process.env.PWD) !== fs.realpathSync(process.cwd())) process.exit(3);
       console.log('assert greeting');
     `), '{prompt}'],
     review: node(`
       const fs = require('node:fs');
       const path = require('node:path');
+      if (fs.realpathSync(process.env.PWD) !== fs.realpathSync(process.cwd())) process.exit(3);
       const prompt = fs.readFileSync(0, 'utf8');
       const read = name => fs.readFileSync(path.join('..', name), 'utf8');
       if (!prompt.includes('implementation.patch') || !read('implementation.patch').includes('+hej')) process.exit(1);
