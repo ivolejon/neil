@@ -105,7 +105,7 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 
 | Setting | What it controls |
 | --- | --- |
-| `maxAgents` | Concurrent active-agent cap (default 10; range 1–256, at least 2 with peer review). Counts initial agents and onboarded recruits until retirement, including idle agents. |
+| `maxAgents` | Optional concurrent active-agent cap (omit for default 10; range 1–256, at least 2 with peer review). Counts initial agents and onboarded recruits until retirement, including idle agents. |
 | `maxTurnsPerAgent` | Maximum turns for each agent (default 4; 1–1000). Reaching the limit ends the identity. |
 | `timeoutSeconds` / `runTimeoutSeconds` | Time limit for one turn / the whole run. |
 | `wakeStaggerSeconds` | Delay between starts within a round. |
@@ -183,9 +183,7 @@ If you want to try the changes, run `git apply "$PATCH"` in that review checkout
 
 ## Activity dashboard
 
-![Neil's activity dashboard showing a legacy demo run with a replay timeline and coordination panels](docs/dashboard.png)
-
-*This screenshot is from a legacy run. New runs show stable agent identities without slots or generation badges.*
+![Neil's activity dashboard showing a demo run with a replay timeline, stable agent lanes, message delivery status, and coordination panels](docs/dashboard.png)
 
 While Neil is working, copy the printed run directory into a second terminal:
 
