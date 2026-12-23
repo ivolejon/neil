@@ -236,6 +236,75 @@ func openRequests(events []event) []event {
 	return open
 }
 
+// OpenRequest is the durable identity of a review request that still needs a
+// reviewer. The author fields let callers keep the author from reviewing their
+// own branch.
+type OpenRequest struct {
+	ID            string
+	Branch        string
+	Head          string
+	AuthorSlot    string
+	AuthorAccount string
+}
+
+// OpenRequests returns the latest review request per branch that is still open:
+// it has no review decision for its head and has not been merged. Older requests
+// on the same branch are superseded, even when their head differs.
+func OpenRequests(runDir string) ([]OpenRequest, error) {
+	var open []OpenRequest
+	err := store.WithLock(runDir, "reviews", func() error {
+		events, err := readEvents(runDir)
+		if err != nil {
+			return err
+		}
+		open = detectOpenRequests(events)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return open, nil
+}
+
+func detectOpenRequests(events []event) []OpenRequest {
+	latest := map[string]event{}
+	var branches []string
+	merged := map[string]bool{}
+	decided := map[string]bool{}
+	for _, e := range events {
+		switch e.Kind {
+		case "request":
+			if _, ok := latest[e.Branch]; !ok {
+				branches = append(branches, e.Branch)
+			}
+			latest[e.Branch] = e
+		case "review":
+			if e.RequestID != "" && e.Decision != "" {
+				decided[e.RequestID] = true
+			}
+		case "merged":
+			if e.RequestID != "" {
+				merged[e.RequestID] = true
+			}
+		}
+	}
+	var open []OpenRequest
+	for _, branch := range branches {
+		req := latest[branch]
+		if merged[req.ID] || decided[req.ID] {
+			continue
+		}
+		open = append(open, OpenRequest{
+			ID:            req.ID,
+			Branch:        req.Branch,
+			Head:          req.Head,
+			AuthorSlot:    req.AuthorSlot,
+			AuthorAccount: req.AuthorAccount,
+		})
+	}
+	return open
+}
+
 func HasOpenReviews(runDir string) (bool, error) {
 	events, err := readEvents(runDir)
 	return len(openRequests(events)) > 0, err
