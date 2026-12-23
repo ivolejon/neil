@@ -148,7 +148,7 @@ func Respond(runDir, cwd, slot, account, id, decision, note string) (string, err
 			return err
 		}
 		if head != req.Head {
-			return fmt.Errorf("branch %s head changed since %s; request a new review", req.Branch, id)
+			return fmt.Errorf("branch %s head changed since %s (request superseded); request a new review", req.Branch, id)
 		}
 		if err := appendEvent(runDir, events, event{Kind: "review", RequestID: id, Branch: req.Branch, Head: head, ReviewerSlot: slot, ReviewerAccount: account, Decision: decision, Note: note}); err != nil {
 			return err

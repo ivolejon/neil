@@ -168,7 +168,8 @@ esac`, map[string]any{
 	}
 	contains(t, read(t, dir, "auto-reviewer-prompt"),
 		"Assigned review (dedicated reviewer)", "agent-1/work", "exact head",
-		"run relevant tests", "approve", "changes", "retire", "do not edit",
+		"run relevant tests", "approve", "changes", "retire", "do not modify",
+		"do not push", "Review request: R1", "Branch: agent-1/work", "Exact head:",
 		"may only review and report")
 	contains(t, read(t, dir, "claim-out"), "dedicated reviewer")
 	contains(t, read(t, dir, "merge-out"), "dedicated reviewer")

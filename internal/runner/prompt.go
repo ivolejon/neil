@@ -15,11 +15,12 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	if request != nil {
 		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n", request.Requester, request.ID, request.Task)
 	}
-	reviewSection := ""
 	if review != nil {
-		reviewSection = fmt.Sprintf("\n## Assigned review (dedicated reviewer)\n\nReview request %s for branch %s at exact head %s. You may only review and report: do not edit, commit, or push repository code and do not merge. Fetch the branch, inspect the diff, run relevant tests, then approve or request changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'. Retire with 'neil retire --reason \"...\"' after reporting.\n", review.RequestID, review.Branch, review.Head, review.RequestID, review.RequestID)
-	} else if notice != nil {
-		reviewSection = fmt.Sprintf("\n## Open review request needing a reviewer\n\nReview request %s for branch %s at head %s. Fetch the branch, inspect the diff, run relevant tests, then approve or request changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'.\n", notice.RequestID, notice.Branch, notice.Head, notice.RequestID, notice.RequestID)
+		return reviewerPrompt(task, dir, head, c, agentID, cwd, review, snapshot)
+	}
+	reviewSection := ""
+	if notice != nil {
+		reviewSection = fmt.Sprintf("\n## Open review request needing a reviewer\n\n- Review request: %s\n- Branch: %s\n- Exact head: %s\n\nFetch the branch, inspect the diff, run relevant tests, then approve or request changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'.\n", notice.RequestID, notice.Branch, notice.Head, notice.RequestID, notice.RequestID)
 	}
 	checks := "the repository tests (no automatic check is configured)"
 	if c.Checks != "" {
@@ -76,4 +77,49 @@ Board notes: FACT/OBSERVED/FAIL/CLAIM (max 100 chars), PATCH_SUMMARY/SUGGESTION 
 Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>.
 
 Do not end your turn while you can still advance your claimed work. End it when you retire or when you are blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection)
+}
+
+func reviewerPrompt(task, dir, head string, c config, agentID, cwd string, review *reviewAssignment, snapshot store.Snapshot) string {
+	checks := "the repository tests (no automatic check is configured)"
+	if c.Checks != "" {
+		checks = "the configured check (" + c.Checks + ")"
+	}
+	return fmt.Sprintf(`You are %[1]s. Neil auto-recruited you as a dedicated reviewer for one exact review request.
+You may only review and report: do not modify repository code, do not edit, do not commit, do not push, do not claim work, and do not merge.
+
+## Overall goal
+
+%[2]s
+
+## Assigned review (dedicated reviewer)
+
+- Review request: %[3]s
+- Branch: %[4]s
+- Exact head: %[5]s
+
+## Shared context board (recent)
+
+%[6]s
+
+## Messages (unread)
+
+%[7]s
+
+Acknowledge every message you receive with 'neil msg ack <id>' after reading it.
+
+## Workspace
+
+- Run directory: %[8]s
+- Your checkout: %[9]s. Its origin is the local team repository; main is at %[10]s.
+- The 'neil' CLI is on PATH with NEIL_RUN and NEIL_AGENT set for you.
+- Do not push to any external remote or change external systems.
+
+## Review procedure
+
+1. Fetch and inspect exactly branch %[4]s at exact head %[5]s (for example 'git fetch origin %[4]s' and 'git diff origin/main...FETCH_HEAD'). If the branch head moved or this request was superseded, do not approve it; report that and retire.
+2. Read the diff and run relevant tests/checks: %[11]s.
+3. Leave one decision for request %[3]s: 'neil review approve %[3]s --note "..."' to approve or 'neil review changes %[3]s --note "..."' to request changes.
+4. Retire immediately afterwards: 'neil retire --reason "review complete"'.
+`, agentID, task, review.RequestID, review.Branch, review.Head,
+		store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, checks)
 }

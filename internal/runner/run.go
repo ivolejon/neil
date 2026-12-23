@@ -312,7 +312,7 @@ func (r *roster) hasOtherActiveReviewer(req integration.OpenRequest) bool {
 
 func autoReviewerTask(req integration.OpenRequest) string {
 	return fmt.Sprintf(
-		"Review branch %s at exact head %s (review request %s). Fetch the branch, inspect the diff, and run relevant tests. Then approve with 'neil review approve %s --note \"...\"' or request changes with 'neil review changes %s --note \"...\"'. Do not edit, commit, or push repository code and do not merge. Retire with 'neil retire --reason \"...\"' after reporting your decision.",
+		"Review branch %s at exact head %s (review request %s). Fetch the branch, inspect the diff, and run relevant tests. Then approve with 'neil review approve %s --note \"...\"' or request changes with 'neil review changes %s --note \"...\"'. Do not modify repository code, do not edit, do not commit, do not push, do not claim work, and do not merge. If the branch head moved or the request was superseded, do not approve it. Retire with 'neil retire --reason \"...\"' after reporting your decision.",
 		req.Branch, req.Head, req.ID, req.ID, req.ID,
 	)
 }
@@ -342,6 +342,11 @@ func (r *roster) recruitAutoReviewer(ctx context.Context, p *progress, c config,
 		return fmt.Errorf("record recruit decision %s: %w", request.ID, err)
 	}
 	r.requestsHandled++
+	if _, err := store.AppendEvent(dir, store.SystemActor(), "review.auto_recruited", map[string]any{
+		"agent": agent.id, "requestId": req.ID, "branch": req.Branch, "head": req.Head,
+	}); err != nil {
+		return fmt.Errorf("record auto-reviewer event for %s: %w", agent.id, err)
+	}
 	p.log("Auto-reviewer %s recruited for %s branch=%s head=%s (recruit request %s)\n", agent.id, req.ID, req.Branch, req.Head, request.ID)
 	launch(agent)
 	return nil
