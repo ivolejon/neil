@@ -341,6 +341,11 @@ func (r *roster) recruitAutoReviewer(ctx context.Context, p *progress, c config,
 	if err := store.AppendRecruitDecision(dir, decision); err != nil {
 		return fmt.Errorf("record recruit decision %s: %w", request.ID, err)
 	}
+	if err := store.AppendAutoReviewer(dir, store.AutoReviewer{
+		Agent: agent.id, RequestID: req.ID, Branch: req.Branch, Head: req.Head,
+	}); err != nil {
+		return fmt.Errorf("record auto-reviewer %s: %w", agent.id, err)
+	}
 	r.requestsHandled++
 	if _, err := store.AppendEvent(dir, store.SystemActor(), "review.auto_recruited", map[string]any{
 		"agent": agent.id, "requestId": req.ID, "branch": req.Branch, "head": req.Head,

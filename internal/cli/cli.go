@@ -182,8 +182,16 @@ func (w session) assertMayModify() error {
 	if err != nil {
 		return err
 	}
-	if identity != nil && identity.ReviewOnly {
-		return fmt.Errorf("dedicated reviewer %s may only review and report; it cannot modify code, claim, recruit, request review, or merge", w.account)
+	reviewer := identity != nil && identity.ReviewOnly
+	if !reviewer {
+		isReviewer, err := store.IsAutoReviewer(w.runDir, w.slot)
+		if err != nil {
+			return err
+		}
+		reviewer = isReviewer
+	}
+	if reviewer {
+		return fmt.Errorf("dedicated reviewer %s may only review and report; it cannot modify code, cannot claim, cannot recruit, cannot request review, and cannot merge", w.account)
 	}
 	return nil
 }
