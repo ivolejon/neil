@@ -1,0 +1,162 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ivolejon/neil/internal/gitutil"
+	"github.com/ivolejon/neil/internal/store"
+)
+
+func Merge(runDir, cwd, slot, account, branch string, peerReview bool, checks string) (string, error) {
+	runDir, err := filepath.Abs(runDir)
+	if err != nil {
+		return "", err
+	}
+	head, err := remoteHead(cwd, branch)
+	if err != nil {
+		return "", err
+	}
+	var result string
+	err = store.WithLockTimeout(runDir, "merge", 2*time.Minute, func() error {
+		currentHead, err := remoteHead(cwd, branch)
+		if err != nil {
+			return err
+		}
+		if currentHead != head {
+			return fmt.Errorf("branch %s moved while waiting for the merge lock; retry", branch)
+		}
+		if peerReview {
+			events, err := readEvents(runDir)
+			if err != nil {
+				return err
+			}
+			if _, err := approvedRequest(events, branch, head); err != nil {
+				return err
+			}
+		}
+		checkout, err := os.MkdirTemp(runDir, "merge-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(checkout)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+		defer cancel()
+		team := store.RunPaths(runDir).TeamGit
+		if _, err := gitutil.Run(ctx, runDir, "clone", "--quiet", "--branch", "main", "--", team, checkout); err != nil {
+			return err
+		}
+		for _, cfg := range [][2]string{{"user.name", account}, {"user.email", account + "@neil.local"}, {"commit.gpgsign", "false"}} {
+			if _, err := gitutil.Run(ctx, checkout, "config", cfg[0], cfg[1]); err != nil {
+				return err
+			}
+		}
+		ref := "refs/heads/" + branch
+		if _, err := gitutil.Run(ctx, checkout, "fetch", "--quiet", "origin", ref); err != nil {
+			return err
+		}
+		fetched, err := gitutil.Run(ctx, checkout, "rev-parse", "FETCH_HEAD")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(fetched) != head {
+			return fmt.Errorf("branch %s moved while preparing the merge; retry", branch)
+		}
+		// Use the checked object ID, not a mutable branch name. The checkout
+		// contains exactly the candidate that will be tested and pushed.
+		if _, err := gitutil.Run(ctx, checkout, "merge", "--no-edit", head); err != nil {
+			return fmt.Errorf("merge conflict for %s: %s", branch, diagnostic(err.Error()))
+		}
+		commit, err := gitutil.Run(ctx, checkout, "rev-parse", "HEAD")
+		if err != nil {
+			return err
+		}
+		commit = strings.TrimSpace(commit)
+		checkOutput, err := runChecks(ctx, checkout, strings.TrimSpace(checks))
+		if err != nil {
+			return fmt.Errorf("checks failed for %s: %s", branch, diagnostic(err.Error()))
+		}
+		// A reviewer may withdraw an approval during checks. Re-read under
+		// the reviews lock and hold it through the push and merge event.
+		if err := store.WithLock(runDir, "reviews", func() error {
+			events, err := readEvents(runDir)
+			if err != nil {
+				return err
+			}
+			currentHead, err := remoteHead(checkout, branch)
+			if err != nil {
+				return err
+			}
+			if currentHead != head {
+				return fmt.Errorf("branch %s head changed during merge; retry", branch)
+			}
+			var req event
+			if peerReview {
+				req, err = approvedRequest(events, branch, head)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := gitutil.Run(ctx, checkout, "push", "--quiet", "--", team, commit+":refs/heads/main"); err != nil {
+				return fmt.Errorf("could not advance main for %s: %s", branch, diagnostic(err.Error()))
+			}
+			return appendEvent(runDir, events, event{Kind: "merged", RequestID: req.ID, Branch: branch, Head: head, Commit: commit, MergedBySlot: slot, MergedByAccount: account})
+		}); err != nil {
+			return err
+		}
+		result = fmt.Sprintf("merged %s (%s) into main", branch, commit)
+		if checkOutput != "" {
+			result += "\n" + checkOutput
+		}
+		return nil
+	})
+	return result, err
+}
+
+func diagnostic(s string) string {
+	const limit = 2000
+	if len(s) > limit {
+		return s[len(s)-limit:]
+	}
+	return s
+}
+
+// Keep checks in the worker's process group so the runner can kill their
+// descendants too if the worker exceeds its turn timeout.
+func runChecks(ctx context.Context, dir, checks string) (string, error) {
+	if checks == "" {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", checks)
+	cmd.Dir = dir
+	cmd.Env = append(gitutil.Env(), "PWD="+dir)
+	cmd.WaitDelay = time.Second
+	var stdout, stderr checkBuffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return "", fmt.Errorf("%w\n%s", err, diagnostic(strings.TrimSpace(stdout.buf.String()+"\n"+stderr.buf.String())))
+	}
+	return strings.TrimSpace(stdout.buf.String()), nil
+}
+
+type checkBuffer struct{ buf bytes.Buffer }
+
+func (b *checkBuffer) Write(p []byte) (int, error) {
+	const limit = 16 << 20
+	if len(p) > limit-b.buf.Len() {
+		return 0, fmt.Errorf("check output exceeded %d bytes", limit)
+	}
+	return b.buf.Write(p)
+}
