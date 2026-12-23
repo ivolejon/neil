@@ -1,6 +1,6 @@
 # Handoff
 
-Bassino is a local, harness-agnostic prototype for ordinary coding tasks. It uses Node.js and Git only. Each role runs a configurable non-interactive CLI command in its own temporary checkout: implementation and test planning run in parallel, then a separate reviewer receives the patch and notes. No automatic push, merge, or patch application.
+Bassino is a local, harness-agnostic prototype for self-organizing coding agents. It uses Node.js and Git only. A team of equal workers claims work on a shared board, coordinates through messages and identities, reviews each other's branches, and merges into a local team repository. The runner only starts turns, delivers unread context and publishes the final patch. No automatic push, merge or patch application touches the source repository.
 
 ## Resume on another computer
 
@@ -14,22 +14,36 @@ cd Bassino
 npm test
 ```
 
-The bundle contains Git history, not CLI installations, provider credentials, source repos, or temporary run artifacts. Install and authenticate your chosen agent CLIs separately. Read `README.md` for the adapter contract and `bassino.pi.example.json` for an example. Checkouts aren't a security sandbox.
+The bundle contains Git history, not CLI installations, provider credentials, source repos, or temporary run artifacts. Install and authenticate your chosen agent CLIs separately. Read `README.md` for the worker model, config and adapter contract, and `bassino.pi.example.json` for an example. Checkouts aren't a security sandbox.
 
 ## Verified and next step
 
-The local tests use fake CLIs and cover stdin and argument prompts, isolated checkouts, patch handoff, worker timeout, and a consistent `PWD` in each role checkout.
+The local tests use fake CLIs and cover the worker model end to end:
 
-A live pilot ran on a disposable repo with one observable change and one edge case (trim surrounding whitespace, keep empty and whitespace-only input empty):
+- Two workers claim, review and merge distinct files into the local team `main`; the final patch contains both changes and the source repository stays untouched.
+- `bassino merge` rejects a branch without peer approval and a branch whose configured checks fail.
+- A retiring worker gets a replacement generation in the same slot with the recent board.
+- Turn timeout keeps diagnostics; the old `roles` config is rejected.
+- Board validation, claim expiry, delegation replacement, folding, boolean grep, unfold, parallel append locking, message cursors, snapshots and identity lifecycle are covered directly.
 
-- Solo Pi (`opencode-go/deepseek-v4.1-flash`) took 28.9 s, fixed the function correctly, added two regression tests, and passed every acceptance case.
-- Team run with the same Pi implementer took 102.8 s. OpenCode planned tests (`claude-haiku-5-5`) and reviewed (`glm-5.3`) with read-only tools. The implementation was equally correct and passed every acceptance case, but the implementer added no regression tests; the reviewer caught that gap and recommended adding the planned cases.
+The fixed-role live pilot from before the redesign is still useful as a harness reference:
 
-Findings from the pilot:
+- Solo Pi (`opencode-go/deepseek-v4.1-flash`) took 28.9 s and passed the acceptance cases.
+- A mixed-harness team run with Pi and OpenCode took 102.8 s. The reviewer caught that the implementer added no regression tests.
+- `bassino.pi.example.json` no longer uses the removed `--no-mcp` flag. The runner sets `PWD` to each worker checkout because OpenCode resolves its project root from `PWD`.
+- OpenCode read-only agents need explicit `external_directory` access to the run artifacts; OpenRouter credentials hit a workspace budget cap, so the pilot used the `opencode-go` provider through a custom provider entry.
+- Non-interactive text output didn't expose model cost; only wall time was recorded.
 
-- `bassino.pi.example.json` used `--no-mcp`, which Pi 0.99.2 rejects. Removed.
-- OpenCode resolves its project root from `PWD` instead of the process cwd, so role commands that inherit a stale `PWD` see the wrong workspace. The runner now sets `PWD` to the role checkout.
-- OpenCode's read-only reviewer needs explicit `external_directory` access to the run directory to read `implementation.patch` and the notes; the planner should deny external directories.
-- OpenRouter credentials hit a workspace budget cap during setup, so the OpenCode adapter was configured as a custom `opencode-go` provider. Non-interactive text output didn't expose model cost; only wall time was recorded.
+Decisions taken for the worker model:
 
-Next, repeat the pilot with a subtle behavioral edge case to measure whether independent review catches a missed behavior, not only missing tests. Keep the runner simple until another task shows what is missing.
+- The old three-role mode is removed; it remains only in Git history.
+- All workers share one `agent` command in the first version.
+- Peer review is required before merge (`peerReview: true` by default); `bassino merge` also runs configured `checks`.
+- Board notes and messages are delivered at turn boundaries in this version. Mid-turn delivery waits for a harness session or hook layer.
+- `jobctl` is not used by Bassino or by its test workflow.
+
+Next steps:
+
+1. Run a live pilot of the worker model with 2-4 Pi workers on a disposable repo, including a task with a subtle behavioral edge case. Compare wall time, board notes, review findings, merges and final patch with a solo worker.
+2. Dogfooding test: point the worker model at a disposable clone of Bassino itself and ask it to rewrite the project in Go as a bounded task. Keep the JS implementation and its tests as the behavioral spec, install the Go toolchain first, and inspect the resulting patch before replacing the JS tree.
+3. Revisit standards-based messaging after the worker loop is stable. MCP over stdio fits the board/message tools and has an official Go SDK (`github.com/modelcontextprotocol/go-sdk`); A2A is the longer-term agent-to-agent standard (`github.com/a2aproject/a2a-go`) if workers ever run remotely; ACP could later provide persistent harness sessions for mid-turn notices.

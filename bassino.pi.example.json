@@ -1,8 +1,11 @@
 {
+  "workers": 4,
+  "agent": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
   "timeoutSeconds": 300,
-  "roles": {
-    "implement": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
-    "test-plan": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--tools", "read,grep,find,ls", "--", "{prompt}"],
-    "review": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--tools", "read,grep,find,ls", "--", "{prompt}"]
-  }
+  "maxTurnsPerSlot": 4,
+  "runTimeoutSeconds": 3600,
+  "wakeStaggerSeconds": 0,
+  "claimTtlSeconds": 3600,
+  "checks": "npm test",
+  "peerReview": true
 }
