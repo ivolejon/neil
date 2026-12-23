@@ -16,18 +16,35 @@ case "$arch" in
 esac
 
 asset="neil-${os}-${arch}.tar.gz"
+requested_version="$version"
 if [ "$version" = "latest" ]; then
   base="https://github.com/${repo}/releases/latest/download"
 else
+  case "$version" in v*) ;; *) version="v$version" ;; esac
   base="https://github.com/${repo}/releases/download/${version}"
-  case "$version" in v*) ;; *) version="v$version"; base="https://github.com/${repo}/releases/download/${version}" ;; esac
 fi
 
 command -v curl >/dev/null 2>&1 || { echo "neil: curl is required" >&2; exit 1; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL "$base/$asset" -o "$tmp/$asset"
-if curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" 2>/dev/null; then
+download() {
+  target="$1"
+  if curl -fsSL "$base/$target" -o "$tmp/$target" 2>/dev/null; then
+    return 0
+  fi
+  if command -v gh >/dev/null 2>&1; then
+    tag="$version"
+    if [ "$requested_version" = "latest" ]; then
+      tag="$(gh release view --repo "$repo" --json tagName --jq .tagName 2>/dev/null || true)"
+    fi
+    if [ -n "$tag" ] && gh release download "$tag" --repo "$repo" --pattern "$target" --dir "$tmp" --clobber >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  return 1
+}
+download "$asset" || { echo "neil: could not download $asset; if the repository is private, authenticate GitHub CLI (gh auth login) or make it public" >&2; exit 1; }
+if download SHA256SUMS; then
   expected="$(awk -v name="$asset" '$2 == name { print $1; exit }' "$tmp/SHA256SUMS")"
   if [ -n "$expected" ]; then
     if command -v shasum >/dev/null 2>&1; then
