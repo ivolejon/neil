@@ -58,6 +58,7 @@ test('a result branch is shown only in the completed replay state', () => {
   const run = { finished: 40, status: 'completed', resultBranch: 'feat/agent-dashboard' };
   assert.equal(statusText(run, 39), 'Before recorded finish');
   assert.equal(statusText(run, 40), 'Run completed · Branch: feat/agent-dashboard');
+  assert.equal(statusText({ ...run, pullRequestUrl: 'https://github.com/example/repo/pull/1' }, 40), 'Run completed · Branch: feat/agent-dashboard · PR: https://github.com/example/repo/pull/1');
   assert.equal(statusText({ ...run, status: 'failed' }, 40), 'Run failed');
   assert.equal(statusText({ ...run, resultBranch: undefined }, 40), 'Run completed');
 });

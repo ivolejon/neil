@@ -28,6 +28,7 @@ Runner:
 
 Setup:
   neil install [pi|claude|opencode|codex|skill|all] [--pi-dir <path>] [--skills-dir <path>] [--force]
+  neil update [--check]
   neil doctor
   neil quickstart [repo]
 

@@ -58,7 +58,18 @@ func TestConfigDefaults(t *testing.T) {
 	if c.InitialAgents != 2 || !c.PeerReview || c.Timeout != 3600*time.Second || c.MaxTurnsPerAgent != 4 || c.MaxAgents != 10 || c.RunTimeout != time.Hour || c.ClaimTTL != 3600 || c.WakeStagger != 125*time.Millisecond || c.Checks != "" {
 		t.Fatalf("unexpected config defaults: %+v", c)
 	}
-	if c.Output != (outputConfig{branchTemplate: "chore/{runId}"}) {
+	for _, tc := range []struct{ input, want string }{
+		{`{"output":{"pullRequest":false},"agent":["test"]}`, ""},
+		{`{"output":{"pullRequest":"ready"},"agent":["test"]}`, "ready"},
+		{`{"output":{"pullRequest":"draft"},"agent":["test"]}`, "draft"},
+		{`{"output":{"branch":false},"agent":["test"]}`, "draft"},
+	} {
+		cfg, err := parseConfig([]byte(tc.input))
+		if err != nil || cfg.Output.pullRequest != tc.want {
+			t.Fatalf("output config %s: got %+v, %v; want %q", tc.input, cfg.Output, err, tc.want)
+		}
+	}
+	if c.Output != (outputConfig{branchTemplate: "chore/{runId}", pullRequest: "draft"}) {
 		t.Fatalf("unexpected output defaults: %+v", c.Output)
 	}
 	c, err = parseConfig([]byte(`{"maxAgents":null,"agent":["test"],"peerReview":false}`))

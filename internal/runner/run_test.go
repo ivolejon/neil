@@ -181,6 +181,7 @@ type metrics struct {
 	OutputVersion  int
 	ResultBranch   string
 	PatchPath      string
+	PullRequestURL string
 	InitialAgents  int
 	MaxAgents      int
 	AgentLimitMode string

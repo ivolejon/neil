@@ -48,6 +48,7 @@ type runRecord struct {
 	OutputVersion  int            `json:"outputVersion"`
 	ResultBranch   string         `json:"resultBranch,omitempty"`
 	PatchPath      string         `json:"patchPath,omitempty"`
+	PullRequestURL string         `json:"pullRequestUrl,omitempty"`
 	AgentsUsed     int            `json:"agentsUsed"`
 	Turns          int            `json:"turns"`
 	TurnsByAgent   map[string]int `json:"turnsByAgent"`
@@ -507,16 +508,16 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	// or interrupted run can still report team main and export a requested patch.
 	finalCtx, finish := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
 	defer finish()
-	return finalizeRun(finalCtx, ctx, &p, dir, paths.TeamGit, output, &record, team.agents, runErr)
+	return finalizeRun(finalCtx, ctx, &p, dir, paths.TeamGit, output, &record, team.agents, task, runErr)
 }
 
-func finalizeRun(ctx, runCtx context.Context, p *progress, dir, team string, output runOutput, record *runRecord, agents []*agentState, runErr error) error {
-	return finalizeRunWith(ctx, runCtx, p, dir, team, output, record, agents, runErr, writeJSON, publishBranch, rollbackBranch)
+func finalizeRun(ctx, runCtx context.Context, p *progress, dir, team string, output runOutput, record *runRecord, agents []*agentState, task string, runErr error) error {
+	return finalizeRunWith(ctx, runCtx, p, dir, team, output, record, agents, task, runErr, writeJSON, publishBranch, rollbackBranch)
 }
 
 // finalizeRunWith keeps the publication and metadata steps explicit so failure
 // paths around creating a result branch can be exercised deterministically.
-func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string, output runOutput, record *runRecord, agents []*agentState, runErr error,
+func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string, output runOutput, record *runRecord, agents []*agentState, task string, runErr error,
 	writeMetadata func(string, any) error, publish func(context.Context, context.Context, string, string, string, string) error, rollback func(context.Context, string, string, string) error) error {
 	record.AgentsUsed = len(agents)
 	for _, agent := range agents {
@@ -551,6 +552,33 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 			record.ResultBranch = output.branch
 		}
 	}
+	pullRequestSkipped := ""
+	if runErr == nil && output.pullRequest != "" && record.ResultBranch != "" {
+		_, hasOrigin, err := originRemote(ctx, record.Repo)
+		switch {
+		case err != nil:
+			runErr = fmt.Errorf("resolve origin remote: %w", err)
+		case !hasOrigin:
+			pullRequestSkipped = "no origin remote"
+		default:
+			baseBranch, baseErr := targetBaseBranch(ctx, record.Repo)
+			if baseErr == nil {
+				var url string
+				url, baseErr = createPullRequest(ctx, record.Repo, record.ResultBranch, baseBranch, pullRequestTitle(task, record.ResultBranch), pullRequestBody(dir, record.ResultBranch, record.Base, record.Checks, record.AgentsUsed, record.Turns, task), output.pullRequest)
+				if baseErr == nil {
+					record.PullRequestURL = url
+				}
+			}
+			if baseErr != nil {
+				runErr = fmt.Errorf("create pull request for %q: %w", record.ResultBranch, baseErr)
+				if rollbackErr := rollback(ctx, record.Repo, record.ResultBranch, record.Main); rollbackErr != nil {
+					runErr = errors.Join(runErr, fmt.Errorf("roll back result branch %q: %w", record.ResultBranch, rollbackErr))
+				} else {
+					record.ResultBranch = ""
+				}
+			}
+		}
+	}
 	record.Status = "completed"
 	if runErr != nil {
 		record.Status, record.Error = "failed", runErr.Error()
@@ -573,6 +601,11 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 	}
 	if record.PatchPath != "" {
 		p.log("Patch: %s\n", record.PatchPath)
+	}
+	if metadataErr == nil && record.PullRequestURL != "" {
+		p.log("Pull request: %s\n", record.PullRequestURL)
+	} else if metadataErr == nil && pullRequestSkipped != "" {
+		p.log("Pull request: skipped (%s)\n", pullRequestSkipped)
 	}
 	if metadataErr == nil && record.ResultBranch != "" {
 		repo := shellQuote(record.Repo)

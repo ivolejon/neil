@@ -27,6 +27,7 @@ type runRecord struct {
 	TurnsByAgent   map[string]int `json:"turnsByAgent,omitempty"`
 	Status         string         `json:"status"`
 	ResultBranch   string         `json:"resultBranch,omitempty"`
+	PullRequestURL string         `json:"pullRequestUrl,omitempty"`
 	StartedAt      time.Time      `json:"startedAt"`
 	FinishedAt     *time.Time     `json:"finishedAt,omitempty"`
 }
@@ -196,6 +197,7 @@ func (r runFiles) run() (runRecord, error) {
 	}
 	if run.Status != "completed" {
 		run.ResultBranch = ""
+		run.PullRequestURL = ""
 	}
 	switch run.Status {
 	case "completed", "running", "failed":

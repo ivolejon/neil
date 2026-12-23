@@ -15,13 +15,15 @@ import (
 const runIDToken = "{runId}"
 
 type outputConfig struct {
-	branchTemplate string
-	patchPath      string
-	legacyPatch    bool
+	branchTemplate      string
+	patchPath           string
+	legacyPatch         bool
+	pullRequest         string
+	pullRequestExplicit bool
 }
 
 func parseOutput(fields map[string]any) (outputConfig, error) {
-	c := outputConfig{branchTemplate: "chore/" + runIDToken}
+	c := outputConfig{branchTemplate: "chore/" + runIDToken, pullRequest: "draft"}
 	value, present := fields["output"]
 	if !present {
 		return c, nil
@@ -31,7 +33,7 @@ func parseOutput(fields map[string]any) (outputConfig, error) {
 		return c, errors.New("output must be an object")
 	}
 	for key := range output {
-		if key != "branch" && key != "patch" {
+		if key != "branch" && key != "patch" && key != "pullRequest" {
 			return c, fmt.Errorf("unsupported output field %q", key)
 		}
 	}
@@ -70,11 +72,35 @@ func parseOutput(fields map[string]any) (outputConfig, error) {
 			return c, errors.New("output.patch must be a nonempty path or a boolean")
 		}
 	}
+	if value, present := output["pullRequest"]; present {
+		c.pullRequestExplicit = true
+		switch v := value.(type) {
+		case bool:
+			if v {
+				c.pullRequest = "draft"
+			} else {
+				c.pullRequest = ""
+			}
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "draft":
+				c.pullRequest = "draft"
+			case "ready", "open":
+				c.pullRequest = "ready"
+			case "none", "off", "false":
+				c.pullRequest = ""
+			default:
+				return c, errors.New("output.pullRequest must be \"draft\", \"ready\" or false")
+			}
+		default:
+			return c, errors.New("output.pullRequest must be \"draft\", \"ready\" or false")
+		}
+	}
 	return c, nil
 }
 
 type runOutput struct {
-	branch, patch string
+	branch, patch, pullRequest string
 }
 
 func (c outputConfig) resolve(ctx context.Context, repo, dir string) (runOutput, error) {
@@ -84,6 +110,15 @@ func (c outputConfig) resolve(ctx context.Context, repo, dir string) (runOutput,
 		if _, err := gitutil.Run(ctx, repo, "check-ref-format", "refs/heads/"+output.branch); err != nil {
 			return output, fmt.Errorf("invalid output.branch %q: %w", output.branch, err)
 		}
+	}
+	if output.branch == "" && c.pullRequest != "" {
+		if c.pullRequestExplicit {
+			return output, errors.New("output.pullRequest requires an output branch")
+		}
+		// An explicitly disabled branch turns off the default draft PR too.
+		output.pullRequest = ""
+	} else {
+		output.pullRequest = c.pullRequest
 	}
 	if c.legacyPatch {
 		output.patch = filepath.Join(dir, "implementation.patch")

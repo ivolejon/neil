@@ -63,7 +63,7 @@ func TestFinalizeRollsBackBranchWhenFinalMetadataWriteFails(t *testing.T) {
 		return writeJSON(path, value)
 	}
 	branch := "feat/rolled-back"
-	err := finalizeRunWith(ctx, ctx, &progress{out: &output}, dir, team, runOutput{branch: branch}, record, nil, nil, writeMetadata, publishBranch, rollbackBranch)
+	err := finalizeRunWith(ctx, ctx, &progress{out: &output}, dir, team, runOutput{branch: branch}, record, nil, "", nil, writeMetadata, publishBranch, rollbackBranch)
 	if err == nil || !strings.Contains(err.Error(), "finalize run.json") || !strings.Contains(err.Error(), "simulated disk full") {
 		t.Fatalf("expected final metadata error, got %v\n%s", err, output.String())
 	}
@@ -95,7 +95,7 @@ func TestFinalizeDoesNotPublishBranchWhenMetadataDestinationIsBlocked(t *testing
 	}
 	var output bytes.Buffer
 	branch := "feat/blocked-metadata"
-	err := finalizeRunWith(ctx, ctx, &progress{out: &output}, dir, team, runOutput{branch: branch}, record, nil, nil, writeJSON, publishBranch, rollbackBranch)
+	err := finalizeRunWith(ctx, ctx, &progress{out: &output}, dir, team, runOutput{branch: branch}, record, nil, "", nil, writeJSON, publishBranch, rollbackBranch)
 	if err == nil || !strings.Contains(err.Error(), "prepare run metadata") {
 		t.Fatalf("expected preparation error, got %v\n%s", err, output.String())
 	}
@@ -155,7 +155,7 @@ func TestFinalizeOutputHasNoBranchWhenRollbackIsRefused(t *testing.T) {
 		return writeJSON(path, value)
 	}
 	rollback := func(context.Context, string, string, string) error { return errors.New("ref was checked out") }
-	err := finalizeRunWith(ctx, ctx, &progress{out: &output}, dir, team, runOutput{branch: "feat/still-present"}, record, nil, nil, writeMetadata, publishBranch, rollback)
+	err := finalizeRunWith(ctx, ctx, &progress{out: &output}, dir, team, runOutput{branch: "feat/still-present"}, record, nil, "", nil, writeMetadata, publishBranch, rollback)
 	if err == nil || !strings.Contains(err.Error(), "roll back result branch") {
 		t.Fatalf("expected rollback failure, got %v\n%s", err, output.String())
 	}

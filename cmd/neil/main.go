@@ -13,6 +13,7 @@ import (
 	"github.com/ivolejon/neil/internal/harness"
 	"github.com/ivolejon/neil/internal/onboarding"
 	"github.com/ivolejon/neil/internal/runner"
+	"github.com/ivolejon/neil/internal/updater"
 )
 
 func isAgentCommand(name string) bool {
@@ -69,6 +70,10 @@ func execute(args []string) int {
 		if err == nil && result != "" {
 			fmt.Println(result)
 		}
+	case len(args) > 0 && args[0] == "update":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		err = updater.Run(ctx, args[1:], version, os.Stdout)
 	case len(args) > 0 && args[0] == "doctor":
 		var cwd string
 		cwd, err = os.Getwd()

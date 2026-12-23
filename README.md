@@ -38,6 +38,13 @@ curl -fsSL https://raw.githubusercontent.com/ivolejon/neil/main/scripts/install.
 
 The installer downloads the matching macOS/Linux release binary, checks `SHA256SUMS`, and installs to `~/.local/bin/neil` (override with `NEIL_INSTALL_DIR`). It tells you if that directory is missing from `PATH`.
 
+Update an installed binary to the latest GitHub release with:
+
+```sh
+neil update
+neil update --check
+```
+
 Alternatives:
 
 ```sh
@@ -76,7 +83,7 @@ neil run /path/to/repo "Update docs"    # explicit repo + prompt
 neil run /path/to/repo task.md neil.pi.example.json  # explicit files
 ```
 
-For a prompt/quickstart run, Neil automatically starts a detached local dashboard and prints `Dashboard: http://127.0.0.1:…/`. It stays available for live viewing and replay after the command exits. On success it prints `Branch: chore/neil-…` by default, review commands, and the `neil dashboard <run-directory>` command for replay. It leaves your current checkout untouched and never pushes. A more detailed task file can include acceptance criteria and commands, for example:
+For a prompt/quickstart run, Neil automatically starts a detached local dashboard and prints `Dashboard: http://127.0.0.1:…/`. It stays available for live viewing and replay after the command exits. On success it prints `Branch: chore/neil-…` by default, review commands, and the `neil dashboard <run-directory>` command for replay. It leaves your current checkout untouched. If the target has an `origin` remote and `gh` is authenticated, Neil also pushes the result branch and opens a **draft pull request** by default (disable with `"output": {"pullRequest": false}`). A more detailed task file can include acceptance criteria and commands, for example:
 
 ```markdown
 # Add a `--version` flag
@@ -153,7 +160,7 @@ Migrating an old config? Remove `workers`, set `maxAgents` if you want a limit o
 
 ## Inspect the result
 
-By default, a successful run creates a local `chore/{runId}` branch, where `runId` is the run directory's basename (for example, `chore/neil-12345`). The neutral `chore` prefix does not infer a feature type. The branch points to the exact team `main` tip, including its commit history; with no commits landed, it points to the base. Neil imports the Git objects it needs and creates a new local ref. It doesn't check out that branch, change your current branch or `HEAD`, stage anything, modify your worktree or index, contact a remote, or push. An explicitly requested patch path is a separate file write.
+By default, a successful run creates a local `chore/{runId}` branch, where `runId` is the run directory's basename (for example, `chore/neil-12345`). The neutral `chore` prefix does not infer a feature type. The branch points to the exact team `main` tip, including its commit history; with no commits landed, it points to the base. Neil imports the Git objects it needs and creates a new local ref. It doesn't check out that branch, change your current branch or `HEAD`, stage anything, or modify your worktree or index. Then, if the target has an `origin` remote and `gh` is authenticated, Neil pushes the result branch and opens a draft pull request by default. Set `"output": {"pullRequest": false}` to keep everything local-only. An explicitly requested patch path is a separate file write.
 
 Review the result without switching branches. Use the `base` value from `run.json` and the short branch name printed by Neil:
 
@@ -170,18 +177,23 @@ Set `output` in the run config, for example:
 
 ```json
 {
-  "output": { "branch": "feat/agent-dashboard-{runId}", "patch": false }
+  "output": {
+    "branch": "feat/agent-dashboard-{runId}",
+    "patch": false,
+    "pullRequest": false
+  }
 }
 ```
 
 - **`branch`**: Omit for `chore/{runId}`, set a string such as `feat/agent-dashboard` to override, or set `false` to disable publication. Names must have the form `<type>/<description>`, with a nonempty lowercase type such as `feat`, `fix`, `docs`, `chore`, or a custom lowercase type. `{runId}` is the only supported placeholder. Neil validates the name before running. Neil never overwrites an existing branch or publishes to a branch already checked out in any worktree, even if it is unborn.
 - **`patch`**: Omit or set `false` for no patch, set a path such as `"./artifacts/neil.patch"` for an explicit export, or set `true` for the legacy `implementation.patch` in Neil's run directory. Relative paths resolve from the target repository root; absolute paths also work. The destination's parent directory must exist. Neil refuses to overwrite an existing destination.
+- **`pullRequest`**: Default `"draft"` creates a draft GitHub PR by pushing the result branch to `origin` and running `gh pr create --draft`. Set `"ready"` for a normal PR or `false` to disable pushing and PR creation. If the repository has no `origin` remote, the PR step is skipped. Pull requests require the `gh` CLI to be installed and authenticated.
 
 For patch-only output use `"branch": false` with a patch destination. Setting both options to `false` leaves only diagnostic run artifacts. If you request both, Neil exports the patch first and only tries to publish the branch if patch export succeeds. An output collision or publication failure produces a nonzero exit; the team repository remains available.
 
 ### Run files and recovery
 
-Open the printed run directory for `run.json` and the logs. `run.json` includes `resultBranch` only if a branch was created and `patchPath` only if a patch was exported. Neil also prints `Branch:` and `Patch:` for those artifacts, plus copy-pasteable `Review:` git commands and a `neil dashboard <run-directory>` command. New runs record `agentLimitMode: "concurrent"`; `agentsUsed` is the historical total and can exceed `maxAgents`.
+Open the printed run directory for `run.json` and the logs. `run.json` includes `resultBranch` only if a branch was created, `patchPath` only if a patch was exported, and `pullRequestUrl` when a PR was created. Neil also prints `Branch:`, `Patch:`, and `Pull request:` for those artifacts, plus copy-pasteable `Review:` git commands and a `neil dashboard <run-directory>` command. New runs record `agentLimitMode: "concurrent"`; `agentsUsed` is the historical total and can exceed `maxAgents`.
 
 ```text
 <run directory>/
