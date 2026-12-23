@@ -28,7 +28,7 @@ node run.mjs /path/to/target-repo /path/to/task.md bassino.pi.example.json
 
 The printed run directory contains:
 
-- `run.json`: source repo, base commit, final main, worker count and turn count.
+- `run.json`: source repo, base commit, final main, configured `workers`, `workersUsed`, `workerGenerations`, `turns`, `turnsBySlot` and `generationsBySlot`.
 - `shared/`: `identities.jsonl`, `board.jsonl`, `messages.jsonl`, `reviews.jsonl`, per-slot cursors, locks, the `bassino` CLI wrapper and `team.git`.
 - `workers/<slot>/checkout/`: each worker's clone of the local team repository.
 - `turns/<slot>/<generation>-<turn>/`: prompt, stdout, stderr and turn metadata.

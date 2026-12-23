@@ -247,10 +247,11 @@ The new config removes `roles`:
 5. Wake a slot again while it has turns left and the run has budget. Stop when
    all slots are retired and no live claims remain, or when the turn/time bounds
    are reached.
-6. Write `implementation.patch` from the team `main` and finish. There is no
-   fixed review role: peer approval is part of every worker's loop and is
-   enforced by `bassino merge`; independent testers become an optional skill
-   later.
+6. Write `implementation.patch` from the team `main` and finish. `run.json`
+   records configured `workers`, `workersUsed`, `workerGenerations`, `turns`,
+   `turnsBySlot` and `generationsBySlot`. There is no fixed review role: peer
+   approval is part of every worker's loop and is enforced by `bassino merge`;
+   independent testers become an optional skill later.
 
 ### Worker prompt and work cycle
 

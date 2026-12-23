@@ -99,6 +99,9 @@ Match the JS implementation, including:
 - Run loop: initial round, unread-context wakeups, optional wake stagger,
   replacement generations, bounded turns and wall-clock timeout,
   `implementation.patch` at the end.
+- Worker usage metrics in `run.json`: configured `workers`, `workersUsed`
+  (slots that ran at least one turn), `workerGenerations` (total generations
+  onboarded), `turns`, `turnsBySlot` and `generationsBySlot`.
 - Locking and atomic writes for JSONL state and cursors.
 
 ## Go tests
@@ -120,6 +123,8 @@ as fake workers. Cover at least:
 10. Snapshots, cursors, unread detection and messages.
 11. Review approval rules, withdrawal and stale heads.
 12. Worker CLI board, message, claim and retire commands end to end.
+13. Worker usage metrics: configured workers, `workersUsed`,
+    `workerGenerations`, `turns`, `turnsBySlot` and `generationsBySlot`.
 
 ## Acceptance
 

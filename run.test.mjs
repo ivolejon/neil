@@ -237,6 +237,12 @@ test('a retiring worker gets a replacement generation with the board snapshot', 
   const board = await readFile(join(runDir, 'shared', 'board.jsonl'), 'utf8');
   assert.match(board, /replacement worker1-g2 ran/);
   assert.match(board, /"type":"RETIRE"/);
+  const meta = JSON.parse(await readFile(join(runDir, 'run.json'), 'utf8'));
+  assert.equal(meta.workersUsed, 2);
+  assert.ok(meta.workerGenerations >= 3);
+  assert.ok(meta.turnsBySlot.worker1 >= 2);
+  assert.ok(meta.turnsBySlot.worker2 >= 1);
+  assert.ok(meta.generationsBySlot.worker1 >= 2);
 });
 
 test('a single worker merges without peer review when peerReview is disabled', async t => {
@@ -269,6 +275,11 @@ test('a single worker merges without peer review when peerReview is disabled', a
   const patch = await readFile(join(runDir, 'implementation.patch'), 'utf8');
   assert.match(patch, /\+single/);
   assert.match(patch, /single\.txt/);
+  const meta = JSON.parse(await readFile(join(runDir, 'run.json'), 'utf8'));
+  assert.equal(meta.workersUsed, 1);
+  assert.equal(meta.workerGenerations, 1);
+  assert.deepEqual(meta.turnsBySlot, { worker1: 1 });
+  assert.deepEqual(meta.generationsBySlot, { worker1: 1 });
   assert.equal(await readFile(join(repo, 'greeting.txt'), 'utf8'), 'uncommitted source edit\n');
 });
 

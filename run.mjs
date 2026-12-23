@@ -402,12 +402,20 @@ async function run([repoArg, taskPath, configPath], outerSignal) {
   const finalMain = finalMainOutput.trim();
   const patch = join(runDir, 'implementation.patch');
   await git(teamGit, 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', `--output=${patch}`, base, 'refs/heads/main', '--');
+  const turnsBySlot = Object.fromEntries(slots.map(slot => [slot, states.get(slot).turnsUsed]));
+  const generationsBySlot = Object.fromEntries(slots.map(slot => [slot, states.get(slot).generation]));
+  const workersUsed = slots.filter(slot => states.get(slot).turnsUsed > 0).length;
+  const workerGenerations = slots.reduce((sum, slot) => sum + states.get(slot).generation, 0);
   const record = JSON.parse(await readFile(runFile, 'utf8'));
   record.main = finalMain;
   record.turns = totalTurns;
+  record.workersUsed = workersUsed;
+  record.workerGenerations = workerGenerations;
+  record.turnsBySlot = turnsBySlot;
+  record.generationsBySlot = generationsBySlot;
   record.finishedAt = new Date().toISOString();
   await writeFile(runFile, `${JSON.stringify(record, null, 2)}\n`);
-  console.log(`Main: ${finalMain}\nTurns: ${totalTurns}\nPatch: ${patch}`);
+  console.log(`Main: ${finalMain}\nWorkers: ${workersUsed} used of ${config.workers} configured, ${workerGenerations} generations\nTurns: ${totalTurns}\nPatch: ${patch}`);
 }
 
 const args = process.argv.slice(2);
