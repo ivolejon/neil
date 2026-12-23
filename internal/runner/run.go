@@ -201,6 +201,23 @@ func wait(ctx context.Context, delay time.Duration) error {
 	return context.Cause(ctx)
 }
 
+const recruitmentPollInterval = 100 * time.Millisecond
+
+type turnOutcome struct {
+	agent *agentState
+	err   error
+}
+
+func (r *roster) activeCount() int {
+	active := 0
+	for _, agent := range r.agents {
+		if !agent.retired {
+			active++
+		}
+	}
+	return active
+}
+
 func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team, bin, task string) error {
 	var recruitErr error
 	for {
@@ -244,26 +261,58 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 			continue
 		}
-		failures := make([]error, len(runnable))
-		var round sync.WaitGroup
-		for i, agent := range runnable {
-			round.Add(1)
+		outcomes := make(chan turnOutcome)
+		participants := make([]*agentState, 0, len(runnable))
+		pending := 0
+		launch := func(agent *agentState, delay time.Duration) {
+			pending++
+			participants = append(participants, agent)
 			go func() {
-				defer round.Done()
-				if err := wait(ctx, time.Duration(i)*c.WakeStagger); err != nil {
-					failures[i] = err
-					return
+				err := wait(ctx, delay)
+				if err == nil {
+					err = executeTurn(ctx, p, c, agent, dir, team, bin, task)
 				}
-				failures[i] = executeTurn(ctx, p, c, agent, dir, team, bin, task)
+				outcomes <- turnOutcome{agent: agent, err: err}
 			}()
 		}
-		round.Wait()
 		for i, agent := range runnable {
-			if failures[i] == nil {
-				failures[i] = finishTurn(p, c, agent, dir)
+			launch(agent, time.Duration(i)*c.WakeStagger)
+		}
+		results := make(map[*agentState]error, len(runnable))
+		poll := time.NewTicker(recruitmentPollInterval)
+		ctxDone := ctx.Done()
+		for pending > 0 {
+			select {
+			case outcome := <-outcomes:
+				pending--
+				results[outcome.agent] = outcome.err
+			case <-poll.C:
+				if recruitErr != nil || context.Cause(ctx) != nil {
+					continue
+				}
+				if err := r.processAvailableRecruitments(ctx, p, c.MaxAgents, dir, team, func(agent *agentState) {
+					launch(agent, 0)
+				}); err != nil {
+					recruitErr = err
+					poll.Stop()
+				}
+			case <-ctxDone:
+				ctxDone = nil
+				poll.Stop()
 			}
 		}
-		roundErr := errors.Join(recruitErr, errors.Join(failures...), context.Cause(ctx))
+		poll.Stop()
+		var roundErrors []error
+		for _, agent := range participants {
+			err := results[agent]
+			if err == nil {
+				err = finishTurn(p, c, agent, dir)
+			}
+			if err != nil {
+				roundErrors = append(roundErrors, err)
+			}
+		}
+		roundErr := errors.Join(recruitErr, errors.Join(roundErrors...), context.Cause(ctx))
 		recruitErr = r.processRecruitments(ctx, p, c.MaxAgents, dir, team, roundErr)
 		if roundErr != nil {
 			return recruitErr
@@ -271,9 +320,46 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 	}
 }
 
-// processRecruitments runs after each drained round, with no adapter processes
-// still writing requests. Log order, not the scheduler's agent order, decides
-// who gets available capacity. A request survives its requester's retirement.
+// processAvailableRecruitments accepts queued requests while a round is still
+// running whenever active capacity is free. Remaining requests stay queued for
+// the post-round pass so retirement at the boundary can free capacity.
+func (r *roster) processAvailableRecruitments(ctx context.Context, p *progress, maxAgents int, dir, team string, launch func(*agentState)) error {
+	requests, err := store.ReadRecruitRequests(dir)
+	if err != nil {
+		return fmt.Errorf("read recruit requests: %w", err)
+	}
+	if len(requests) < r.requestsHandled {
+		return errors.New("recruit request log was truncated")
+	}
+	for _, request := range requests[r.requestsHandled:] {
+		if context.Cause(ctx) != nil || r.activeCount() >= maxAgents {
+			break
+		}
+		decision := store.RecruitDecision{RequestID: request.ID, Status: "rejected"}
+		agent, err := r.onboard(ctx, dir, team, &request)
+		if err != nil {
+			decision.Reason = "unable to prepare an agent: " + err.Error()
+			if appendErr := store.AppendRecruitDecision(dir, decision); appendErr != nil {
+				return errors.Join(fmt.Errorf("recruit for %s: %w", request.ID, err), fmt.Errorf("record recruit decision %s: %w", request.ID, appendErr))
+			}
+			r.requestsHandled++
+			p.log("Recruit request %s from %s rejected: %s\n", request.ID, request.Requester, decision.Reason)
+			return fmt.Errorf("recruit for %s: %w", request.ID, err)
+		}
+		decision.Status, decision.Agent = "accepted", agent.id
+		if err := store.AppendRecruitDecision(dir, decision); err != nil {
+			return fmt.Errorf("record recruit decision %s: %w", request.ID, err)
+		}
+		r.requestsHandled++
+		p.log("Recruit request %s from %s accepted: %s\n", request.ID, request.Requester, decision.Agent)
+		launch(agent)
+	}
+	return nil
+}
+
+// processRecruitments decides the requests left after a drained round. Mid-round
+// requests with free capacity are handled by processAvailableRecruitments;
+// remaining ones are decided in log order here. A request survives its requester's retirement.
 func (r *roster) processRecruitments(ctx context.Context, p *progress, maxAgents int, dir, team string, roundErr error) error {
 	requests, err := store.ReadRecruitRequests(dir)
 	if err != nil {

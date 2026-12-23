@@ -392,7 +392,6 @@ case "$NEIL_AGENT" in
   agent-3)
     cat > "$NEIL_RUN/recruit-prompt"
     neil msg inbox > "$NEIL_RUN/recruit-inbox"
-    neil retire --reason "verified"
     ;;
   *) exit 12 ;;
 esac`, map[string]any{"maxAgents": 3})
@@ -734,7 +733,7 @@ else
   make_branch unmerged unmerged.txt
   neil recruit "Verify this follow-up"
   sleep 30
-fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false, "output": map[string]any{"patch": true}})
+fi`, map[string]any{"maxAgents": 1, "timeoutSeconds": 4, "peerReview": false, "output": map[string]any{"patch": true}})
 	if err == nil || !strings.Contains(err.Error(), "agent-2: timed out") {
 		t.Fatalf("unexpected result: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
@@ -912,4 +911,37 @@ esac`, map[string]any{"maxAgents": 2})
 	}
 	contains(t, read(t, dir, "ack-reply"), "acknowledged M1")
 	contains(t, read(t, dir, "turns/agent-2/t2/prompt.md"), "[M1 agent-1 -> agent-2] check the greeting", "neil msg ack <id>")
+}
+
+func TestRecruitmentStartsWhilePeerTurnIsStillRunning(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(`
+case "$NEIL_AGENT" in
+  agent-1)
+    while [ ! -e "$NEIL_RUN/agent2-running" ]; do sleep 0.02; done
+    neil recruit "Verify prompt spawning"
+    neil retire --reason "queued help"
+    ;;
+  agent-2)
+    touch "$NEIL_RUN/agent2-running"
+    while [ ! -e "$NEIL_RUN/agent3-started" ]; do sleep 0.02; done
+    touch "$NEIL_RUN/agent2-saw-agent3"
+    neil retire --reason "peer spawned while I worked"
+    ;;
+  agent-3)
+    touch "$NEIL_RUN/agent3-started"
+    neil retire --reason "spawned quickly"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{"maxAgents": 3})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agent2-saw-agent3")); err != nil {
+		t.Fatalf("agent-3 did not start while agent-2 was still running: %v", err)
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 1 || decisions[0].Status != "accepted" || decisions[0].Agent != "agent-3" {
+		t.Fatalf("unexpected decision: %+v, %v", decisions, err)
+	}
 }

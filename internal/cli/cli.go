@@ -455,7 +455,7 @@ func (w session) recruit(args []string, config runConfig) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("queued recruit request %s (not accepted yet); Neil decides after this round. Check with 'neil recruit --status'.", request.ID), nil
+	return fmt.Sprintf("queued recruit request %s (not accepted yet); Neil decides as capacity is available. Check with 'neil recruit --status'.", request.ID), nil
 }
 
 func (w session) teamStatus(config runConfig) (string, error) {
