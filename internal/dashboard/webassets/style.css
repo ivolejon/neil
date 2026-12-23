@@ -71,12 +71,18 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .turn-list li { border: 1px solid var(--edge); border-radius: .3rem; padding: .16rem .35rem; color: var(--muted); }
 .turn-list li[data-state="failed"] { border-color: var(--error); color: var(--error); }
 .turn-list li[data-state="open"] { border-style: dashed; border-color: var(--amber); color: var(--amber); }
-.track { position: relative; min-height: 2.1rem; margin: 0 .45rem; border-radius: .25rem; background: repeating-linear-gradient(to right, #34455d 0 1px, transparent 1px 25%), var(--inset); }
+.track { position: relative; min-height: 2.55rem; margin: 0 .45rem; border-radius: .25rem; background: repeating-linear-gradient(to right, #34455d 0 1px, transparent 1px 25%), var(--inset); }
+.track-decoration { position: absolute; inset: 0; }
 .cursor { position: absolute; inset-block: 0; width: 1px; border-left: 1px dashed #edf4ff; pointer-events: none; }
 .interval { position: absolute; top: .69rem; height: .65rem; min-width: .24rem; max-width: 100%; border: 1px solid var(--agent); border-radius: .2rem; background: var(--agent); }
 .interval.open { border-style: dashed; border-color: var(--amber); background: transparent; }
 .interval.failed { border-color: var(--error); background: repeating-linear-gradient(130deg, var(--error) 0 2px, var(--inset) 2px 4px); }
-.event-dot { position: absolute; top: 1.65rem; width: .28rem; height: .28rem; background: var(--agent); transform: translateX(-50%) rotate(45deg); }
+.event-anchor { position: absolute; top: 1.79rem; }
+.event-dot { position: absolute; top: -.75rem; left: -.75rem; width: 1.5rem; height: 1.5rem; min-height: 0; padding: 0; border: 0; background: transparent; }
+/* Keep each visible diamond clickable above nearby transparent hit areas. */
+.event-dot::before { content: ''; position: absolute; z-index: 1; top: 50%; left: 50%; width: .28rem; height: .28rem; background: var(--agent); transform: translate(-50%, -50%) rotate(45deg); }
+.event-dot:hover::before, .event-dot[aria-expanded="true"]::before { box-shadow: 0 0 0 1px var(--fg); }
+.event-popover { position: fixed; z-index: 2; width: 24rem; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding: .65rem .8rem; color: var(--fg); background: var(--inset); border: 1px solid var(--agent); border-radius: .5rem; box-shadow: 0 .4rem 1.2rem #0009; }
 .section-head { margin: 1.25rem 0 .7rem; }
 .event-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
 .event-grid h3 { display: flex; align-items: baseline; gap: .45rem; }
