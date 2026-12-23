@@ -204,18 +204,28 @@ The dashboard shows records, not agent thoughts or process liveness: an abruptly
 
 ## Install into Pi and other harnesses
 
-Install `neil` on `PATH` first. Then run one command:
+Install `neil` on `PATH` first. Then run:
 
 ```sh
 neil install
 ```
 
-This installs:
+In a terminal this opens an interactive chooser for **Pi**, **Claude Code**, **OpenCode**, and **Codex / shared Agent Skills**. Each row shows whether the harness was detected and whether its destination is writable. Toggle rows by number (`1 3`), use `a` for all, `n` for none, Enter to install the selected rows, or `q` to cancel. Detected writable harnesses are selected by default; without a terminal, the same detected targets are installed directly.
 
-- the global Pi extension at `$PI_CODING_AGENT_DIR/extensions/neil.ts` (default `~/.pi/agent/extensions/neil.ts`), enabling `/neil` in every Pi session;
-- the portable Agent Skill at `~/.agents/skills/neil/SKILL.md`, falling back to `~/.pi/agent/skills/neil/SKILL.md` when the portable directory is not writable; also `~/.claude/skills/neil/SKILL.md` when `~/.claude` exists.
+Targets differ by harness capability:
 
-Use `neil install pi` or `neil install skill` for one target, `--pi-dir` or `--skills-dir` to override paths, and `--force` to replace an existing unmanaged file. Managed files carry a marker and are updated safely on later installs; run `/reload` in an open Pi session after installing or updating. Harnesses that use Agent Skills can read `~/.agents/skills/neil/SKILL.md` directly or receive it via `--skills-dir` pointing at their skills root. The integration sources are [integrations/pi/neil.ts](integrations/pi/neil.ts) and [skills/neil/SKILL.md](skills/neil/SKILL.md).
+- **Pi** gets a native extension at `$PI_CODING_AGENT_DIR/extensions/neil.ts` (default `~/.pi/agent/extensions/neil.ts`), enabling background runs, `/neil`, dashboard URLs, status, and completion notifications, plus a skill at `~/.pi/agent/skills/neil/SKILL.md` so the model can also choose Neil without the slash command.
+- **Claude Code**, **OpenCode**, and **Codex / shared Agent Skills** get the portable `SKILL.md` only. It teaches the model when and how to run `neil` from its shell; these harnesses do not get Pi's background notification extension.
+
+Non-interactive usage accepts one or more targets:
+
+```sh
+neil install pi claude opencode codex
+neil install all
+neil install skill --skills-dir /path/to/skills
+```
+
+`skill` installs only the portable `SKILL.md` (default `~/.agents/skills/neil/SKILL.md`) into a custom skills root. Other targets write to their harness convention (`~/.claude/skills`, `~/.config/opencode/skills`, or `~/.agents/skills/neil/SKILL.md`). Use `--pi-dir` or `--skills-dir` to override paths and `--force` to replace an existing unmanaged file. Managed files carry a marker and update safely on later installs. Run `/reload` in an open Pi session after installing or updating. The integration sources are [integrations/pi/neil.ts](integrations/pi/neil.ts) and [skills/neil/SKILL.md](skills/neil/SKILL.md).
 
 ## Run Neil from Pi
 

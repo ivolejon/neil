@@ -39,7 +39,7 @@ func execute(args []string) int {
 		}
 	case len(args) > 0 && args[0] == "install":
 		var result string
-		result, err = harness.Install(args[1:], os.Getenv)
+		result, err = harness.Install(args[1:], os.Getenv, os.Stdin, os.Stdout, harness.IsTerminal(os.Stdin))
 		if err == nil && result != "" {
 			fmt.Println(result)
 		}
