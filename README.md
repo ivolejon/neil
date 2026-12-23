@@ -148,6 +148,12 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | `checks` | Shell command run against the proposed merge in the integration checkout. |
 | `agent` | Command and arguments for the agent CLI. Neil substitutes an argument that is exactly `{prompt}`, or sends the prompt on stdin if no such argument exists. |
 | `output` | Optional branch and patch settings. Omit for a local `chore/{runId}` branch and no patch. |
+| `skills` | Optional list of Go-loop skills: `name`, one of `command` or `builtin: "log"`, optional `events`, `intervalSeconds`, `timeoutSeconds`, `maxOutputBytes`. Absent or empty disables the skill loop. |
+| `hooks` | Optional list of external hooks: `name`, `command`, optional `events`, `timeoutSeconds`, `maxOutputBytes`. Each hook receives event JSON on stdin and returns JSON Lines actions on stdout. |
+| `budget` | Optional skill-loop limits: `maxSkillCycles`, `maxHookRuns`, `maxActions`, `maxOutputBytes`, `timeoutSeconds`. |
+| `wake` | Optional skill-loop wake settings: `tickerSeconds` and event namespace/type filters in `events`. |
+
+All four runtime fields are opt-in and optional; a config without them behaves exactly as before. A hook runs with a timeout and bounded output, and its failures are logged without stopping the run. Hooks never write shared logs directly: they emit actions (board note, message, recruit, retire, stop-turn, log) and the runner validates and applies them. Skill and system identities use separate `skill:`/`system` namespaces and cannot impersonate `agent-N` identities, and a skill action cannot change an agent's identity.
 
 Migrating an old config? Remove `workers`, set `maxAgents` if you want a limit other than 10, and rename `maxTurnsPerSlot` to `maxTurnsPerAgent`. Neil rejects the old keys for new runs.
 
@@ -189,6 +195,7 @@ Open the printed run directory for `run.json` and the logs. `run.json` includes 
   implementation.patch       Only if output.patch was explicitly set to true
   shared/
     board.jsonl              Claims, findings, and merge summaries
+    events.jsonl             Append-only bounded run/board/message/review/merge/recruit/retire events
     identities.jsonl         Agent onboarding and retirement history
     messages.jsonl           Direct and team messages
     message-deliveries.jsonl Messages included in each agent's turn prompt
