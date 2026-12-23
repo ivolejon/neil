@@ -42,7 +42,7 @@ Decisions taken for the worker model:
 - Board notes and messages are delivered at turn boundaries in this version. Mid-turn delivery waits for a harness session or hook layer.
 - `jobctl` is not used by Bassino or by its test workflow.
 
-The JS baseline is frozen: 12 tests pass and cover the worker model, CLI, peer review, merge checks, replacement generations, timeouts, board, messages, snapshots and identities. A live pilot with real models has not been run yet.
+The JS baseline is frozen: 14 tests pass and cover the worker model, CLI, peer review, merge checks, replacement generations, maxAgents, timeouts, board, messages, snapshots and identities. A live pilot with real models has not been run yet.
 
 ## Rewrite on another computer
 

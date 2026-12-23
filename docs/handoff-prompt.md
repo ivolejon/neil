@@ -13,7 +13,7 @@ Context:
 - The new Go project must be named `neil`: Go module `github.com/ivolejon/neil`,
   binary and CLI `neil`, and worker environment variables `NEIL_RUN`,
   `NEIL_SLOT` and `NEIL_ACCOUNT`.
-- The current JavaScript implementation and its 12 tests are the frozen
+- The current JavaScript implementation and its 14 tests are the frozen
   behavioral baseline. Do not edit or delete the JS files, README.md,
   HANDOFF.md, docs/ or the example configs during the rewrite run.
 - The Go rewrite is to be performed on this computer using Bassino itself.
@@ -22,7 +22,7 @@ Context:
   and produces implementation.patch.
 
 Do this:
-1. In the Bassino checkout, run npm test and confirm all 12 tests pass.
+1. In the Bassino checkout, run npm test and confirm all 14 tests pass.
 2. Confirm Go 1.23 or newer is installed. Make a disposable clone:
    git clone <path-to-Bassino> /tmp/bassino-go-rewrite
 3. From the Bassino checkout, run:

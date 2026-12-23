@@ -108,7 +108,7 @@ Match the JS implementation, including:
 
 ## Go tests
 
-Port all 12 current JS test cases to `go test ./...` with fake adapters. The Go
+Port all 14 current JS test cases to `go test ./...` with fake adapters. The Go
 tests must not require Node.js. Use a Go test helper process or shell scripts
 as fake workers. Cover at least:
 
