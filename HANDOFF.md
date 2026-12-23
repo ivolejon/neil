@@ -46,7 +46,7 @@ The JS baseline is frozen: 12 tests pass and cover the worker model, CLI, peer r
 
 ## Rewrite on another computer
 
-The Go rewrite is planned to run on a different computer. Prepare that machine with Git, Go 1.23+ and the chosen agent CLI installed and authenticated.
+The Go rewrite is planned to run on a different computer. Prepare that machine with Git, Go 1.23+ and the chosen agent CLI installed and authenticated. A paste-ready session prompt is in `docs/handoff-prompt.md`.
 
 1. Transfer this repository either by cloning the private GitHub repo (`https://github.com/ivolejon/bassino`) or by copying `/root/development/bassino.bundle` and running `git clone /path/to/bassino.bundle Bassino`.
 2. Run `cd Bassino && npm test` on the new computer to confirm the JS baseline.
