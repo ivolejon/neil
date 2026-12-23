@@ -1,0 +1,323 @@
+// Package integration manages review records and integration into the local team main.
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ivolejon/neil/internal/gitutil"
+	"github.com/ivolejon/neil/internal/store"
+)
+
+type event struct {
+	Seq             int    `json:"seq"`
+	Kind            string `json:"kind"`
+	ID              string `json:"id,omitempty"`
+	RequestID       string `json:"requestId,omitempty"`
+	Branch          string `json:"branch"`
+	Head            string `json:"head"`
+	AuthorSlot      string `json:"authorSlot,omitempty"`
+	AuthorAccount   string `json:"authorAccount,omitempty"`
+	ReviewerSlot    string `json:"reviewerSlot,omitempty"`
+	ReviewerAccount string `json:"reviewerAccount,omitempty"`
+	Decision        string `json:"decision,omitempty"`
+	Note            string `json:"note"`
+	Commit          string `json:"commit,omitempty"`
+	MergedBySlot    string `json:"mergedBySlot,omitempty"`
+	MergedByAccount string `json:"mergedByAccount,omitempty"`
+	CreatedAt       string `json:"createdAt"`
+}
+
+func readEvents(runDir string) ([]event, error) {
+	return store.ReadJSONL[event](store.RunPaths(runDir).Reviews)
+}
+
+// appendEvent requires the reviews lock and the current list of events.
+func appendEvent(runDir string, events []event, e event) error {
+	e.Seq = 1
+	if len(events) > 0 {
+		e.Seq = events[len(events)-1].Seq + 1
+	}
+	e.CreatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	return store.AppendJSONL(store.RunPaths(runDir).Reviews, e)
+}
+
+func lookup(events []event, kind, id string) (event, bool) {
+	for _, e := range events {
+		if e.Kind == kind && (kind == "request" && e.ID == id || kind != "request" && e.RequestID == id) {
+			return e, true
+		}
+	}
+	return event{}, false
+}
+
+func remoteHead(cwd, branch string) (string, error) {
+	if branch == "" || strings.HasPrefix(branch, "-") {
+		return "", fmt.Errorf("branch name is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ref := "refs/heads/" + branch
+	if _, err := gitutil.Run(ctx, cwd, "check-ref-format", ref); err != nil {
+		return "", fmt.Errorf("invalid branch name %q: %w", branch, err)
+	}
+	output, err := gitutil.Run(ctx, cwd, "ls-remote", "--heads", "origin", ref)
+	if err != nil {
+		return "", fmt.Errorf("cannot read remote branches: %w", err)
+	}
+	for _, line := range strings.Split(output, "\n") {
+		head, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if ok && name == ref && head != "" {
+			return head, nil
+		}
+	}
+	return "", fmt.Errorf("branch %s not found on origin; push it first", branch)
+}
+
+func Request(runDir, cwd, slot, account, branch, note string) (string, error) {
+	head, err := remoteHead(cwd, branch)
+	if err != nil {
+		return "", err
+	}
+	req := event{Kind: "request", Branch: branch, Head: head, AuthorSlot: slot, AuthorAccount: account, Note: strings.TrimSpace(note)}
+	if err := store.WithLock(runDir, "reviews", func() error {
+		events, err := readEvents(runDir)
+		if err != nil {
+			return err
+		}
+		n := 1
+		for _, e := range events {
+			if e.Kind == "request" {
+				n++
+			}
+		}
+		req.ID = "R" + strconv.Itoa(n)
+		return appendEvent(runDir, events, req)
+	}); err != nil {
+		return "", err
+	}
+	text := fmt.Sprintf("Review requested: %s %s at %.12s", req.ID, branch, head)
+	if req.Note != "" {
+		text += " - " + req.Note
+	}
+	if _, err := store.AppendMessage(runDir, store.Message{From: slot, FromAccount: account, To: "team", Text: text}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("requested %s %s at %s", req.ID, branch, head), nil
+}
+
+func Respond(runDir, cwd, slot, account, id, decision, note string) (string, error) {
+	if decision != "approve" && decision != "changes" {
+		return "", fmt.Errorf("decision must be approve or changes")
+	}
+	note = strings.TrimSpace(note)
+	if decision == "changes" && note == "" {
+		return "", fmt.Errorf("requesting changes requires --note")
+	}
+	var req event
+	if err := store.WithLock(runDir, "reviews", func() error {
+		events, err := readEvents(runDir)
+		if err != nil {
+			return err
+		}
+		var ok bool
+		req, ok = lookup(events, "request", id)
+		if !ok {
+			return fmt.Errorf("unknown review request %s", id)
+		}
+		if _, merged := lookup(events, "merged", id); merged {
+			return fmt.Errorf("review request %s is already merged", id)
+		}
+		if req.AuthorAccount == account {
+			return fmt.Errorf("cannot review your own branch")
+		}
+		head, err := remoteHead(cwd, req.Branch)
+		if err != nil {
+			return err
+		}
+		if head != req.Head {
+			return fmt.Errorf("branch %s head changed since %s; request a new review", req.Branch, id)
+		}
+		return appendEvent(runDir, events, event{Kind: "review", RequestID: id, Branch: req.Branch, Head: head, ReviewerSlot: slot, ReviewerAccount: account, Decision: decision, Note: note})
+	}); err != nil {
+		return "", err
+	}
+	prefix, result := "Changes requested", "changes requested "
+	if decision == "approve" {
+		prefix, result = "Review approved", "approved "
+		if note == "" {
+			note = "approved"
+		}
+	}
+	text := fmt.Sprintf("%s for %s (%s): %s", prefix, id, req.Branch, note)
+	if _, err := store.AppendMessage(runDir, store.Message{From: slot, FromAccount: account, To: req.AuthorSlot, Text: text}); err != nil {
+		return "", err
+	}
+	return result + id, nil
+}
+
+type summary struct {
+	reviews   []event
+	approvers []event
+	changes   []event
+}
+
+func summarize(events []event, req event) summary {
+	var s summary
+	var latest []event
+	positions := map[string]int{}
+	for _, e := range events {
+		if e.Kind == "review" && e.RequestID == req.ID && e.Head == req.Head {
+			s.reviews = append(s.reviews, e)
+			if i, ok := positions[e.ReviewerAccount]; ok {
+				latest[i] = e
+			} else {
+				positions[e.ReviewerAccount] = len(latest)
+				latest = append(latest, e)
+			}
+		}
+	}
+	for _, e := range latest {
+		if e.ReviewerAccount == req.AuthorAccount {
+			continue
+		}
+		if e.Decision == "approve" {
+			s.approvers = append(s.approvers, e)
+		} else {
+			s.changes = append(s.changes, e)
+		}
+	}
+	return s
+}
+
+func openRequests(events []event) []event {
+	var latest []event
+	positions := map[string]int{}
+	merged := map[string]bool{}
+	for _, e := range events {
+		switch e.Kind {
+		case "request":
+			if i, ok := positions[e.Branch]; ok {
+				latest[i] = e
+			} else {
+				positions[e.Branch] = len(latest)
+				latest = append(latest, e)
+			}
+		case "merged":
+			merged[e.RequestID] = true
+		}
+	}
+	open := latest[:0]
+	for _, e := range latest {
+		if !merged[e.ID] {
+			open = append(open, e)
+		}
+	}
+	return open
+}
+
+func HasOpenReviews(runDir string) (bool, error) {
+	events, err := readEvents(runDir)
+	return len(openRequests(events)) > 0, err
+}
+
+func noteSuffix(note string) string {
+	if note == "" {
+		return ""
+	}
+	encoded, _ := json.Marshal(note)
+	return " note=" + string(encoded)
+}
+
+func List(runDir string) (string, error) {
+	events, err := readEvents(runDir)
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, req := range openRequests(events) {
+		s := summarize(events, req)
+		status, approvals := "pending", "-"
+		if len(s.approvers) > 0 {
+			status = "approved"
+			var accounts []string
+			for _, e := range s.approvers {
+				accounts = append(accounts, e.ReviewerAccount)
+			}
+			approvals = strings.Join(accounts, ",")
+		}
+		lines = append(lines, fmt.Sprintf("%s branch=%s head=%s author=%s status=%s approvals=%s changes=%d%s", req.ID, req.Branch, req.Head, req.AuthorAccount, status, approvals, len(s.changes), noteSuffix(req.Note)))
+	}
+	if len(lines) == 0 {
+		return "(no open review requests)", nil
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func Show(runDir, id string) (string, error) {
+	events, err := readEvents(runDir)
+	if err != nil {
+		return "", err
+	}
+	req, ok := lookup(events, "request", id)
+	if !ok {
+		return "", fmt.Errorf("unknown review request %s", id)
+	}
+	s := summarize(events, req)
+	people := func(list []event) string {
+		var entries []string
+		for _, e := range list {
+			entry := e.ReviewerAccount
+			if e.Note != "" {
+				entry += " (" + e.Note + ")"
+			}
+			entries = append(entries, entry)
+		}
+		if len(entries) == 0 {
+			return "-"
+		}
+		return strings.Join(entries, ", ")
+	}
+	note := req.Note
+	if note == "" {
+		note = "(none)"
+	}
+	lines := []string{
+		fmt.Sprintf("request %s branch=%s head=%s author=%s", id, req.Branch, req.Head, req.AuthorAccount),
+		"note: " + note,
+		"approvers: " + people(s.approvers),
+		"changes requested: " + people(s.changes),
+	}
+	for _, e := range s.reviews {
+		lines = append(lines, fmt.Sprintf("review %s %s head=%s%s", e.ReviewerAccount, e.Decision, e.Head, noteSuffix(e.Note)))
+	}
+	status := "not merged"
+	if e, ok := lookup(events, "merged", id); ok {
+		status = "merged commit=" + e.Commit
+	}
+	return strings.Join(append(lines, status), "\n"), nil
+}
+
+func approvedRequest(events []event, branch, head string) (event, error) {
+	for i := len(events) - 1; i >= 0; i-- {
+		e := events[i]
+		if e.Kind != "request" || e.Branch != branch {
+			continue
+		}
+		if e.Head != head {
+			return event{}, fmt.Errorf("branch head changed since review request %s; request a new review", e.ID)
+		}
+		if _, merged := lookup(events, "merged", e.ID); merged {
+			return event{}, fmt.Errorf("review request %s is already merged", e.ID)
+		}
+		if len(summarize(events, e).approvers) == 0 {
+			return event{}, fmt.Errorf("review request %s needs an approval from another worker", e.ID)
+		}
+		return e, nil
+	}
+	return event{}, fmt.Errorf("no review request for branch %s; run neil review request %s", branch, branch)
+}
