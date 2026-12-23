@@ -90,13 +90,14 @@ func TestWorkerCLI(t *testing.T) {
 	contains(invoke("worker1", "retire"), "worker1-g1 is already retired")
 	wantError("worker1", "has retired", "board", "write", "FACT", "after retire")
 	contains(invoke("worker2", "review", "list"), "no open review requests")
+	wantError("worker2", "available only in new runs", "recruit", "check reports")
 	if _, err := store.OnboardGeneration(runDir, "worker1", 2); err != nil {
 		t.Fatal(err)
 	}
 	wantError("worker1", "is no longer active", "claim", "stale identity")
 }
 
-func TestHelpDoesNotRequireWorkerEnvironment(t *testing.T) {
+func TestHelpDoesNotRequireAgentEnvironment(t *testing.T) {
 	noEnv := func(string) string { return "" }
 	for _, args := range [][]string{nil, {"--help"}, {"-h"}} {
 		out, err := cli.Main(args, noEnv, "")
@@ -104,7 +105,7 @@ func TestHelpDoesNotRequireWorkerEnvironment(t *testing.T) {
 			t.Fatalf("neil %q: output = %q, err = %v", args, out, err)
 		}
 	}
-	if _, err := cli.Main([]string{"board", "read"}, noEnv, ""); err == nil || !strings.Contains(err.Error(), "NEIL_RUN, NEIL_SLOT and NEIL_ACCOUNT must be set") {
+	if _, err := cli.Main([]string{"board", "read"}, noEnv, ""); err == nil || !strings.Contains(err.Error(), "NEIL_RUN and NEIL_AGENT must be set") {
 		t.Fatalf("missing environment: %v", err)
 	}
 }

@@ -77,6 +77,64 @@ func TestSnapshotProjectsPublishedActivity(t *testing.T) {
 	}
 }
 
+const agentRun = `{"base":"abc123","initialAgents":1,"maxAgents":4,"agentsUsed":2,"turnsByAgent":{"agent-1":1,"agent-2":1},"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:06Z"}`
+
+func TestStableAgentSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "run.json", agentRun)
+	publish(t, dir, "shared/identities.jsonl", `{"slot":"agent-1","account":"agent-1","generation":0,"createdAt":"2026-02-01T10:00:00Z","status":"active"}
+{"slot":"agent-1","account":"agent-1","createdAt":"2026-02-01T10:00:00Z","status":"retired","retiredAt":"2026-02-01T10:00:03Z"}
+{"slot":"agent-2","account":"agent-2","createdAt":"2026-02-01T10:00:04Z","status":"active"}
+`)
+	publish(t, dir, "shared/recruit-requests.jsonl", `{"seq":1,"id":"RQ1","requester":"agent-1","task":"Check the docs","createdAt":"2026-02-01T10:00:02Z"}
+{"seq":2,"id":"RQ2","requester":"agent-1","task":"Check the docs","createdAt":"2026-02-01T10:00:02Z"}
+{"seq":3,"id":"RQ3","requester":"agent-2","task":"Check the tests","createdAt":"2026-02-01T10:00:05Z"}
+`)
+	publish(t, dir, "shared/recruit-decisions.jsonl", `{"requestId":"RQ1","status":"accepted","agent":"agent-2","createdAt":"2026-02-01T10:00:04Z"}
+{"requestId":"RQ2","status":"rejected","reason":"duplicate task","createdAt":"2026-02-01T10:00:04Z"}
+`)
+	publish(t, dir, "shared/messages.jsonl", `{"from":"agent-1","fromAccount":"agent-1","to":"team","text":"Goal context","createdAt":"2026-02-01T10:00:01Z"}`)
+	publish(t, dir, "turns/agent-1/t1/turn.json", `{"slot":"agent-1","account":"agent-1","turn":1,"startedAt":"2026-02-01T10:00:01Z","status":"completed","durationMs":2000}`)
+	publish(t, dir, "turns/agent-2/t1/turn.json", `{"slot":"agent-2","account":"agent-2","turn":1,"startedAt":"2026-02-01T10:00:05Z","status":"completed","durationMs":1000}`)
+	publish(t, dir, "turns/agent-2/t2/prompt.md", "PRIVATE_PROMPT")
+	publish(t, dir, turnPath, "PRIVATE_LEGACY")
+	publish(t, dir, "turns/agent-1/g1-t1/turn.json", "PRIVATE_LEGACY")
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.InitialAgents == nil || *s.InitialAgents != 1 || s.AgentsUsed == nil || *s.AgentsUsed != 2 || s.MaxAgents != 4 || s.Workers != 0 || s.TurnsByAgent["agent-2"] != 1 {
+		t.Errorf("unexpected run metadata: %+v", s.runRecord)
+	}
+	if len(s.Identities) != 2 || s.Identities[0].Account != "agent-1" || s.Identities[0].RetiredAt == nil || s.Identities[1].Account != "agent-2" || s.Identities[1].RetiredAt != nil {
+		t.Errorf("unexpected identities: %+v", s.Identities)
+	}
+	if len(s.Turns) != 2 || s.Turns[0].Account != "agent-1" || s.Turns[1].Account != "agent-2" || s.Turns[0].Turn != 1 || s.Turns[1].Turn != 1 {
+		t.Errorf("unexpected turns: %+v", s.Turns)
+	}
+	want := []struct{ kind, account, label, text string }{
+		{"message", "agent-1", "To team", "Goal context"},
+		{"recruit", "agent-1", "Recruitment requested", "RQ1 · Check the docs"},
+		{"recruit", "agent-1", "Recruitment requested", "RQ2 · Check the docs"},
+		{"recruit", "agent-1", "Recruitment accepted", "RQ1 → agent-2"},
+		{"recruit", "agent-1", "Recruitment rejected", "RQ2 · duplicate task"},
+		{"recruit", "agent-2", "Recruitment requested", "RQ3 · Check the tests"},
+	}
+	if len(s.Events) != len(want) {
+		t.Fatalf("unexpected events: %+v", s.Events)
+	}
+	for i, e := range s.Events {
+		v := want[i]
+		if e.Kind != v.kind || e.Account != v.account || e.Slot != v.account || e.Label != v.label || e.Text != v.text {
+			t.Errorf("unexpected event %d: %+v", i, e)
+		}
+	}
+	b, err := json.Marshal(s)
+	if err != nil || strings.Contains(string(b), `"workers"`) || strings.Contains(string(b), `"generation"`) || strings.Contains(string(b), "PRIVATE_") {
+		t.Errorf("unexpected JSON: %s (%v)", b, err)
+	}
+}
+
 func TestLegacySnapshot(t *testing.T) {
 	dir := t.TempDir()
 	publish(t, dir, "run.json", `{"base":"abc","workers":1,"finishedAt":"2026-02-01T11:00:00+01:00"}`)
@@ -98,6 +156,8 @@ func TestLegacySnapshot(t *testing.T) {
 	}
 	publish(t, dir, "shared/board.jsonl", `{"slot":"worker1","account":"worker1-g1","type":"FACT","text":"A later activity","createdAt":"2026-02-01T10:00:05Z"}`)
 	publish(t, dir, turnPath, `{"slot":"worker1","account":"worker1-g1","turn":1,"startedAt":"2026-02-01T10:00:02Z","status":"completed","durationMs":5000}`)
+	publish(t, dir, "turns/agent-1/t1/turn.json", "PRIVATE_STABLE_AGENT")
+	publish(t, dir, "shared/recruit-requests.jsonl", "PRIVATE_STABLE_AGENT")
 	s, err = run.snapshot()
 	if err != nil {
 		t.Fatal(err)

@@ -1,12 +1,14 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const kinds = [
+const legacyKinds = [
   ['board', 'Board & claims', 'No board entries yet'],
   ['message', 'Messages', 'No messages yet'],
   ['review', 'Reviews', 'No review activity yet'],
   ['merge', 'Merges', 'No merge events yet'],
 ];
+const recruitmentKind = ['recruit', 'Recruitment', 'No recruitment activity yet'];
+const eventKinds = () => run.initialAgents ? [...legacyKinds, recruitmentKind] : legacyKinds;
 const palette = ['#7bdcc9', '#b9afff', '#91baff', '#f9bb80', '#eba8d0', '#bedb8b'];
 const stamp = Date.parse;
 const iso = ms => new Date(ms).toISOString();
@@ -41,7 +43,7 @@ function node(tag, className = '', text) {
 }
 
 function agentColor(slot) {
-  const number = /^worker(\d+)$/.exec(slot);
+  const number = /^(?:worker|agent-)(\d+)$/.exec(slot);
   if (number) return palette[(Number(number[1]) - 1 + palette.length) % palette.length];
   const hash = [...slot].reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 0);
   return palette[hash % palette.length];
@@ -84,22 +86,29 @@ function prepare(snapshot) {
 
 function refreshChoices() {
   const choices = new Map([['', 'All agents']]);
-  const slots = new Set(Array.from({ length: run.workers }, (_, i) => `worker${i + 1}`));
-  const accounts = new Map();
-  for (const { slot, account, generation } of [...run.identities, ...run.turns, ...run.events]) {
-    if (!slot) continue;
-    slots.add(slot);
-    if (!account || account === slot) continue;
-    if (!accounts.has(slot)) accounts.set(slot, new Map());
-    const group = accounts.get(slot);
-    if (!group.has(account)) group.set(account, generation);
-  }
-  for (const slot of [...slots].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) {
-    choices.set(slot, `${slot} · all generations`);
-    for (const [account, generation] of accounts.get(slot) || []) {
-      choices.set(identityKey(slot, account), generation ? `${account} · generation ${generation}` : account);
+  const numericOrder = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+  if (run.initialAgents) {
+    const ids = new Set([...run.identities, ...run.turns].map(record => record.account));
+    for (const id of [...ids].sort(numericOrder)) choices.set(id, id);
+  } else {
+    const slots = new Set(Array.from({ length: run.workers }, (_, i) => `worker${i + 1}`));
+    const accounts = new Map();
+    for (const { slot, account, generation } of [...run.identities, ...run.turns, ...run.events]) {
+      if (!slot) continue;
+      slots.add(slot);
+      if (!account || account === slot) continue;
+      if (!accounts.has(slot)) accounts.set(slot, new Map());
+      const group = accounts.get(slot);
+      if (!group.has(account)) group.set(account, generation);
+    }
+    for (const slot of [...slots].sort(numericOrder)) {
+      choices.set(slot, `${slot} · all generations`);
+      for (const [account, generation] of accounts.get(slot) || []) {
+        choices.set(identityKey(slot, account), generation ? `${account} · generation ${generation}` : account);
+      }
     }
   }
+  $('focus-label').textContent = run.initialAgents ? 'Focus agent' : 'Focus agent / slot';
   const focus = $('focus');
   if (focus.options.length === choices.size && [...focus.options].every(o => choices.get(o.value) === o.textContent)) return;
   const current = focus.value;
@@ -245,10 +254,12 @@ function renderLanes(identities, turns, events) {
     const lane = lanes.get(identityKey(e.slot, e.account));
     if (lane) lane.events.push(e);
   });
-  const slots = new Set([...lanes.values()].map(lane => lane.slot));
-  for (let i = 1; i <= run.workers; i++) {
-    const slot = `worker${i}`;
-    if (!slots.has(slot) && (!$('focus').value || $('focus').value === slot)) include(slot, '');
+  if (!run.initialAgents) {
+    const slots = new Set([...lanes.values()].map(lane => lane.slot));
+    for (let i = 1; i <= run.workers; i++) {
+      const slot = `worker${i}`;
+      if (!slots.has(slot) && (!$('focus').value || $('focus').value === slot)) include(slot, '');
+    }
   }
   const pct = time => `${Math.min(100, Math.max(0, 100 * (time - run.start) / (run.end - run.start || 1)))}%`;
   const container = $('lanes');
@@ -265,7 +276,7 @@ function renderLanes(identities, turns, events) {
     const title = node('h3', 'lane-title');
     const label = account && account !== slot ? `${slot} / ${account}` : slot;
     title.append(node('span', 'agent-mark'), node('span', '', label));
-    if (identity?.generation) title.append(node('span', 'chip', `G${identity.generation}`));
+    if (!run.initialAgents && identity?.generation) title.append(node('span', 'chip', `G${identity.generation}`));
     const failed = lane.turns.filter(t => turnState(t)[0] === 'failed').length;
     const open = lane.turns.filter(t => turnState(t)[0] === 'open').length;
     const retired = identity?.retired <= position;
@@ -314,7 +325,7 @@ function renderLanes(identities, turns, events) {
 }
 
 function renderEvents(events) {
-  for (const [kind, title, noEvents] of kinds) {
+  for (const [kind, title, noEvents] of eventKinds()) {
     const group = events.filter(e => e.kind === kind).reverse();
     const signature = JSON.stringify(group);
     let panel = panels.get(kind);
@@ -366,7 +377,10 @@ function renderEvents(events) {
 function render() {
   const { start, end, finished } = run;
   $('run-name').textContent = run.name || 'Agent activity';
-  $('run-meta').textContent = `Local run · read-only · ${run.workers} configured ${run.workers === 1 ? 'slot' : 'slots'}${run.base ? ` · base ${run.base.slice(0, 12)}` : ''}`;
+  const team = run.initialAgents
+    ? `${run.initialAgents} initial · ${run.maxAgents} lifetime agent budget`
+    : `${run.workers} configured ${run.workers === 1 ? 'slot' : 'slots'}`;
+  $('run-meta').textContent = `Local run · read-only · ${team}${run.base ? ` · base ${run.base.slice(0, 12)}` : ''}`;
   $('run-meta').title = run.base || '';
   const status = $('run-status');
   status.dataset.state = position < finished ? 'historical' : run.status;
@@ -390,7 +404,7 @@ function render() {
   const agents = new Set([...turns, ...identities].map(r => identityKey(r.slot, r.account)));
   const metrics = [['Recorded agents', agents.size], ['Turns started', turns.length],
     ['Failed turns', turns.filter(t => turnState(t)[0] === 'failed').length],
-    ...kinds.map(([kind, title]) => [title, events.filter(e => e.kind === kind).length])];
+    ...eventKinds().map(([kind, title]) => [title, events.filter(e => e.kind === kind).length])];
   $('metrics').replaceChildren(...metrics.map(([label, count]) => {
     const card = node('div', 'metric');
     card.append(node('strong', '', count), node('span', '', label));

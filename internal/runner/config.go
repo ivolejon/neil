@@ -9,11 +9,11 @@ import (
 )
 
 type config struct {
-	Workers, MaxAgents, MaxTurns, ClaimTTL int
-	Agent                                  []string
-	Timeout, RunTimeout, WakeStagger       time.Duration
-	Checks                                 string
-	PeerReview                             bool
+	InitialAgents, MaxAgents, MaxTurnsPerAgent, ClaimTTL int
+	Agent                                                []string
+	Timeout, RunTimeout, WakeStagger                     time.Duration
+	Checks                                               string
+	PeerReview                                           bool
 }
 
 func parseConfig(data []byte) (config, error) {
@@ -23,8 +23,14 @@ func parseConfig(data []byte) (config, error) {
 		return c, fmt.Errorf("invalid config JSON: %w", err)
 	}
 	fields, _ := value.(map[string]any)
-	if _, present := fields["roles"]; present {
-		return c, fmt.Errorf("roles is no longer supported; use workers and agent")
+	for _, migration := range []struct{ field, message string }{
+		{"workers", "set maxAgents to the lifetime agent budget; peerReview determines the initial team"},
+		{"maxTurnsPerSlot", "use maxTurnsPerAgent instead"},
+		{"roles", "use maxAgents and agent instead"},
+	} {
+		if _, present := fields[migration.field]; present {
+			return c, fmt.Errorf("%s is no longer supported; %s", migration.field, migration.message)
+		}
 	}
 	integer := func(name string, fallback, min, max int) (int, error) {
 		v := fields[name]
@@ -34,13 +40,13 @@ func parseConfig(data []byte) (config, error) {
 		if n, ok := v.(float64); ok && n == math.Trunc(n) && n >= float64(min) && n <= float64(max) {
 			return int(n), nil
 		}
-		if name == "maxAgents" {
-			return 0, fmt.Errorf("maxAgents must be an integer from workers to 10000")
-		}
 		return 0, fmt.Errorf("%s must be an integer from %d to %d", name, min, max)
 	}
 	var err error
-	if c.Workers, err = integer("workers", 0, 1, 256); err != nil {
+	if fields["maxAgents"] == nil {
+		return c, fmt.Errorf("maxAgents is required (integer from 1 to 256)")
+	}
+	if c.MaxAgents, err = integer("maxAgents", 0, 1, 256); err != nil {
 		return c, err
 	}
 	args, _ := fields["agent"].([]any)
@@ -60,7 +66,7 @@ func parseConfig(data []byte) (config, error) {
 		return c, err
 	}
 	c.Timeout = time.Duration(timeout) * time.Second
-	if c.MaxTurns, err = integer("maxTurnsPerSlot", 4, 1, 1000); err != nil {
+	if c.MaxTurnsPerAgent, err = integer("maxTurnsPerAgent", 4, 1, 1000); err != nil {
 		return c, err
 	}
 	runTimeout, err := integer("runTimeoutSeconds", 3600, 1, 86400)
@@ -78,9 +84,6 @@ func parseConfig(data []byte) (config, error) {
 	if c.ClaimTTL, err = integer("claimTtlSeconds", 3600, 1, 86400); err != nil {
 		return c, err
 	}
-	if c.MaxAgents, err = integer("maxAgents", c.Workers*c.MaxTurns, c.Workers, 10000); err != nil {
-		return c, err
-	}
 	if v := fields["checks"]; v != nil {
 		var ok bool
 		if c.Checks, ok = v.(string); !ok || strings.ContainsRune(c.Checks, '\x00') {
@@ -93,6 +96,13 @@ func parseConfig(data []byte) (config, error) {
 		if c.PeerReview, ok = v.(bool); !ok {
 			return c, fmt.Errorf("peerReview must be a boolean")
 		}
+	}
+	c.InitialAgents = 1
+	if c.PeerReview {
+		if c.MaxAgents < 2 {
+			return c, fmt.Errorf("maxAgents must be at least 2 when peerReview is enabled; increase maxAgents or set peerReview to false")
+		}
+		c.InitialAgents = 2
 	}
 	return c, nil
 }

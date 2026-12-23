@@ -9,13 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ivolejon/neil/internal/gitutil"
-	"github.com/ivolejon/neil/internal/integration"
 	"github.com/ivolejon/neil/internal/store"
 )
 
@@ -36,30 +34,33 @@ func (p *progress) log(format string, args ...any) {
 }
 
 type runRecord struct {
-	Repo              string         `json:"repo"`
-	Base              string         `json:"base"`
-	Workers           int            `json:"workers"`
-	MaxAgents         int            `json:"maxAgents"`
-	PeerReview        bool           `json:"peerReview"`
-	Checks            string         `json:"checks"`
-	ClaimTTL          int            `json:"claimTtlSeconds"`
-	Status            string         `json:"status"`
-	StartedAt         string         `json:"startedAt"`
-	Main              string         `json:"main,omitempty"`
-	WorkersUsed       int            `json:"workersUsed"`
-	WorkerGenerations int            `json:"workerGenerations"`
-	Turns             int            `json:"turns"`
-	TurnsBySlot       map[string]int `json:"turnsBySlot,omitempty"`
-	GenerationsBySlot map[string]int `json:"generationsBySlot,omitempty"`
-	Error             string         `json:"error,omitempty"`
-	FinishedAt        string         `json:"finishedAt,omitempty"`
+	Repo          string         `json:"repo"`
+	Base          string         `json:"base"`
+	InitialAgents int            `json:"initialAgents"`
+	MaxAgents     int            `json:"maxAgents"`
+	PeerReview    bool           `json:"peerReview"`
+	Checks        string         `json:"checks"`
+	ClaimTTL      int            `json:"claimTtlSeconds"`
+	Status        string         `json:"status"`
+	StartedAt     string         `json:"startedAt"`
+	Main          string         `json:"main,omitempty"`
+	AgentsUsed    int            `json:"agentsUsed"`
+	Turns         int            `json:"turns"`
+	TurnsByAgent  map[string]int `json:"turnsByAgent"`
+	Error         string         `json:"error,omitempty"`
+	FinishedAt    string         `json:"finishedAt,omitempty"`
 }
 
-type slotState struct {
-	slot, account, cwd string
-	generation, turns  int
-	retired, forceWake bool
-	fresh              bool
+type agentState struct {
+	id, cwd string
+	turns   int
+	retired bool
+	request *store.RecruitRequest
+}
+
+type roster struct {
+	agents          []*agentState
+	requestsHandled int
 }
 
 func writeJSON(path string, value any) error {
@@ -81,30 +82,26 @@ func setupTeam(ctx context.Context, dir, team, repo, base string) error {
 	return err
 }
 
-func (s *slotState) onboard(ctx context.Context, dir, team string) error {
-	generation := s.generation + 1
-	account, err := store.OnboardGeneration(dir, s.slot, generation)
-	if err != nil {
-		return err
-	}
-	cwd := filepath.Join(dir, "workers", s.slot, "checkout")
-	if err := os.RemoveAll(cwd); err != nil {
-		return err
-	}
+func (r *roster) onboard(ctx context.Context, dir, team string, request *store.RecruitRequest) (*agentState, error) {
+	id := fmt.Sprintf("agent-%d", len(r.agents)+1)
+	cwd := filepath.Join(dir, "agents", id, "checkout")
 	if err := os.MkdirAll(filepath.Dir(cwd), 0700); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := gitutil.Run(ctx, dir, "clone", "--quiet", team, cwd); err != nil {
-		return err
+		return nil, err
 	}
-	for _, setting := range [][2]string{{"user.name", account}, {"user.email", account + "@neil.local"}, {"commit.gpgsign", "false"}, {"core.hooksPath", "/dev/null"}} {
+	for _, setting := range [][2]string{{"user.name", id}, {"user.email", id + "@neil.local"}, {"commit.gpgsign", "false"}, {"core.hooksPath", "/dev/null"}} {
 		if _, err := gitutil.Run(ctx, cwd, "config", setting[0], setting[1]); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	s.account, s.generation, s.cwd = account, generation, cwd
-	s.retired, s.forceWake, s.fresh = false, true, true
-	return nil
+	if err := store.OnboardAgent(dir, id); err != nil {
+		return nil, err
+	}
+	agent := &agentState{id: id, cwd: cwd, request: request}
+	r.agents = append(r.agents, agent)
+	return agent, nil
 }
 
 func mainHead(ctx context.Context, team string) (string, error) {
@@ -112,44 +109,42 @@ func mainHead(ctx context.Context, team string) (string, error) {
 	return strings.TrimSpace(head), err
 }
 
-func executeTurn(ctx context.Context, p *progress, c config, s *slotState, dir, team, bin, task string) error {
-	turn := s.turns + 1
-	turnDir := filepath.Join(dir, "turns", s.slot, fmt.Sprintf("g%d-t%d", s.generation, turn))
+func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir, team, bin, task string) error {
+	turn := a.turns + 1
+	turnDir := filepath.Join(dir, "turns", a.id, fmt.Sprintf("t%d", turn))
 	if err := os.MkdirAll(turnDir, 0700); err != nil {
 		return err
 	}
-	snapshot, err := store.SnapshotForSlot(dir, s.slot, s.account, s.fresh)
+	snapshot, err := store.SnapshotForSlot(dir, a.id, a.id, turn == 1)
 	if err != nil {
 		return err
 	}
-	if err := store.WriteCursor(dir, s.slot, snapshot.NextCursor); err != nil {
+	if err := store.WriteCursor(dir, a.id, snapshot.NextCursor); err != nil {
 		return err
 	}
 	head, err := mainHead(ctx, team)
 	if err != nil {
 		return err
 	}
-	prompt := workerPrompt(task, dir, head, c, s, snapshot)
-	s.fresh = false
+	prompt := agentPrompt(task, dir, head, c, a, snapshot)
 	startedAt := time.Now()
 	turnFile := filepath.Join(turnDir, "turn.json")
 	record := struct {
 		Slot       string  `json:"slot"`
 		Account    string  `json:"account"`
-		Generation int     `json:"generation"`
 		Turn       int     `json:"turn"`
 		Status     string  `json:"status"`
 		Error      *string `json:"error"`
 		StartedAt  string  `json:"startedAt"`
 		DurationMs int64   `json:"durationMs"`
 		MainHead   string  `json:"mainHead"`
-	}{Slot: s.slot, Account: s.account, Generation: s.generation, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), MainHead: head}
+	}{Slot: a.id, Account: a.id, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), MainHead: head}
 	if err := writeJSON(turnFile, record); err != nil {
 		return err
 	}
-	p.log("Starting %s (%s) turn %d\n", s.slot, s.account, turn)
-	failure := runAdapter(ctx, c.Agent, c.Timeout, s.cwd, dir, bin, s.slot, s.account, prompt, turnDir)
-	s.turns = turn
+	p.log("Starting %s turn %d\n", a.id, turn)
+	failure := runAdapter(ctx, c.Agent, c.Timeout, a.cwd, dir, bin, a.id, prompt, turnDir)
+	a.turns = turn
 	record.Status, record.DurationMs = "completed", time.Since(startedAt).Milliseconds()
 	if failure != nil {
 		message := failure.Error()
@@ -158,12 +153,12 @@ func executeTurn(ctx context.Context, p *progress, c config, s *slotState, dir, 
 	if err := errors.Join(failure, writeJSON(turnFile, record)); err != nil {
 		return err
 	}
-	identity, err := store.GetIdentity(dir, s.slot)
+	identity, err := store.GetIdentity(dir, a.id)
 	if err != nil {
 		return err
 	}
-	s.retired = identity != nil && identity.Account == s.account && identity.Status == "retired"
-	p.log("Finished %s (%s) turn %d\n", s.slot, s.account, turn)
+	a.retired = identity != nil && identity.Account == a.id && identity.Status == "retired"
+	p.log("Finished %s turn %d\n", a.id, turn)
 	return nil
 }
 
@@ -180,35 +175,42 @@ func wait(ctx context.Context, delay time.Duration) error {
 	return context.Cause(ctx)
 }
 
-func runRounds(ctx context.Context, p *progress, c config, states []*slotState, dir, team, bin, task string) error {
-	generations := len(states)
+func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team, bin, task string) error {
+	var recruitErr error
 	for {
 		if err := context.Cause(ctx); err != nil {
-			return err
+			return errors.Join(recruitErr, err)
 		}
-		var runnable []*slotState
-		for _, state := range states {
-			if state.retired || state.turns >= c.MaxTurns {
+		var runnable []*agentState
+		for _, agent := range r.agents {
+			if agent.retired || agent.turns >= c.MaxTurnsPerAgent {
 				continue
 			}
-			wake := state.forceWake
-			if !wake {
-				var err error
-				wake, err = store.HasUnread(dir, state.slot, state.account)
-				if err != nil {
-					return err
-				}
+			// Every newly onboarded identity gets a first turn even in the
+			// absence of unread notes or any other runnable agents.
+			if agent.turns == 0 {
+				runnable = append(runnable, agent)
+				continue
+			}
+			// If processing a later request failed, drain the first turns
+			// already promised before failing the run.
+			if recruitErr != nil {
+				continue
+			}
+			wake, err := store.HasUnread(dir, agent.id, agent.id)
+			if err != nil {
+				return err
 			}
 			if wake {
-				runnable = append(runnable, state)
+				runnable = append(runnable, agent)
 			}
 		}
 		if len(runnable) == 0 {
-			return nil
+			return recruitErr
 		}
 		failures := make([]error, len(runnable))
 		var round sync.WaitGroup
-		for i, state := range runnable {
+		for i, agent := range runnable {
 			round.Add(1)
 			go func() {
 				defer round.Done()
@@ -216,56 +218,60 @@ func runRounds(ctx context.Context, p *progress, c config, states []*slotState, 
 					failures[i] = err
 					return
 				}
-				failures[i] = executeTurn(ctx, p, c, state, dir, team, bin, task)
-				state.forceWake = false
+				failures[i] = executeTurn(ctx, p, c, agent, dir, team, bin, task)
 			}()
 		}
 		round.Wait()
-		if err := errors.Join(failures...); err != nil {
-			return err
-		}
-		replace, active := false, false
-		for _, state := range states {
-			active = active || !state.retired
-			replace = replace || (state.retired && state.turns < c.MaxTurns)
-		}
-		if !replace {
-			continue
-		}
-		if !active {
-			var err error
-			active, err = store.HasActiveClaims(dir)
-			if err != nil {
-				return err
-			}
-			if !active {
-				active, err = integration.HasOpenReviews(dir)
-				if err != nil {
-					return err
-				}
-			}
-		}
-		if !active {
-			continue
-		}
-		for _, state := range states {
-			if !state.retired || state.turns >= c.MaxTurns {
-				continue
-			}
-			if generations >= c.MaxAgents {
-				p.log("maxAgents %d reached; skipping replacement for %s\n", c.MaxAgents, state.slot)
-				continue
-			}
-			if err := state.onboard(ctx, dir, team); err != nil {
-				return err
-			}
-			generations++
+		roundErr := errors.Join(recruitErr, errors.Join(failures...), context.Cause(ctx))
+		recruitErr = r.processRecruitments(ctx, p, c.MaxAgents, dir, team, roundErr)
+		if roundErr != nil {
+			return recruitErr
 		}
 	}
 }
 
+// processRecruitments runs after each drained round, with no adapter processes
+// still writing requests. Log order, not the scheduler's agent order, decides
+// who gets the remaining budget. A request survives its requester's retirement.
+func (r *roster) processRecruitments(ctx context.Context, p *progress, maxAgents int, dir, team string, roundErr error) error {
+	requests, err := store.ReadRecruitRequests(dir)
+	if err != nil {
+		return errors.Join(roundErr, fmt.Errorf("read recruit requests: %w", err))
+	}
+	if len(requests) < r.requestsHandled {
+		return errors.Join(roundErr, errors.New("recruit request log was truncated"))
+	}
+	for _, request := range requests[r.requestsHandled:] {
+		decision := store.RecruitDecision{RequestID: request.ID, Status: "rejected"}
+		switch {
+		case roundErr != nil || ctx.Err() != nil:
+			decision.Reason = "run stopped before another round could start"
+		case len(r.agents) >= maxAgents:
+			decision.Reason = fmt.Sprintf("maxAgents lifetime budget (%d) exhausted", maxAgents)
+		default:
+			agent, err := r.onboard(ctx, dir, team, &request)
+			if err != nil {
+				roundErr = fmt.Errorf("recruit for %s: %w", request.ID, err)
+				decision.Reason = "unable to prepare an agent: " + err.Error()
+			} else {
+				decision.Status, decision.Agent = "accepted", agent.id
+			}
+		}
+		if err := store.AppendRecruitDecision(dir, decision); err != nil {
+			return errors.Join(roundErr, fmt.Errorf("record recruit decision %s: %w", request.ID, err))
+		}
+		r.requestsHandled++
+		if decision.Status == "accepted" {
+			p.log("Recruit request %s from %s accepted: %s\n", request.ID, request.Requester, decision.Agent)
+		} else {
+			p.log("Recruit request %s from %s rejected: %s\n", request.ID, request.Requester, decision.Reason)
+		}
+	}
+	return roundErr
+}
+
 // Run starts a run for repo, task and config. executable is the current neil
-// binary, which will also serve the worker commands.
+// binary, which will also serve the agent commands.
 func Run(ctx context.Context, args []string, out io.Writer, executable string) (result error) {
 	if len(args) != 3 {
 		return errors.New("usage: neil run <repo> <task.md> <config.json>")
@@ -304,9 +310,9 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	}
 	runFile := filepath.Join(dir, "run.json")
 	record := runRecord{
-		Repo: repo, Base: base, Workers: c.Workers, MaxAgents: c.MaxAgents,
+		Repo: repo, Base: base, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents,
 		PeerReview: c.PeerReview, Checks: c.Checks, ClaimTTL: c.ClaimTTL,
-		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat),
+		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int),
 	}
 	if err := writeJSON(runFile, record); err != nil {
 		return err
@@ -341,15 +347,16 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if err := os.Symlink(executable, filepath.Join(paths.Bin, "neil")); err != nil {
 		return err
 	}
-	states := make([]*slotState, c.Workers)
-	for i := range states {
-		state := &slotState{slot: "worker" + strconv.Itoa(i+1)}
-		if err := state.onboard(ctx, dir, paths.TeamGit); err != nil {
-			return err
+	var team roster
+	var runErr error
+	for range c.InitialAgents {
+		if _, runErr = team.onboard(ctx, dir, paths.TeamGit, nil); runErr != nil {
+			break
 		}
-		states[i] = state
 	}
-	runErr := runRounds(ctx, &p, c, states, dir, paths.TeamGit, paths.Bin, task)
+	if runErr == nil {
+		runErr = team.runRounds(ctx, &p, c, dir, paths.TeamGit, paths.Bin, task)
+	}
 	if runErr == nil {
 		runErr = context.Cause(ctx)
 	}
@@ -357,7 +364,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	// interrupted run can still publish what reached team main.
 	finalCtx, finish := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
 	defer finish()
-	return finalizeRun(finalCtx, &p, dir, paths.TeamGit, &record, states, runErr)
+	return finalizeRun(finalCtx, &p, dir, paths.TeamGit, &record, team.agents, runErr)
 }
 
 func savePatch(ctx context.Context, team, patch, base, head string) error {
@@ -376,17 +383,11 @@ func savePatch(ctx context.Context, team, patch, base, head string) error {
 	return os.Rename(name, patch)
 }
 
-func finalizeRun(ctx context.Context, p *progress, dir, team string, record *runRecord, states []*slotState, runErr error) error {
-	record.TurnsBySlot = make(map[string]int, len(states))
-	record.GenerationsBySlot = make(map[string]int, len(states))
-	for _, state := range states {
-		record.TurnsBySlot[state.slot] = state.turns
-		record.GenerationsBySlot[state.slot] = state.generation
-		if state.turns > 0 {
-			record.WorkersUsed++
-		}
-		record.Turns += state.turns
-		record.WorkerGenerations += state.generation
+func finalizeRun(ctx context.Context, p *progress, dir, team string, record *runRecord, agents []*agentState, runErr error) error {
+	record.AgentsUsed = len(agents)
+	for _, agent := range agents {
+		record.TurnsByAgent[agent.id] = agent.turns
+		record.Turns += agent.turns
 	}
 	patch := filepath.Join(dir, "implementation.patch")
 	head, exportErr := mainHead(ctx, team)
@@ -407,7 +408,7 @@ func finalizeRun(ctx context.Context, p *progress, dir, team string, record *run
 		metadataErr = fmt.Errorf("finalize run.json: %w", metadataErr)
 	}
 	if exportErr == nil {
-		p.log("Main: %s\nWorkers: %d used of %d configured, %d generations\nTurns: %d\nPatch: %s\n", record.Main, record.WorkersUsed, record.Workers, record.WorkerGenerations, record.Turns, patch)
+		p.log("Main: %s\nAgents: %d used of %d lifetime budget\nTurns: %d\nPatch: %s\n", record.Main, record.AgentsUsed, record.MaxAgents, record.Turns, patch)
 	}
 	return errors.Join(runErr, metadataErr)
 }

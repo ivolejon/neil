@@ -30,7 +30,7 @@ func adapterCommand(name, cwd, path string) (string, error) {
 	return "", fmt.Errorf("%s: %w", name, exec.ErrNotFound)
 }
 
-func runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, runDir, binDir, slot, account, prompt, logDir string) error {
+func runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, runDir, binDir, agent, prompt, logDir string) error {
 	promptPath := filepath.Join(logDir, "prompt.md")
 	if err := os.WriteFile(promptPath, []byte(prompt), 0600); err != nil {
 		return err
@@ -47,7 +47,7 @@ func runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, 
 	}
 	defer stderr.Close()
 	failure := func(err error) error {
-		return fmt.Errorf("%s: %w (see %s)", slot, err, stderrPath)
+		return fmt.Errorf("%s: %w (see %s)", agent, err, stderrPath)
 	}
 	if ctx.Err() != nil {
 		return failure(context.Cause(ctx))
@@ -77,7 +77,16 @@ func runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, 
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.Dir = cwd
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = append(gitutil.Env(), "PWD="+cwd, "NEIL_RUN="+runDir, "NEIL_SLOT="+slot, "NEIL_ACCOUNT="+account, "PATH="+path)
+	// Avoid carrying legacy identities (or the enclosing run's agent ID) into this run.
+	for _, entry := range gitutil.Env() {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "NEIL_RUN", "NEIL_AGENT", "NEIL_SLOT", "NEIL_ACCOUNT", "PWD", "PATH":
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
+	cmd.Env = append(cmd.Env, "PWD="+cwd, "NEIL_RUN="+runDir, "NEIL_AGENT="+agent, "PATH="+path)
 	if err := cmd.Start(); err != nil {
 		return failure(err)
 	}

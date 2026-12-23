@@ -15,10 +15,11 @@ import (
 	"github.com/ivolejon/neil/internal/cli"
 	"github.com/ivolejon/neil/internal/gitutil"
 	"github.com/ivolejon/neil/internal/runner"
+	"github.com/ivolejon/neil/internal/store"
 )
 
 // The runner symlinks its executable as neil. Re-executing the test binary
-// through that symlink exercises the real worker CLI without building a binary
+// through that symlink exercises the real agent CLI without building a binary
 // as part of the test or depending on any other runtime.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "neil" {
@@ -48,7 +49,7 @@ func setup(t *testing.T) fixture {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
-	// Worker CLI subprocesses need not wait for a race report after each exit.
+	// CLI subprocesses need not wait for a race report after each exit.
 	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	// The runner and adapters should ignore inherited Git overrides.
 	t.Setenv("GIT_DIR", filepath.Join(dir, "nonexistent.git"))
@@ -85,9 +86,9 @@ func (f fixture) git(args ...string) string {
 
 func (f fixture) run(script string, overrides map[string]any) (dir, output string, err error) {
 	f.t.Helper()
-	worker := filepath.Join(f.dir, "fake worker")
-	f.write(worker, "#!/bin/sh\nset -eu\n"+script+"\n", 0700)
-	config := map[string]any{"workers": 2, "agent": []string{worker}, "timeoutSeconds": 12, "maxTurnsPerSlot": 4, "runTimeoutSeconds": 30, "checks": `test "$(cat greeting.txt)" = hello`}
+	agent := filepath.Join(f.dir, "fake agent")
+	f.write(agent, "#!/bin/sh\nset -eu\n"+script+"\n", 0700)
+	config := map[string]any{"maxAgents": 4, "agent": []string{agent}, "timeoutSeconds": 12, "maxTurnsPerAgent": 4, "runTimeoutSeconds": 30, "checks": `test "$(cat greeting.txt)" = hello`}
 	for key, value := range overrides {
 		config[key] = value
 	}
@@ -166,43 +167,50 @@ func (f fixture) sourceUntouched() {
 }
 
 type metrics struct {
-	Workers           int
-	MaxAgents         int
-	WorkersUsed       int
-	WorkerGenerations int
-	Turns             int
-	TurnsBySlot       map[string]int
-	GenerationsBySlot map[string]int
-	Main              string
-	Status            string
-	Error             string
-	StartedAt         time.Time
-	FinishedAt        time.Time
+	InitialAgents int
+	MaxAgents     int
+	AgentsUsed    int
+	Turns         int
+	TurnsByAgent  map[string]int
+	Main          string
+	Status        string
+	Error         string
+	StartedAt     time.Time
+	FinishedAt    time.Time
 }
 
 func readMetrics(t *testing.T, dir string) metrics {
 	t.Helper()
+	data := []byte(read(t, dir, "run.json"))
 	var m metrics
-	if err := json.Unmarshal([]byte(read(t, dir, "run.json")), &m); err != nil {
-		t.Fatal(err)
+	var fields map[string]json.RawMessage
+	for _, v := range []any{&m, &fields} {
+		if err := json.Unmarshal(data, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, legacy := range []string{"workers", "workersUsed", "workerGenerations", "turnsBySlot", "generationsBySlot"} {
+		if _, present := fields[legacy]; present {
+			t.Errorf("unexpected legacy metric %q in %s", legacy, data)
+		}
 	}
 	return m
 }
 
 func TestLifecyclePublishedBeforeAdapter(t *testing.T) {
 	f := setup(t)
-	const turnFile = "turns/worker1/g1-t1/turn.json"
+	const turnFile = "turns/agent-1/t1/turn.json"
 	dir := f.runOK(`
 cp "$NEIL_RUN/run.json" "$NEIL_RUN/run-at-start.json"
 cp "$NEIL_RUN/`+turnFile+`" "$NEIL_RUN/turn-at-start.json"
-`, map[string]any{"workers": 1})
+`, map[string]any{"peerReview": false})
 
 	var running metrics
 	if err := json.Unmarshal([]byte(read(t, dir, "run-at-start.json")), &running); err != nil {
 		t.Fatal(err)
 	}
 	completed := readMetrics(t, dir)
-	if running.Status != "running" || running.StartedAt.IsZero() || !running.FinishedAt.IsZero() {
+	if running.Status != "running" || running.InitialAgents != 1 || running.StartedAt.IsZero() || !running.FinishedAt.IsZero() {
 		t.Errorf("unexpected run marker during adapter: %+v", running)
 	}
 	if completed.Status != "completed" || !completed.StartedAt.Equal(running.StartedAt) || completed.FinishedAt.Before(completed.StartedAt) {
@@ -225,7 +233,7 @@ cp "$NEIL_RUN/`+turnFile+`" "$NEIL_RUN/turn-at-start.json"
 		return record
 	}
 	before, after := readTurn("turn-at-start.json"), readTurn(turnFile)
-	if before.Status != "running" || before.Slot != "worker1" || before.Account != "worker1-g1" || before.Generation != 1 || before.Turn != 1 || before.MainHead != f.base || before.Error != nil || before.DurationMs != 0 || before.StartedAt.IsZero() || before.StartedAt.Before(running.StartedAt) {
+	if before.Status != "running" || before.Slot != "agent-1" || before.Account != "agent-1" || before.Generation != 0 || before.Turn != 1 || before.MainHead != f.base || before.Error != nil || before.DurationMs != 0 || before.StartedAt.IsZero() || before.StartedAt.Before(running.StartedAt) {
 		t.Errorf("unexpected turn marker during adapter: %+v", before)
 	}
 	if after.Status != "completed" || after.DurationMs < 0 || completed.FinishedAt.Before(after.StartedAt) {
@@ -237,48 +245,49 @@ cp "$NEIL_RUN/`+turnFile+`" "$NEIL_RUN/turn-at-start.json"
 	}
 }
 
-const workerFunctions = `
+const adapterFunctions = `
 wait_for() {
   while [ ! -e "$NEIL_RUN/$1" ]; do sleep 0.02; done
 }
 make_branch() {
   git fetch origin main
   git checkout -b "$1" origin/main
-  printf '%s\n' "$NEIL_SLOT" > "$2"
+  printf '%s\n' "$NEIL_AGENT" > "$2"
   git add "$2"
   git commit -m "add $2"
   git push origin "$1"
 }
 `
 
-func TestTwoWorkersReviewMergeAndMakeCombinedPatch(t *testing.T) {
+func TestTwoAgentsReviewMergeAndMakeCombinedPatch(t *testing.T) {
 	f := setup(t)
-	dir := f.runOK(workerFunctions+`
-branch="$NEIL_SLOT/work"
-file="$NEIL_SLOT.txt"
-if [ "$NEIL_SLOT" = worker1 ]; then other=worker2; else other=worker1; fi
+	dir := f.runOK(adapterFunctions+`
+branch="$NEIL_AGENT/work"
+file="$NEIL_AGENT.txt"
+if [ "$NEIL_AGENT" = agent-1 ]; then other=agent-2; else other=agent-1; fi
 if ! git rev-parse --verify "refs/heads/$branch" >/dev/null 2>&1; then
-  touch "$NEIL_RUN/$NEIL_SLOT-started"
+  touch "$NEIL_RUN/$NEIL_AGENT-started"
   wait_for "$other-started"
-  neil claim "add $file" --delegation "$NEIL_SLOT"
+  neil claim "add $file" --delegation "$NEIL_AGENT"
   make_branch "$branch" "$file"
   neil review request "$branch" --note "please review $file"
-  touch "$NEIL_RUN/$NEIL_SLOT-requested"
+  touch "$NEIL_RUN/$NEIL_AGENT-requested"
   wait_for "$other-requested"
 else
   pending=$(neil review list | awk -v branch="branch=$other/work" '$2 == branch {print $1}')
   neil review approve "$pending" --note "verified $other"
-  touch "$NEIL_RUN/$NEIL_SLOT-approved"
+  touch "$NEIL_RUN/$NEIL_AGENT-approved"
   wait_for "$other-approved"
   neil merge "$branch"
-  neil board write PATCH_SUMMARY "files=$file | idea=add $file | evidence=git diff --check passes" --delegation "$NEIL_SLOT"
+  neil board write PATCH_SUMMARY "files=$file | idea=add $file | evidence=git diff --check passes" --delegation "$NEIL_AGENT"
   neil retire --reason "$file merged"
-fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerSlot": 2})
-	contains(t, read(t, dir, "implementation.patch"), "worker1.txt", "worker2.txt", "+worker1", "+worker2")
+fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerAgent": 2})
+	contains(t, read(t, dir, "implementation.patch"), "agent-1.txt", "agent-2.txt", "+agent-1", "+agent-2")
 	contains(t, read(t, dir, "shared/board.jsonl"), `"type":"ONBOARD"`, `"type":"CLAIM"`, `"type":"PATCH_SUMMARY"`, `"type":"RETIRE"`)
 	m := readMetrics(t, dir)
-	if m.Main == "" || m.Main == f.base || m.Workers != 2 || m.MaxAgents != 4 || m.WorkersUsed != 2 || m.Turns != 4 ||
-		m.Status != "completed" || m.Error != "" || m.FinishedAt.IsZero() {
+	if m.Main == "" || m.Main == f.base || m.InitialAgents != 2 || m.MaxAgents != 4 || m.AgentsUsed != 2 || m.Turns != 4 ||
+		m.Status != "completed" || m.Error != "" || m.FinishedAt.IsZero() ||
+		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 2, "agent-2": 2}) {
 		t.Fatalf("unexpected metadata: %+v", m)
 	}
 	f.sourceUntouched()
@@ -286,8 +295,8 @@ fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerSlot": 2})
 
 func TestMergeRequiresPeerApprovalAndPassingChecks(t *testing.T) {
 	f := setup(t)
-	dir := f.runOK(workerFunctions+`
-if [ "$NEIL_SLOT" = worker2 ]; then
+	dir := f.runOK(adapterFunctions+`
+if [ "$NEIL_AGENT" = agent-2 ]; then
   wait_for requested
   pending=$(neil review list | awk '$2 == "branch=w1" {print $1}')
   neil review approve "$pending" --note "looks good"
@@ -300,7 +309,7 @@ else
   wait_for approved
   if neil merge w1 > "$NEIL_RUN/failed-check" 2>&1; then exit 11; fi
   neil retire --reason "checks failed as expected"
-fi`, map[string]any{"maxTurnsPerSlot": 1, "checks": "echo expected check failure >&2; exit 1"})
+fi`, map[string]any{"maxTurnsPerAgent": 1, "checks": "echo expected check failure >&2; exit 1"})
 	if reason := read(t, dir, "no-review"); !strings.Contains(reason, "review request") && !strings.Contains(reason, "approval") {
 		t.Errorf("unexpected merge refusal: %s", reason)
 	}
@@ -314,84 +323,190 @@ fi`, map[string]any{"maxTurnsPerSlot": 1, "checks": "echo expected check failure
 	f.sourceUntouched()
 }
 
-const retireWorker = `
-case "$NEIL_ACCOUNT" in
-  worker1-g1)
+func TestRecruitGetsFirstTurnAfterSoloRequesterRetires(t *testing.T) {
+	f := setup(t)
+	dir := f.runOK(`
+case "$NEIL_AGENT" in
+  agent-1)
+    test "$(pwd -P)" = "$(cd "$NEIL_RUN/agents/agent-1/checkout" && pwd -P)"
     touch untracked
-    neil retire --reason "handover to replacement"
+    neil board write FACT "Use greeting.txt as the baseline"
+    neil recruit "Test the greeting behavior" > "$NEIL_RUN/queue-reply"
+    test ! -e "$NEIL_RUN/agents/agent-2"
+    neil retire --reason "handover on the board"
     ;;
-  worker1-g2)
+  agent-2)
     test ! -e untracked
-    cat > "$NEIL_RUN/replacement-prompt"
-    neil board write FACT "replacement $NEIL_ACCOUNT ran" --delegation handover
-    neil retire --reason "replacement done"
-    ;;
-  worker2-g1)
-    if neil board read | grep -q 'FACT] worker2 alive'; then
-      neil retire --reason "worker2 done"
-    else
-      neil board write FACT "worker2 alive"
-    fi
+    cat > "$NEIL_RUN/recruit-prompt"
+    neil board write FACT "Tested the greeting behavior"
+    neil retire --reason "done"
     ;;
   *) exit 12 ;;
-esac
-`
-
-func TestReplacementGetsCleanCloneAndRecentBoard(t *testing.T) {
-	f := setup(t)
-	dir := f.runOK(retireWorker, map[string]any{"maxTurnsPerSlot": 2, "peerReview": false, "checks": ""})
-	identities := read(t, dir, "shared/identities.jsonl")
-	contains(t, identities, `"account":"worker1-g1"`, `"status":"retired"`, `"account":"worker1-g2"`, `"status":"active"`)
-	contains(t, read(t, dir, "shared/board.jsonl"), "replacement worker1-g2 ran", `"type":"RETIRE"`)
-	contains(t, read(t, dir, "replacement-prompt"), "Shared context board (recent)", "worker1-g1 is retiring. [unfoldable]", "worker2 alive")
-	m := readMetrics(t, dir)
-	if m.Workers != 2 || m.MaxAgents != 4 || m.WorkersUsed != 2 || m.WorkerGenerations != 3 || m.Turns != 4 ||
-		!reflect.DeepEqual(m.TurnsBySlot, map[string]int{"worker1": 2, "worker2": 2}) ||
-		!reflect.DeepEqual(m.GenerationsBySlot, map[string]int{"worker1": 2, "worker2": 1}) {
+esac`, map[string]any{"maxTurnsPerAgent": 1, "peerReview": false, "maxAgents": 2})
+	if reply := read(t, dir, "queue-reply"); !strings.Contains(strings.ToLower(reply), "queued") || strings.Contains(strings.ToLower(reply), "accepted:") {
+		t.Errorf("ambiguous queue reply: %s", reply)
+	}
+	contains(t, read(t, dir, "recruit-prompt"), "Add a small file through the team and merge it.", "Delegated task from agent-1", "Test the greeting behavior", "Shared context board (recent)", "Use greeting.txt as the baseline", "agent-1 is retiring.")
+	contains(t, read(t, dir, "shared/board.jsonl"), "Tested the greeting behavior")
+	if m := readMetrics(t, dir); m.InitialAgents != 1 || m.AgentsUsed != 2 || m.Turns != 2 ||
+		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 1, "agent-2": 1}) {
 		t.Fatalf("unexpected metrics: %+v", m)
 	}
 }
 
-func TestMaxAgentsCapsReplacementGenerations(t *testing.T) {
+func TestRecruitmentUsesLogOrderAndLifetimeCapWithoutInboxInheritance(t *testing.T) {
 	f := setup(t)
-	dir := f.runOK(retireWorker, map[string]any{"maxTurnsPerSlot": 2, "peerReview": false, "maxAgents": 2})
-	if identities := read(t, dir, "shared/identities.jsonl"); strings.Contains(identities, "worker1-g2") {
-		t.Errorf("replacement exceeded maxAgents: %s", identities)
+	dir, output, err := f.run(adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    wait_for first-request
+    neil recruit "Check checks" &
+    p=$!
+    neil recruit "Check checks" &
+    q=$!
+    wait "$p"; wait "$q"
+    neil retire --reason "done"
+    ;;
+  agent-2)
+    neil msg send agent-1 "private-for-agent-1"
+    neil recruit "Verify team output"
+    touch "$NEIL_RUN/first-request"
+    neil retire --reason "done"
+    ;;
+  agent-3)
+    cat > "$NEIL_RUN/recruit-prompt"
+    neil msg inbox > "$NEIL_RUN/recruit-inbox"
+    if neil msg send agent-1 "retired recipient" > "$NEIL_RUN/retired-msg" 2>&1; then exit 13; fi
+    neil retire --reason "verified"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{"maxAgents": 3})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
-	if m := readMetrics(t, dir); m.MaxAgents != 2 || m.WorkersUsed != 2 || m.WorkerGenerations != 2 {
+	requests, err := store.ReadRecruitRequests(dir)
+	if err != nil || len(requests) != 3 || requests[0].Requester != "agent-2" || requests[1].Task != "Check checks" || requests[2].Task != "Check checks" {
+		t.Fatalf("unexpected request log: %+v, %v", requests, err)
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 3 || decisions[0].Status != "accepted" || decisions[0].Agent != "agent-3" {
+		t.Fatalf("unexpected decisions: %+v, %v", decisions, err)
+	}
+	for i, decision := range decisions {
+		if decision.RequestID != requests[i].ID {
+			t.Errorf("decision %d is out of log order: %+v", i, decision)
+		}
+		if i > 0 && (decision.Status != "rejected" || !strings.Contains(decision.Reason, "maxAgents")) {
+			t.Errorf("request exceeded lifetime budget: %+v", decision)
+		}
+	}
+	contains(t, output, "accepted: agent-3", "maxAgents lifetime budget (3) exhausted")
+	contains(t, read(t, dir, "retired-msg"), "agent-1", "retired")
+	prompt := read(t, dir, "recruit-prompt")
+	contains(t, prompt, "Delegated task from agent-2", "Verify team output")
+	for _, text := range []string{prompt, read(t, dir, "recruit-inbox")} {
+		if strings.Contains(text, "private-for-agent-1") {
+			t.Errorf("new agent inherited a private message: %s", text)
+		}
+	}
+	if m := readMetrics(t, dir); m.InitialAgents != 2 || m.AgentsUsed != 3 || m.Turns != 3 ||
+		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 1, "agent-2": 1, "agent-3": 1}) {
 		t.Errorf("unexpected metrics: %+v", m)
 	}
 }
 
-func TestSingleWorkerMergesWithoutReview(t *testing.T) {
+func TestUnavailableRecruitmentGetsADurableDecision(t *testing.T) {
 	f := setup(t)
-	dir := f.runOK(workerFunctions+`
+	dir, output, runErr := f.run(`
+case "$NEIL_AGENT" in
+  agent-1)
+    mkdir -p "$NEIL_RUN/agents/agent-3/checkout"
+    touch "$NEIL_RUN/agents/agent-3/checkout/conflicting-file"
+    neil recruit "Verify team output"
+    neil recruit "Review the documentation"
+    neil recruit "Inspect the tests"
+    neil retire --reason "handed off"
+    ;;
+  agent-2)
+    neil recruit "Check the patch"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{"peerReview": false})
+	if runErr == nil || !strings.Contains(runErr.Error(), "recruit for") {
+		t.Fatalf("expected onboarding failure, got %v\n%s", runErr, output)
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 4 || decisions[0].Status != "accepted" || decisions[0].Agent != "agent-2" {
+		t.Fatalf("unexpected decisions: %+v, %v", decisions, err)
+	}
+	for _, decision := range decisions[1:] {
+		if decision.Status != "rejected" {
+			t.Errorf("unexpected decision: %+v", decision)
+		}
+	}
+	contains(t, decisions[1].Reason, "unable to prepare an agent")
+	contains(t, decisions[2].Reason, "run stopped")
+	contains(t, decisions[3].Reason, "run stopped")
+	contains(t, output, "rejected: unable to prepare an agent", "rejected: run stopped", "Finished agent-2 turn 1")
+	if m := readMetrics(t, dir); m.Status != "failed" || m.AgentsUsed != 2 || m.TurnsByAgent["agent-2"] != 1 || m.Turns != 2 {
+		t.Errorf("unexpected metrics: %+v", m)
+	}
+	if patch := read(t, dir, "implementation.patch"); patch != "" {
+		t.Errorf("unexpected patch: %s", patch)
+	}
+}
+
+func TestRetirementDoesNotReplaceIdentityEvenWithActiveClaimAndPeer(t *testing.T) {
+	f := setup(t)
+	dir := f.runOK(`
+case "$NEIL_AGENT" in
+  agent-1)
+    neil claim "Unfinished claim" --delegation handover
+    neil retire --reason "cannot finish"
+    ;;
+  agent-2)
+    :
+    ;;
+  *) exit 12 ;;
+esac`, nil)
+	if m := readMetrics(t, dir); m.AgentsUsed != 2 || m.TurnsByAgent["agent-1"] != 1 || m.TurnsByAgent["agent-2"] < 1 {
+		t.Fatal("unexpected metrics:", m)
+	}
+	identities, err := store.ReadIdentities(dir)
+	if err != nil || len(identities) != 3 || identities[2].Account != "agent-1" || identities[2].Status != "retired" {
+		t.Fatalf("unexpected identities: %+v, %v", identities, err)
+	}
+}
+
+func TestSingleAgentMergesWithoutReview(t *testing.T) {
+	f := setup(t)
+	dir := f.runOK(adapterFunctions+`
 make_branch single/work single.txt
 neil merge single/work
 neil board write PATCH_SUMMARY "files=single.txt | idea=add single | evidence=git diff --check passes" --delegation single
 neil retire --reason "single merged"
-`, map[string]any{"workers": 1, "maxTurnsPerSlot": 1, "peerReview": false})
-	contains(t, read(t, dir, "implementation.patch"), "single.txt", "+worker1")
+`, map[string]any{"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false})
+	contains(t, read(t, dir, "implementation.patch"), "single.txt", "+agent-1")
 	m := readMetrics(t, dir)
-	if m.WorkersUsed != 1 || m.WorkerGenerations != 1 || !reflect.DeepEqual(m.TurnsBySlot, map[string]int{"worker1": 1}) || !reflect.DeepEqual(m.GenerationsBySlot, map[string]int{"worker1": 1}) {
+	if m.InitialAgents != 1 || m.AgentsUsed != 1 || !reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 1}) {
 		t.Errorf("unexpected metrics: %+v", m)
 	}
 	f.sourceUntouched()
 }
 
 func TestTimeoutPreservesDiagnosticsAndKillsProcessGroup(t *testing.T) {
-	for _, kind := range []struct{ field, message string }{{"timeoutSeconds", "worker1: timed out"}, {"runTimeoutSeconds", "run timed out"}} {
+	for _, kind := range []struct{ field, message string }{{"timeoutSeconds", "agent-1: timed out"}, {"runTimeoutSeconds", "run timed out"}} {
 		t.Run(kind.field, func(t *testing.T) {
 			f := setup(t)
 			dir, output, err := f.run(`
 printf 'started\n' >&2
 (sleep 1.5; touch "$NEIL_RUN/orphan") &
 wait
-`, map[string]any{"workers": 1, kind.field: 1})
+`, map[string]any{"peerReview": false, kind.field: 1})
 			if err == nil || !strings.Contains(err.Error(), kind.message) {
 				t.Fatalf("unexpected run result: %v\n%s", err, output)
 			}
-			turn := filepath.Join(dir, "turns", "worker1", "g1-t1")
+			turn := filepath.Join(dir, "turns", "agent-1", "t1")
 			if got := read(t, turn, "stderr.txt"); got != "started\n" {
 				t.Errorf("unexpected stderr: %q", got)
 			}
@@ -401,7 +516,7 @@ wait
 			}
 			m := readMetrics(t, dir)
 			if m.Status != "failed" || !strings.Contains(m.Error, kind.message) || m.StartedAt.IsZero() || m.FinishedAt.Before(m.StartedAt) || m.Main != f.base ||
-				m.WorkersUsed != 1 || m.WorkerGenerations != 1 || m.Turns != 1 {
+				m.AgentsUsed != 1 || m.Turns != 1 || m.TurnsByAgent["agent-1"] != 1 {
 				t.Errorf("unexpected metadata: %+v", m)
 			}
 			if kind.field == "timeoutSeconds" {
@@ -415,19 +530,21 @@ wait
 	}
 }
 
-func TestWorkerTimeoutExportsOnlyMergedWork(t *testing.T) {
+func TestAgentTimeoutExportsOnlyMergedWork(t *testing.T) {
 	f := setup(t)
-	dir, output, err := f.run(workerFunctions+`
-if [ "$NEIL_SLOT" = worker1 ]; then
+	dir, output, err := f.run(adapterFunctions+`
+if [ "$NEIL_AGENT" = agent-1 ]; then
   make_branch landed landed.txt
   neil merge landed
-  touch "$NEIL_RUN/landed"
+  neil recruit "Add and verify unmerged.txt"
+  neil retire --reason "landed first change"
 else
-  wait_for landed
+  test "$NEIL_AGENT" = agent-2
   make_branch unmerged unmerged.txt
+  neil recruit "Verify this follow-up"
   sleep 30
 fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false})
-	if err == nil || !strings.Contains(err.Error(), "worker2: timed out") {
+	if err == nil || !strings.Contains(err.Error(), "agent-2: timed out") {
 		t.Fatalf("unexpected result: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
 	team := filepath.Join(dir, "shared", "team.git")
@@ -435,16 +552,18 @@ fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false})
 		t.Fatalf("expected unmerged work on the team repo: %v", err)
 	}
 	patch := read(t, dir, "implementation.patch")
-	contains(t, patch, "+++ b/landed.txt", "+worker1")
+	contains(t, patch, "+++ b/landed.txt", "+agent-1")
 	if strings.Contains(patch, "unmerged.txt") {
 		t.Errorf("patch included unmerged work: %s", patch)
 	}
 	m := readMetrics(t, dir)
-	if m.Status != "failed" || !strings.Contains(m.Error, "worker2: timed out") || m.FinishedAt.IsZero() || m.Main == "" || m.Main == f.base ||
-		m.WorkersUsed != 2 || m.WorkerGenerations != 2 || m.Turns != 2 ||
-		!reflect.DeepEqual(m.TurnsBySlot, map[string]int{"worker1": 1, "worker2": 1}) ||
-		!reflect.DeepEqual(m.GenerationsBySlot, map[string]int{"worker1": 1, "worker2": 1}) {
+	if m.Status != "failed" || !strings.Contains(m.Error, "agent-2: timed out") || m.FinishedAt.IsZero() || m.Main == "" || m.Main == f.base ||
+		m.AgentsUsed != 2 || m.Turns != 2 || !reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 1, "agent-2": 1}) {
 		t.Errorf("unexpected metadata: %+v", m)
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 2 || decisions[1].Status != "rejected" || !strings.Contains(decisions[1].Reason, "run stopped") {
+		t.Errorf("request from failed round not explicitly rejected: %+v, %v", decisions, err)
 	}
 	contains(t, output, "Patch: "+filepath.Join(dir, "implementation.patch"))
 	f.sourceUntouched()
@@ -452,12 +571,12 @@ fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false})
 
 func TestAdapterNonzeroExitFailsRun(t *testing.T) {
 	f := setup(t)
-	dir, output, err := f.run("echo 'cannot continue' >&2; exit 23", map[string]any{"workers": 1})
-	if err == nil || !strings.Contains(err.Error(), "worker1: exited with 23") {
+	dir, output, err := f.run("echo 'cannot continue' >&2; exit 23", map[string]any{"peerReview": false})
+	if err == nil || !strings.Contains(err.Error(), "agent-1: exited with 23") {
 		t.Fatalf("unexpected result: %v\n%s", err, output)
 	}
-	contains(t, read(t, dir, "turns/worker1/g1-t1/stderr.txt"), "cannot continue")
-	contains(t, read(t, dir, "turns/worker1/g1-t1/turn.json"), `"status": "failed"`)
+	contains(t, read(t, dir, "turns/agent-1/t1/stderr.txt"), "cannot continue")
+	contains(t, read(t, dir, "turns/agent-1/t1/turn.json"), `"status": "failed"`)
 	m := readMetrics(t, dir)
 	if m.Status != "failed" || !strings.Contains(m.Error, "exited with 23") || m.StartedAt.IsZero() || m.FinishedAt.Before(m.StartedAt) {
 		t.Errorf("unexpected metadata: %+v", m)
@@ -470,16 +589,16 @@ func TestAdapterNonzeroExitFailsRun(t *testing.T) {
 
 func TestPatchExportFailureStillFinalizesMetadata(t *testing.T) {
 	f := setup(t)
-	dir, output, err := f.run(`mkdir "$NEIL_RUN/implementation.patch"; exit 23`, map[string]any{"workers": 1})
+	dir, output, err := f.run(`mkdir "$NEIL_RUN/implementation.patch"; exit 23`, map[string]any{"peerReview": false})
 	if err == nil {
-		t.Fatalf("expected both worker and export errors:\n%s", output)
+		t.Fatalf("expected both agent and export errors:\n%s", output)
 	}
-	contains(t, err.Error(), "worker1: exited with 23", "export implementation.patch")
+	contains(t, err.Error(), "agent-1: exited with 23", "export implementation.patch")
 	m := readMetrics(t, dir)
 	if m.Status != "failed" || m.FinishedAt.IsZero() || m.Main != f.base || m.Turns != 1 {
 		t.Errorf("unexpected metadata: %+v", m)
 	}
-	contains(t, m.Error, "worker1: exited with 23", "export implementation.patch")
+	contains(t, m.Error, "agent-1: exited with 23", "export implementation.patch")
 	if strings.Contains(output, "Patch: ") {
 		t.Errorf("reported an unpublished patch: %s", output)
 	}
@@ -493,8 +612,12 @@ func TestAdapterPromptArgumentAndStdinContract(t *testing.T) {
 	for _, withArg := range []bool{false, true} {
 		t.Run(fmt.Sprintf("promptArgument=%t", withArg), func(t *testing.T) {
 			f := setup(t)
-			path := filepath.Join(f.dir, "fake worker")
-			args := []string{path, "$NEIL_SLOT", "prefix{prompt}", "*"}
+			t.Setenv("NEIL_SLOT", "legacy-slot")
+			t.Setenv("NEIL_ACCOUNT", "legacy-account")
+			t.Setenv("NEIL_AGENT", "agent-42")
+			t.Setenv("NEIL_RUN", "/outer/run")
+			path := filepath.Join(f.dir, "fake agent")
+			args := []string{path, "$NEIL_AGENT", "prefix{prompt}", "*"}
 			script := `cat > "$NEIL_RUN/received"`
 			if withArg {
 				args = append(args, "{prompt}")
@@ -503,11 +626,13 @@ func TestAdapterPromptArgumentAndStdinContract(t *testing.T) {
 			dir := f.runOK(`
 test "$PWD" = "$(pwd)"
 test -z "${GIT_DIR+x}${GIT_WORK_TREE+x}"
-test "$NEIL_SLOT:$NEIL_ACCOUNT" = worker1:worker1-g1
-test "$1:$2:$3" = '$NEIL_SLOT:prefix{prompt}:*'
+test -z "${NEIL_SLOT+x}${NEIL_ACCOUNT+x}"
+test "$NEIL_AGENT" = agent-1
+test "$NEIL_RUN" != /outer/run
+test "$1:$2:$3" = '$NEIL_AGENT:prefix{prompt}:*'
 command -v neil
-`+script, map[string]any{"workers": 1, "agent": args})
-			prompt := read(t, dir, "turns/worker1/g1-t1/prompt.md")
+`+script, map[string]any{"peerReview": false, "agent": args})
+			prompt := read(t, dir, "turns/agent-1/t1/prompt.md")
 			if received := read(t, dir, "received"); received != prompt {
 				t.Errorf("adapter received a different prompt")
 			}

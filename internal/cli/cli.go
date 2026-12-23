@@ -1,4 +1,4 @@
-// Package cli implements neil's worker commands.
+// Package cli implements Neil's agent commands.
 package cli
 
 import (
@@ -31,11 +31,13 @@ Board:
   neil board unfold <G1,G2>
 
 Messages:
-  neil msg send <slot|team> <text>
+  neil msg send <agent-N|team> <text>
   neil msg inbox
 
 Work and lifecycle:
   neil claim <text> [--delegation <id>]
+  neil recruit <task>
+  neil recruit --status
   neil retire [--reason <text>]
 
 Peer review and merge:
@@ -46,27 +48,43 @@ Peer review and merge:
   neil review changes <id> --note <text>
   neil merge <branch>`
 
-type worker struct {
+type session struct {
+	// The shared board and review schemas reuse both identity envelope fields.
 	runDir, slot, account, cwd string
+	stable                     bool
 }
 
 type runConfig struct {
-	PeerReview *bool  `json:"peerReview"`
-	Checks     string `json:"checks"`
+	PeerReview    *bool  `json:"peerReview"`
+	Checks        string `json:"checks"`
+	InitialAgents *int   `json:"initialAgents"`
 }
 
-// Main dispatches a worker command. The executable handles run and dashboard.
+// Main dispatches an agent command. The executable handles run and dashboard.
 func Main(argv []string, getenv func(string) string, cwd string) (string, error) {
 	if len(argv) == 0 || argv[0] == "--help" || argv[0] == "-h" {
 		return Usage, nil
 	}
-	w := worker{runDir: getenv("NEIL_RUN"), slot: getenv("NEIL_SLOT"), account: getenv("NEIL_ACCOUNT"), cwd: cwd}
-	if w.runDir == "" || w.slot == "" || w.account == "" {
-		return "", errors.New("NEIL_RUN, NEIL_SLOT and NEIL_ACCOUNT must be set")
+	w := session{runDir: getenv("NEIL_RUN"), cwd: cwd}
+	if w.runDir == "" {
+		return "", errors.New("NEIL_RUN and NEIL_AGENT must be set; run from a Neil agent turn")
 	}
 	config, err := loadRunConfig(w.runDir)
 	if err != nil {
 		return "", err
+	}
+	agent := getenv("NEIL_AGENT")
+	if config.InitialAgents != nil || agent != "" {
+		if !store.ValidAgentID(agent) {
+			return "", errors.New("NEIL_AGENT must be set to your agent-N identity; run from a Neil agent turn")
+		}
+		w.slot, w.account, w.stable = agent, agent, true
+	} else {
+		// Legacy run environments only.
+		w.slot, w.account = getenv("NEIL_SLOT"), getenv("NEIL_ACCOUNT")
+		if w.slot == "" || w.account == "" {
+			return "", errors.New("NEIL_RUN and NEIL_AGENT must be set; run from a Neil agent turn")
+		}
 	}
 	command, args := argv[0], argv[1:]
 	switch command {
@@ -90,12 +108,14 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 			return "", err
 		}
 		return fmt.Sprintf("claimed %s (expires %s)", note.Label, note.ExpiresAt), nil
+	case "recruit":
+		return w.recruit(args)
 	case "retire":
 		_, flags, err := parseOptions(args, "reason")
 		if err != nil {
 			return "", err
 		}
-		already, _, err := store.RetireGeneration(w.runDir, w.slot, w.account, flags["reason"])
+		already, _, err := store.RetireIdentity(w.runDir, w.slot, w.account, flags["reason"])
 		if err != nil {
 			return "", err
 		}
@@ -138,7 +158,7 @@ func loadRunConfig(dir string) (runConfig, error) {
 	return config, nil
 }
 
-func (w worker) assertActive() error {
+func (w session) assertActive() error {
 	identity, err := store.GetIdentity(w.runDir, w.slot)
 	switch {
 	case err != nil:
@@ -182,7 +202,7 @@ func parseOptions(args []string, valueFlags ...string) ([]string, map[string]str
 	return pos, flags, nil
 }
 
-func (w worker) board(argv []string) (string, error) {
+func (w session) board(argv []string) (string, error) {
 	command, args := subcommand(argv)
 	switch command {
 	case "read":
@@ -316,7 +336,7 @@ func grepLimit(value string) int {
 	}
 }
 
-func (w worker) message(argv []string) (string, error) {
+func (w session) message(argv []string) (string, error) {
 	command, args := subcommand(argv)
 	switch command {
 	case "send":
@@ -328,9 +348,14 @@ func (w worker) message(argv []string) (string, error) {
 			return "", err
 		}
 		if len(pos) != 2 {
-			return "", errors.New("msg send requires <slot|team> <text> (quote the text)")
+			return "", errors.New("msg send requires <agent-N|team> <text> (quote the text)")
 		}
-		msg, err := store.AppendMessage(w.runDir, store.Message{From: w.slot, FromAccount: w.account, To: pos[0], Text: pos[1]})
+		var msg store.Message
+		if w.stable {
+			msg, err = store.AppendAgentMessage(w.runDir, w.account, pos[0], pos[1])
+		} else {
+			msg, err = store.AppendMessage(w.runDir, store.Message{From: w.slot, FromAccount: w.account, To: pos[0], Text: pos[1]})
+		}
 		if err != nil {
 			return "", err
 		}
@@ -359,7 +384,53 @@ func (w worker) message(argv []string) (string, error) {
 	}
 }
 
-func (w worker) review(argv []string) (string, error) {
+func (w session) recruit(args []string) (string, error) {
+	if !w.stable {
+		return "", errors.New("recruit is available only in new runs with an agent budget (maxAgents)")
+	}
+	if len(args) != 1 {
+		return "", errors.New("recruit requires one concrete <task> (quote the task), or --status to check requests")
+	}
+	if args[0] == "--status" {
+		requests, err := store.ReadRecruitRequests(w.runDir)
+		if err != nil {
+			return "", err
+		}
+		if len(requests) == 0 {
+			return "(no recruit requests)", nil
+		}
+		decisions, err := store.ReadRecruitDecisions(w.runDir)
+		if err != nil {
+			return "", err
+		}
+		byRequest := make(map[string]store.RecruitDecision, len(decisions))
+		for _, decision := range decisions {
+			byRequest[decision.RequestID] = decision
+		}
+		var lines []string
+		for _, request := range requests {
+			status := "queued (not accepted)"
+			if decision, ok := byRequest[request.ID]; ok {
+				status = decision.Status
+				if decision.Agent != "" {
+					status += " as " + decision.Agent
+				}
+				if decision.Reason != "" {
+					status += ": " + decision.Reason
+				}
+			}
+			lines = append(lines, fmt.Sprintf("[%s %s] %s — %q", request.ID, request.Requester, status, request.Task))
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+	request, err := store.AppendRecruitRequest(w.runDir, w.account, args[0])
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("queued recruit request %s (not accepted yet); Neil decides after this round. Check with 'neil recruit --status'.", request.ID), nil
+}
+
+func (w session) review(argv []string) (string, error) {
 	command, args := subcommand(argv)
 	switch command {
 	case "list":

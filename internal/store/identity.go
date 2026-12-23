@@ -2,13 +2,15 @@ package store
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
 type Identity struct {
 	Slot       string `json:"slot"`
 	Account    string `json:"account"`
-	Generation int    `json:"generation"`
+	Generation int    `json:"generation,omitempty"`
 	Status     string `json:"status"`
 	CreatedAt  string `json:"createdAt"`
 	RetiredAt  string `json:"retiredAt,omitempty"`
@@ -40,6 +42,62 @@ func GetIdentity(dir, slot string) (*Identity, error) {
 	return nil, nil
 }
 
+// ValidAgentID recognizes canonical stable identities (not legacy account IDs).
+func ValidAgentID(id string) bool {
+	suffix, ok := strings.CutPrefix(id, "agent-")
+	n, err := strconv.Atoi(suffix)
+	return ok && err == nil && n > 0 && suffix == strconv.Itoa(n)
+}
+
+// activeAgent requires the lifecycle lock when used in a mutation.
+func activeAgent(dir, id string) error {
+	current, err := GetIdentity(dir, id)
+	switch {
+	case err != nil:
+		return err
+	case !ValidAgentID(id) || current == nil || current.Account != id || current.Generation != 0:
+		return fmt.Errorf("unknown agent %q; see 'neil board read' for onboard agents", id)
+	case current.Status != "active":
+		return fmt.Errorf("agent %s has retired; choose an active agent or team", id)
+	default:
+		return nil
+	}
+}
+
+// OnboardAgent publishes a stable identity exactly once. New agents start
+// with a clean inbox; prior board context is deliberately not consumed.
+func OnboardAgent(dir, id string) error {
+	if !ValidAgentID(id) {
+		return fmt.Errorf("invalid agent ID %q; expected agent-N", id)
+	}
+	return WithLock(dir, "lifecycle", func() error {
+		current, err := GetIdentity(dir, id)
+		if err != nil {
+			return err
+		}
+		if current != nil {
+			return fmt.Errorf("agent %s has already been onboarded and cannot be reused", id)
+		}
+		messages, err := ReadMessages(dir)
+		if err != nil {
+			return err
+		}
+		var cursor Cursor
+		if len(messages) != 0 {
+			cursor.MessageSeq = messages[len(messages)-1].Seq
+		}
+		if err := WriteCursor(dir, id, cursor); err != nil {
+			return err
+		}
+		identity := Identity{Slot: id, Account: id, Status: "active", CreatedAt: timestamp(time.Now())}
+		if err := AppendJSONL(RunPaths(dir).Identities, identity); err != nil {
+			return err
+		}
+		_, err = AppendNote(dir, Note{Type: "ONBOARD", Slot: id, Account: id, Text: id + " is onboard."})
+		return err
+	})
+}
+
 func OnboardGeneration(dir, slot string, generation int) (string, error) {
 	account := fmt.Sprintf("%s-g%d", slot, generation)
 	if err := WithLock(dir, "lifecycle", func() error {
@@ -55,7 +113,8 @@ func OnboardGeneration(dir, slot string, generation int) (string, error) {
 	return account, nil
 }
 
-func RetireGeneration(dir, slot, account, reason string) (bool, Note, error) {
+// RetireIdentity works with both stable agent IDs and legacy slot/account pairs.
+func RetireIdentity(dir, slot, account, reason string) (bool, Note, error) {
 	var already bool
 	var note Note
 	err := WithLock(dir, "lifecycle", func() error {

@@ -1,4 +1,4 @@
-// Package store manages the durable state shared by neil and its workers.
+// Package store manages the durable state shared by Neil and its agents.
 package store
 
 import (
@@ -14,6 +14,7 @@ import (
 
 type Paths struct {
 	Shared, Identities, Board, Messages, Reviews, Cursors, Locks, Bin, TeamGit string
+	RecruitRequests, RecruitDecisions                                          string
 }
 
 func RunPaths(dir string) Paths {
@@ -21,6 +22,7 @@ func RunPaths(dir string) Paths {
 	return Paths{
 		Shared: s, Identities: filepath.Join(s, "identities.jsonl"), Board: filepath.Join(s, "board.jsonl"),
 		Messages: filepath.Join(s, "messages.jsonl"), Reviews: filepath.Join(s, "reviews.jsonl"),
+		RecruitRequests: filepath.Join(s, "recruit-requests.jsonl"), RecruitDecisions: filepath.Join(s, "recruit-decisions.jsonl"),
 		Cursors: filepath.Join(s, "cursors"), Locks: filepath.Join(s, "locks"),
 		Bin: filepath.Join(s, "bin"), TeamGit: filepath.Join(s, "team.git"),
 	}
@@ -38,7 +40,7 @@ func EnsureSharedLayout(dir string) (Paths, error) {
 
 // WithLock serializes writers in this run, even across processes. Lock files
 // stay in place to keep all contenders on the same inode. The kernel releases
-// the lock when its owner exits, including when a worker is killed mid-turn.
+// the lock when its owner exits, including when an agent is killed mid-turn.
 func WithLock(dir, name string, action func() error) error {
 	return WithLockTimeout(dir, name, 30*time.Second, action)
 }

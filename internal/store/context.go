@@ -15,7 +15,7 @@ type Cursor struct {
 
 func cursorPath(dir, slot string) (string, error) {
 	if slot == "" || strings.ContainsAny(slot, "/\\\x00") {
-		return "", fmt.Errorf("invalid slot %q", slot)
+		return "", fmt.Errorf("invalid cursor identity %q", slot)
 	}
 	return filepath.Join(RunPaths(dir).Cursors, slot+".json"), nil
 }
@@ -64,6 +64,27 @@ func MessageVisibleTo(msg Message, slot, account string) bool {
 
 func ReadMessages(dir string) ([]Message, error) {
 	return ReadJSONL[Message](RunPaths(dir).Messages)
+}
+
+// AppendAgentMessage validates user-selected recipients and serializes the
+// send with onboarding and retirement. Internal review notices use the
+// existing AppendMessage path so review of a retired author is still possible.
+func AppendAgentMessage(dir, from, to, text string) (Message, error) {
+	var message Message
+	err := WithLock(dir, "lifecycle", func() error {
+		if err := activeAgent(dir, from); err != nil {
+			return err
+		}
+		if to != "team" {
+			if err := activeAgent(dir, to); err != nil {
+				return fmt.Errorf("cannot send to %q: %w", to, err)
+			}
+		}
+		var err error
+		message, err = AppendMessage(dir, Message{From: from, FromAccount: from, To: to, Text: text})
+		return err
+	})
+	return message, err
 }
 
 func AppendMessage(dir string, msg Message) (Message, error) {

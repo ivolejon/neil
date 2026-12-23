@@ -11,17 +11,22 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
 type runRecord struct {
-	Base       string     `json:"base"`
-	Workers    int        `json:"workers"`
-	Status     string     `json:"status"`
-	StartedAt  time.Time  `json:"startedAt"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Base          string         `json:"base"`
+	Workers       int            `json:"workers,omitempty"`
+	InitialAgents *int           `json:"initialAgents,omitempty"`
+	MaxAgents     int            `json:"maxAgents,omitempty"`
+	AgentsUsed    *int           `json:"agentsUsed,omitempty"`
+	TurnsByAgent  map[string]int `json:"turnsByAgent,omitempty"`
+	Status        string         `json:"status"`
+	StartedAt     time.Time      `json:"startedAt"`
+	FinishedAt    *time.Time     `json:"finishedAt,omitempty"`
 }
 
 type snapshot struct {
@@ -36,7 +41,7 @@ type snapshot struct {
 type identity struct {
 	Slot       string     `json:"slot"`
 	Account    string     `json:"account"`
-	Generation int        `json:"generation"`
+	Generation int        `json:"generation,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	RetiredAt  *time.Time `json:"retiredAt,omitempty"`
 }
@@ -163,8 +168,17 @@ func (r runFiles) run() (runRecord, error) {
 	if err := r.readJSON(&run, "run.json"); err != nil {
 		return run, fmt.Errorf("read run.json: %w", err)
 	}
-	if run.Workers < 1 || run.Workers > 256 || run.Base == "" {
-		return run, errors.New("invalid run.json: expected a base and 1–256 workers")
+	if run.Base == "" {
+		return run, errors.New("invalid run.json: expected a base")
+	}
+	if run.InitialAgents != nil {
+		initial := *run.InitialAgents
+		if run.Workers != 0 || initial < 1 || initial > 2 || run.MaxAgents < initial || run.MaxAgents > 256 ||
+			(run.AgentsUsed != nil && (*run.AgentsUsed < 0 || *run.AgentsUsed > run.MaxAgents)) {
+			return run, errors.New("invalid run.json: expected 1–2 initial agents within an agent budget of at most 256")
+		}
+	} else if run.Workers < 1 || run.Workers > 256 {
+		return run, errors.New("invalid run.json: expected 1–256 workers for a legacy run")
 	}
 	switch run.Status {
 	case "completed", "running", "failed":
@@ -185,20 +199,27 @@ func (r runFiles) run() (runRecord, error) {
 }
 
 var (
-	slotName = regexp.MustCompile(`^worker[1-9][0-9]*$`)
-	turnName = regexp.MustCompile(`^g[1-9][0-9]*-t[1-9][0-9]*$`)
+	legacySlotName = regexp.MustCompile(`^worker[1-9][0-9]*$`)
+	legacyTurnName = regexp.MustCompile(`^g[1-9][0-9]*-t[1-9][0-9]*$`)
+	agentName      = regexp.MustCompile(`^agent-[1-9][0-9]*$`)
+	agentTurnName  = regexp.MustCompile(`^t[1-9][0-9]*$`)
 )
 
 func (r runFiles) collectTurns(s *snapshot) error {
-	slots, err := r.dirs("turns")
+	owners, err := r.dirs("turns")
 	if err != nil {
 		return err
 	}
-	for _, slot := range slots {
-		if !slot.IsDir() || !slotName.MatchString(slot.Name()) {
+	ownerName, turnName := legacySlotName, legacyTurnName
+	stableAgents := s.InitialAgents != nil
+	if stableAgents {
+		ownerName, turnName = agentName, agentTurnName
+	}
+	for _, owner := range owners {
+		if !owner.IsDir() || !ownerName.MatchString(owner.Name()) {
 			continue
 		}
-		dirs, err := r.dirs("turns", slot.Name())
+		dirs, err := r.dirs("turns", owner.Name())
 		if err != nil {
 			return err
 		}
@@ -207,14 +228,15 @@ func (r runFiles) collectTurns(s *snapshot) error {
 				continue
 			}
 			var t turn
-			err := r.readJSON(&t, "turns", slot.Name(), dir.Name(), "turn.json")
+			err := r.readJSON(&t, "turns", owner.Name(), dir.Name(), "turn.json")
 			if errors.Is(err, fs.ErrNotExist) {
 				continue // The runner may still be preparing this turn.
 			}
 			if err != nil {
 				return fmt.Errorf("read turn.json: %w", err)
 			}
-			if t.Slot != slot.Name() || t.Account == "" || t.Turn < 1 || t.StartedAt.IsZero() || t.DurationMs < 0 {
+			if t.Slot != owner.Name() || t.Account == "" || t.Turn < 1 || t.StartedAt.IsZero() || t.DurationMs < 0 ||
+				(stableAgents && (t.Account != t.Slot || dir.Name() != "t"+strconv.Itoa(t.Turn))) {
 				return errors.New("invalid turn.json metadata")
 			}
 			switch t.Status {
@@ -238,22 +260,28 @@ func (r runFiles) snapshot() (snapshot, error) {
 		runRecord: run, Name: filepath.Base(string(r)),
 		Identities: []identity{}, Turns: []turn{}, Events: []event{},
 	}
-	type generationKey struct {
-		slot string
-		num  int
+	type identityKey struct {
+		id         string
+		generation int
 	}
-	generations := map[generationKey]int{}
+	indices := map[identityKey]int{}
 	if err := readLog(r, "identities.jsonl", func(id identity) {
+		if run.InitialAgents != nil {
+			if !agentName.MatchString(id.Slot) || id.Slot != id.Account {
+				return
+			}
+			id.Generation = 0
+		}
 		id.CreatedAt = id.CreatedAt.UTC()
 		if id.RetiredAt != nil {
 			t := id.RetiredAt.UTC()
 			id.RetiredAt = &t
 		}
-		k := generationKey{id.Slot, id.Generation}
-		if i, ok := generations[k]; ok {
+		k := identityKey{id.Slot, id.Generation}
+		if i, ok := indices[k]; ok {
 			s.Identities[i] = id
 		} else {
-			generations[k] = len(s.Identities)
+			indices[k] = len(s.Identities)
 			s.Identities = append(s.Identities, id)
 		}
 	}); err != nil {
@@ -328,11 +356,60 @@ func (r runFiles) collectEvents(s *snapshot) error {
 	}); err != nil {
 		return err
 	}
-	return readLog(r, "reviews.jsonl", func(rec reviewRecord) {
+	if err := readLog(r, "reviews.jsonl", func(rec reviewRecord) {
 		if e, ok := rec.event(); ok {
 			s.Events = append(s.Events, e)
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	if s.InitialAgents != nil {
+		return r.collectRecruitEvents(s)
+	}
+	return nil
+}
+
+func (r runFiles) collectRecruitEvents(s *snapshot) error {
+	type decision struct {
+		RequestID, Status, Agent, Reason string
+		CreatedAt                        time.Time
+	}
+	// Read decisions first: a request observed by the runner to make any
+	// decision should also be in the request log we read immediately afterward.
+	var decisions []decision
+	if err := readLog(r, "recruit-decisions.jsonl", func(d decision) {
+		decisions = append(decisions, d)
+	}); err != nil {
+		return err
+	}
+	requesters := make(map[string]string)
+	if err := readLog(r, "recruit-requests.jsonl", func(q struct {
+		ID, Requester, Task string
+		CreatedAt           time.Time
+	}) {
+		requesters[q.ID] = q.Requester
+		s.Events = append(s.Events, event{At: q.CreatedAt.UTC(), Slot: q.Requester, Account: q.Requester, Kind: "recruit", Label: "Recruitment requested", Text: q.ID + " · " + q.Task})
+	}); err != nil {
+		return err
+	}
+	for _, d := range decisions {
+		actor := requesters[d.RequestID]
+		e := event{At: d.CreatedAt.UTC(), Slot: actor, Account: actor, Kind: "recruit", Text: d.RequestID}
+		switch d.Status {
+		case "accepted":
+			e.Label = "Recruitment accepted"
+			e.Text += " → " + d.Agent
+		case "rejected":
+			e.Label = "Recruitment rejected"
+		default:
+			continue
+		}
+		if d.Reason != "" {
+			e.Text += " · " + d.Reason
+		}
+		s.Events = append(s.Events, e)
+	}
+	return nil
 }
 
 type reviewRecord struct {
