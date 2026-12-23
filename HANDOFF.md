@@ -30,7 +30,7 @@ The fixed-role live pilot from before the redesign is still useful as a harness 
 
 - Solo Pi (`opencode-go/deepseek-v4.1-flash`) took 28.9 s and passed the acceptance cases.
 - A mixed-harness team run with Pi and OpenCode took 102.8 s. The reviewer caught that the implementer added no regression tests.
-- `bassino.pi.example.json` no longer uses the removed `--no-mcp` flag. The runner sets `PWD` to each worker checkout because OpenCode resolves its project root from `PWD`.
+- `bassino.pi.example.json` no longer uses a removed Pi flag. The runner sets `PWD` to each worker checkout because OpenCode resolves its project root from `PWD`.
 - OpenCode read-only agents need explicit `external_directory` access to the run artifacts; OpenRouter credentials hit a workspace budget cap, so the pilot used the `opencode-go` provider through a custom provider entry.
 - Non-interactive text output didn't expose model cost; only wall time was recorded.
 
@@ -46,4 +46,4 @@ Next steps:
 
 1. Run a live pilot of the worker model with 2-4 Pi workers on a disposable repo, including a task with a subtle behavioral edge case. Compare wall time, board notes, review findings, merges and final patch with a solo worker.
 2. Dogfooding test: point the worker model at a disposable clone of Bassino itself and ask it to rewrite the project in Go as a bounded task. Keep the JS implementation and its tests as the behavioral spec, install the Go toolchain first, and inspect the resulting patch before replacing the JS tree.
-3. Revisit standards-based messaging after the worker loop is stable. MCP over stdio fits the board/message tools and has an official Go SDK (`github.com/modelcontextprotocol/go-sdk`); A2A is the longer-term agent-to-agent standard (`github.com/a2aproject/a2a-go`) if workers ever run remotely; ACP could later provide persistent harness sessions for mid-turn notices.
+3. Keep the CLI and file-based board as the messaging layer. Bassino does not use MCP. A2A is only a later option if workers ever run remotely, and ACP only if persistent harness sessions or mid-turn notices become necessary.

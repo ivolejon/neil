@@ -196,8 +196,7 @@ when the check passes. On conflict or failure it returns the output so the
 worker can fix it.
 
 All coding harnesses Bassino targets have a shell and file tools, so the CLI is
-enough for version 1. A stdio MCP wrapper can be added on top of the same core
-later if a harness cannot use a shell.
+the interface. Bassino does not use MCP.
 
 ### Runner config
 
