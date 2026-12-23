@@ -28,7 +28,7 @@ node run.mjs /path/to/target-repo /path/to/task.md bassino.pi.example.json
 
 The printed run directory contains:
 
-- `run.json`: source repo, base commit, final main, configured `workers`, `workersUsed`, `workerGenerations`, `turns`, `turnsBySlot` and `generationsBySlot`.
+- `run.json`: source repo, base commit, final main, configured `workers`, `maxAgents`, `workersUsed`, `workerGenerations`, `turns`, `turnsBySlot` and `generationsBySlot`.
 - `shared/`: `identities.jsonl`, `board.jsonl`, `messages.jsonl`, `reviews.jsonl`, per-slot cursors, locks, the `bassino` CLI wrapper and `team.git`.
 - `workers/<slot>/checkout/`: each worker's clone of the local team repository.
 - `turns/<slot>/<generation>-<turn>/`: prompt, stdout, stderr and turn metadata.
@@ -43,6 +43,7 @@ After reading the board and review records and inspecting the patch, apply it yo
 ```json
 {
   "workers": 4,
+  "maxAgents": 8,
   "agent": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
   "timeoutSeconds": 300,
   "maxTurnsPerSlot": 4,
@@ -56,6 +57,7 @@ After reading the board and review records and inspecting the patch, apply it yo
 
 - `agent`: the adapter command used by every worker. An exact `{prompt}` argument is replaced by the full prompt. Otherwise the prompt is sent on standard input, with EOF immediately after it. Commands run directly, without shell expansion, in the worker checkout, with `PWD` set to that checkout.
 - `workers`: number of slots. Each slot keeps its name across replacement generations.
+- `maxAgents`: maximum total agent generations, initial slots plus replacement generations. Defaults to `workers * maxTurnsPerSlot` and must be at least `workers`. Once the cap is reached, retired slots are not replaced.
 - `timeoutSeconds`: per-turn timeout.
 - `maxTurnsPerSlot`: total turns a slot may run across generations. This bounds the run.
 - `runTimeoutSeconds`: wall-clock limit for the whole run.

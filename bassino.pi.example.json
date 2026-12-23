@@ -1,5 +1,6 @@
 {
   "workers": 4,
+  "maxAgents": 8,
   "agent": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
   "timeoutSeconds": 300,
   "maxTurnsPerSlot": 4,

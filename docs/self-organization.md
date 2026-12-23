@@ -205,6 +205,7 @@ The new config removes `roles`:
 ```json
 {
   "workers": 4,
+  "maxAgents": 8,
   "agent": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
   "timeoutSeconds": 300,
   "maxTurnsPerSlot": 4,
@@ -220,6 +221,8 @@ The new config removes `roles`:
 - `agent`: adapter command for all workers. The same prompt/stdin contract and
   timeout behavior as today. Per-worker agent overrides can be added later; one
   command is enough to prove the model.
+- `maxAgents`: total generation cap including replacement generations;
+  defaults to `workers * maxTurnsPerSlot` and must be at least `workers`.
 - `maxTurnsPerSlot`, `runTimeoutSeconds`: bounds for a self-organizing run.
 - `wakeStaggerSeconds`: optional stagger between the first wakes.
 - `checks`: command `bassino merge` runs before advancing `main`; optional, but
@@ -242,14 +245,15 @@ The new config removes `roles`:
 3. After a turn, save stdout/stderr/prompt and a `turn.json` summary, and
    advance cursors for what was delivered.
 4. If the worker published `RETIRE`, mark the generation retired. Start a
-   replacement generation for the same slot when the run budget remains and
-   other slots are still active or live claims remain; otherwise close the slot.
+   replacement generation for the same slot when the run budget remains, the
+   `maxAgents` generation cap has not been reached, and other slots are still
+   active or live claims or review requests remain; otherwise close the slot.
 5. Wake a slot again while it has turns left and the run has budget. Stop when
    all slots are retired and no live claims remain, or when the turn/time bounds
    are reached.
 6. Write `implementation.patch` from the team `main` and finish. `run.json`
-   records configured `workers`, `workersUsed`, `workerGenerations`, `turns`,
-   `turnsBySlot` and `generationsBySlot`. There is no fixed review role: peer
+   records configured `workers`, `maxAgents`, `workersUsed`,
+   `workerGenerations`, `turns`, `turnsBySlot` and `generationsBySlot`. There is no fixed review role: peer
    approval is part of every worker's loop and is enforced by `bassino merge`;
    independent testers become an optional skill later.
 

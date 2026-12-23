@@ -69,10 +69,11 @@ entry).
 
 Match the JS implementation, including:
 
-- Config validation: `workers`, `agent`, `timeoutSeconds`, `maxTurnsPerSlot`,
-  `runTimeoutSeconds`, `wakeStaggerSeconds`, `claimTtlSeconds`, `checks`,
-  `peerReview`. Reject the old `roles` shape with a clear message. `peerReview`
-  defaults to true.
+- Config validation: `workers`, `maxAgents`, `agent`, `timeoutSeconds`,
+  `maxTurnsPerSlot`, `runTimeoutSeconds`, `wakeStaggerSeconds`,
+  `claimTtlSeconds`, `checks`, `peerReview`. `maxAgents` defaults to
+  `workers * maxTurnsPerSlot` and must be at least `workers`. Reject the old
+  `roles` shape with a clear message. `peerReview` defaults to true.
 - Adapter contract: prompt through an exact `{prompt}` argument or stdin with
   EOF, commands run directly without shell expansion, stdout/stderr logs per
   turn, timeout kills the worker process group, nonzero exit fails the run.
@@ -97,11 +98,12 @@ Match the JS implementation, including:
   only when the check passes, record the merge event, clean up the temporary
   checkout, and report conflicts or check failures.
 - Run loop: initial round, unread-context wakeups, optional wake stagger,
-  replacement generations, bounded turns and wall-clock timeout,
-  `implementation.patch` at the end.
-- Worker usage metrics in `run.json`: configured `workers`, `workersUsed`
-  (slots that ran at least one turn), `workerGenerations` (total generations
-  onboarded), `turns`, `turnsBySlot` and `generationsBySlot`.
+  replacement generations capped by `maxAgents`, bounded turns and wall-clock
+  timeout, `implementation.patch` at the end. Retired slots are not replaced
+  once the total generation count reaches `maxAgents`.
+- Worker usage metrics in `run.json`: configured `workers`, `maxAgents`,
+  `workersUsed` (slots that ran at least one turn), `workerGenerations` (total
+  generations onboarded), `turns`, `turnsBySlot` and `generationsBySlot`.
 - Locking and atomic writes for JSONL state and cursors.
 
 ## Go tests
@@ -123,8 +125,10 @@ as fake workers. Cover at least:
 10. Snapshots, cursors, unread detection and messages.
 11. Review approval rules, withdrawal and stale heads.
 12. Worker CLI board, message, claim and retire commands end to end.
-13. Worker usage metrics: configured workers, `workersUsed`,
+13. Worker usage metrics: configured workers, `maxAgents`, `workersUsed`,
     `workerGenerations`, `turns`, `turnsBySlot` and `generationsBySlot`.
+14. `maxAgents` caps replacement generations, and `maxAgents` below `workers`
+    is rejected.
 
 ## Acceptance
 

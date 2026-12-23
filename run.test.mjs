@@ -301,7 +301,46 @@ test('times out a worker, keeps diagnostics and leaves the source repo alone', a
   assert.equal(await readFile(join(repo, 'greeting.txt'), 'utf8'), 'uncommitted source edit\n');
 });
 
+test('maxAgents caps replacement generations', async t => {
+  const { run, artifacts } = await fixture(t);
+  const worker = `
+    const { execFileSync } = require('node:child_process');
+    const slot = process.env.BASSINO_SLOT;
+    const bassino = (...args) => execFileSync('bassino', args, { encoding: 'utf8' });
+    if (slot === 'worker1') {
+      bassino('retire', '--reason', 'handover');
+      process.exit(0);
+    }
+    const board = bassino('board', 'read');
+    if (!board.includes('FACT] worker2 alive')) {
+      bassino('board', 'write', 'FACT', 'worker2 alive');
+    } else {
+      bassino('retire', '--reason', 'done');
+    }
+  `;
+  await run({
+    workers: 2,
+    agent: node(worker),
+    maxTurnsPerSlot: 2,
+    maxAgents: 2,
+    peerReview: false,
+    checks: '',
+  });
+  const runDir = await artifacts();
+  const identities = await readFile(join(runDir, 'shared', 'identities.jsonl'), 'utf8');
+  assert.doesNotMatch(identities, /worker1-g2/);
+  const meta = JSON.parse(await readFile(join(runDir, 'run.json'), 'utf8'));
+  assert.equal(meta.maxAgents, 2);
+  assert.equal(meta.workersUsed, 2);
+  assert.equal(meta.workerGenerations, 2);
+});
+
 test('rejects the old roles config', async t => {
   const { run } = await fixture(t);
   await assert.rejects(run({ roles: { implement: ['node', '-e', ''] } }), /roles is no longer supported/);
+});
+
+test('rejects maxAgents below workers', async t => {
+  const { run } = await fixture(t);
+  await assert.rejects(run({ workers: 2, maxAgents: 1 }), /maxAgents must be an integer from workers/);
 });

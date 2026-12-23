@@ -54,6 +54,10 @@ function parseConfig(text) {
   if (!Number.isInteger(claimTtlSeconds) || claimTtlSeconds < 1 || claimTtlSeconds > 86400) {
     throw new Error('claimTtlSeconds must be an integer from 1 to 86400');
   }
+  const maxAgents = config?.maxAgents ?? workers * maxTurnsPerSlot;
+  if (!Number.isInteger(maxAgents) || maxAgents < workers || maxAgents > 10000) {
+    throw new Error('maxAgents must be an integer from workers to 10000');
+  }
   const checks = config?.checks ?? '';
   if (typeof checks !== 'string' || checks.includes('\0')) {
     throw new Error('checks must be a string');
@@ -65,6 +69,7 @@ function parseConfig(text) {
   return {
     agent: argv,
     workers,
+    maxAgents,
     timeoutMs: timeoutSeconds * 1000,
     maxTurnsPerSlot,
     runTimeoutMs: runTimeoutSeconds * 1000,
@@ -251,6 +256,7 @@ async function run([repoArg, taskPath, configPath], outerSignal) {
     repo,
     base,
     workers: config.workers,
+    maxAgents: config.maxAgents,
     peerReview: config.peerReview,
     checks: config.checks,
     claimTtlSeconds: config.claimTtlSeconds,
@@ -382,6 +388,11 @@ async function run([repoArg, taskPath, configPath], outerSignal) {
         for (const slot of slots) {
           const state = states.get(slot);
           if (!state.retired || state.turnsUsed >= config.maxTurnsPerSlot) continue;
+          const generationsSoFar = slots.reduce((sum, name) => sum + states.get(name).generation, 0);
+          if (generationsSoFar >= config.maxAgents) {
+            console.log(`maxAgents ${config.maxAgents} reached; skipping replacement for ${slot}`);
+            continue;
+          }
           const generation = state.generation + 1;
           const account = await onboardGeneration(runDir, slot, generation);
           state.cwd = await createWorkerCheckout(runDir, teamGit, slot, account);

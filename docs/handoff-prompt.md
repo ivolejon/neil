@@ -29,8 +29,8 @@ Do this:
    node run.mjs /tmp/bassino-go-rewrite docs/go-rewrite-task.md bassino.go-rewrite.example.json
 4. Inspect the printed run directory: run.json, shared/board.jsonl,
    shared/reviews.jsonl, turns/ and implementation.patch. Record the worker
-   metrics from run.json: configured workers, workersUsed, workerGenerations,
-   turns, turnsBySlot and generationsBySlot.
+   metrics from run.json: configured workers, maxAgents, workersUsed,
+   workerGenerations, turns, turnsBySlot and generationsBySlot.
 5. Apply implementation.patch to a clean checkout at the reported base commit
    and run:
    go build ./...
@@ -38,8 +38,8 @@ Do this:
    go test ./...
    go test -race ./...
 6. Report the commands, run directory, how many workers were configured and
-   actually used (workersUsed, workerGenerations, turns, turnsBySlot,
-   generationsBySlot), matches between the Go result and the JS behavior, any
-   failing tests or review findings, and whether the patch was accepted. Do not
-   push or replace the JS tree until the patch is verified.
+   actually used (workers, maxAgents, workersUsed, workerGenerations, turns,
+   turnsBySlot, generationsBySlot), matches between the Go result and the JS
+   behavior, any failing tests or review findings, and whether the patch was
+   accepted. Do not push or replace the JS tree until the patch is verified.
 ```

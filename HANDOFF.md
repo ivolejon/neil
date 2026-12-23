@@ -64,7 +64,7 @@ The Go rewrite is planned to run on a different computer and produces a new Go p
 
    `docs/go-rewrite-task.md` is the task spec. It asks for a Go implementation alongside the untouched JS reference, matching CLI and on-disk behavior, with no Node runtime requirement in Go tests. `bassino.go-rewrite.example.json` sets `checks` to `go test ./...` and gives the run a larger turn and wall-clock budget.
 
-5. Inspect the printed run directory, especially `implementation.patch`, `shared/board.jsonl`, `shared/reviews.jsonl`, turn logs and the worker metrics in `run.json` (`workers`, `workersUsed`, `workerGenerations`, `turns`, `turnsBySlot`, `generationsBySlot`). Report how many workers were configured and how many were actually used. Apply the patch to a checkout at the reported base, then run `go build ./...`, `go vet ./...`, `go test ./...` and `go test -race ./...` before replacing the JS tree.
+5. Inspect the printed run directory, especially `implementation.patch`, `shared/board.jsonl`, `shared/reviews.jsonl`, turn logs and the worker metrics in `run.json` (`workers`, `maxAgents`, `workersUsed`, `workerGenerations`, `turns`, `turnsBySlot`, `generationsBySlot`). Report how many workers were configured, the agent cap and how many were actually used. Apply the patch to a checkout at the reported base, then run `go build ./...`, `go vet ./...`, `go test ./...` and `go test -race ./...` before replacing the JS tree.
 
 Other next steps after the rewrite:
 
