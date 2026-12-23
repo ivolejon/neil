@@ -1,93 +1,32 @@
-# Bassino
+# neil
 
-A local, harness-agnostic prototype for self-organizing coding agents. No Docker, server, dependencies or harness SDK. Requires Node.js 20+ and Git on macOS or Linux.
+Neil runs a team of coding agents against a local Git repository. Workers use separate checkouts, coordinate through a shared board and messages, and review each other's branches. Neil integrates approved changes into a temporary local team repository and exports a patch. It does not modify or push the source checkout.
 
-## How it works
+## Build and run
 
-Bassino replaces the old fixed roles with a team of equal workers. Workers read the goal, claim work on a shared board, implement it on branches, review each other's work, merge into a local team repository, and publish findings. The runner only provides infrastructure: identities, the board, messages, turn scheduling, peer review and the final patch.
-
-1. The runner captures `HEAD` and creates a local bare team repository at that commit. The source repository is not modified and uncommitted source files are not copied.
-2. Each worker slot (`worker1..workerN`) gets an identity, its own clone of the team repository and a turn log.
-3. Each turn is a fresh non-interactive invocation of the configured agent command. Its prompt contains the goal, its identity, unread board notes, unread messages and the current local `main`.
-4. Workers coordinate through the `bassino` CLI on their `PATH`:
-   - `bassino board write|read|grep|unfold` for shared context notes: `FACT`, `OBSERVED`, `FAIL`, `CLAIM`, `PATCH_SUMMARY`, `SUGGESTION`.
-   - `bassino msg send|inbox` for direct and team messages.
-   - `bassino claim` and `bassino retire` for work claims and session lifecycle.
-   - `bassino review request|list|show|approve|changes` for peer review.
-   - `bassino merge` for peer-approved integration into the local team `main`.
-5. A worker can retire and be replaced by a new generation in the same slot. The replacement starts with the recent board and no old session memory.
-6. When the turn budget or time limit is reached, the runner writes `implementation.patch` from the local team `main`. Nothing is pushed, merged or applied to the source repository.
-
-## Run
-
-Write a goal and acceptance criteria in a Markdown file. The target repository must have at least one commit. Example using Pi for all workers (installed and authenticated separately):
+Requires Go 1.23 or newer and Git on macOS or Linux. The Go code and tests do not require Node.js.
 
 ```sh
-node run.mjs /path/to/target-repo /path/to/task.md bassino.pi.example.json
+go build -o neil ./cmd/neil
+./neil --help
+./neil run /path/to/repo /path/to/task.md neil.pi.example.json
 ```
 
-The printed run directory contains:
+The target repository needs at least one commit. Neil starts from its committed `HEAD`; it does not copy uncommitted changes. Write the task and acceptance criteria in `task.md`. The example config uses Pi, which must be installed and authenticated separately. You can substitute any trusted non-interactive adapter: `agent` is a command array, and Neil passes the worker prompt as an exact `{prompt}` argument or over stdin.
 
-- `run.json`: source repo, base commit, final main, configured `workers`, `maxAgents`, `workersUsed`, `workerGenerations`, `turns`, `turnsBySlot` and `generationsBySlot`.
-- `shared/`: `identities.jsonl`, `board.jsonl`, `messages.jsonl`, `reviews.jsonl`, per-slot cursors, locks, the `bassino` CLI wrapper and `team.git`.
-- `workers/<slot>/checkout/`: each worker's clone of the local team repository.
-- `turns/<slot>/<generation>-<turn>/`: prompt, stdout, stderr and turn metadata.
-- `implementation.patch`: final diff from the base commit to local team `main`.
+## Workers and results
 
-After reading the board and review records and inspecting the patch, apply it yourself if appropriate (for example, `git apply --check /path/to/implementation.patch` from a checkout at the reported base). Temporary artifacts are retained for inspection; remove them when done.
+Each worker gets `neil` on `PATH` and the environment variables `NEIL_RUN`, `NEIL_SLOT`, and `NEIL_ACCOUNT`. Workers use `neil board`, `neil msg`, `neil claim`, `neil review`, `neil merge`, and `neil retire` to coordinate. By default, merges require another worker's approval of the current branch head. Configured checks must also pass before the local team branch advances.
 
-## Config
+The printed run directory holds `run.json`, shared board and review logs, per-turn prompts and diagnostics, and `implementation.patch` after a successful run. Inspect the patch and verify it with `git apply --check` from a checkout at the recorded base commit before applying it.
 
-`bassino.json` contains one shared agent command and the team settings:
+Separate checkouts are not a security sandbox. Adapters run as your user, and prompts and logs can contain repository contents. Use trusted adapters and only send code to providers you are authorized to use.
 
-```json
-{
-  "workers": 4,
-  "maxAgents": 8,
-  "agent": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
-  "timeoutSeconds": 300,
-  "maxTurnsPerSlot": 4,
-  "runTimeoutSeconds": 3600,
-  "wakeStaggerSeconds": 0,
-  "claimTtlSeconds": 3600,
-  "checks": "npm test",
-  "peerReview": true
-}
-```
-
-- `agent`: the adapter command used by every worker. An exact `{prompt}` argument is replaced by the full prompt. Otherwise the prompt is sent on standard input, with EOF immediately after it. Commands run directly, without shell expansion, in the worker checkout, with `PWD` set to that checkout.
-- `workers`: number of slots. Each slot keeps its name across replacement generations.
-- `maxAgents`: maximum total agent generations, initial slots plus replacement generations. Defaults to `workers * maxTurnsPerSlot` and must be at least `workers`. Once the cap is reached, retired slots are not replaced.
-- `timeoutSeconds`: per-turn timeout.
-- `maxTurnsPerSlot`: total turns a slot may run across generations. This bounds the run.
-- `runTimeoutSeconds`: wall-clock limit for the whole run.
-- `wakeStaggerSeconds`: optional delay between worker starts in a round.
-- `claimTtlSeconds`: default lifetime of a `CLAIM` note.
-- `checks`: shell command run by `bassino merge` in a clean integration checkout before local `main` advances. Leave it empty to skip the check.
-- `peerReview`: when true, `bassino merge` requires an approval from another worker at the current branch head. Defaults to true. Set it to false only for a single-worker run or an experiment.
-
-The agent must be a non-interactive CLI mode returning final notes on stdout, diagnostics on stderr and a nonzero exit status on failure. Each worker needs shell and file tools to use the `bassino` CLI and Git. A wrapper can translate a harness's interface into this contract.
-
-## Shared state rules
-
-- Board note types: `FACT`, `OBSERVED`, `FAIL`, `CLAIM`, `PATCH_SUMMARY`, `SUGGESTION`, plus lifecycle `ONBOARD` and `RETIRE`.
-- Text caps: 100 characters for `FACT`/`OBSERVED`/`FAIL`/`CLAIM`, 300 for `PATCH_SUMMARY`/`SUGGESTION`. Full text can be stored in `detail` behind `G<n>` labels and expanded with `board unfold`.
-- `PATCH_SUMMARY` requires `files=`, `idea=` and `evidence=`. `SUGGESTION` requires `change=` and `evidence=`. Placeholder evidence such as `tbd` or `unverified` is rejected.
-- Expired claims stay in history but disappear from live reads. A later `PATCH_SUMMARY` from the same author and delegation replaces the earlier one; a matching `FAIL` invalidates the author's latest candidate.
-- `board grep` searches the complete retained history with `&`, `|` and parentheses. Board and messages are delivered at turn boundaries in this version.
-
-## Trust model
-
-Separate worker clones and a local team repository prevent accidental edits in a shared checkout; they are **not a security sandbox**. Adapters run as your user, inherit your environment (except `GIT_*` variables), and can access files and the network subject to their own permissions. Only run trusted adapters against repos you are authorized to send to their configured model providers. Don't run with production credentials or against untrusted code. Pin the permissions you want in your adapter, and don't turn on any auto-push behavior. Prompts and logs can contain source code or sensitive information; don't share the run directory blindly.
-
-## Pilot
-
-The earlier fixed-role pilot is recorded in `HANDOFF.md`. The next step is a live pilot of the worker model, followed by a dogfooding test where Bassino rewrites itself. See `docs/self-organization.md` for the design and `HANDOFF.md` for current status.
-
-## Test without API calls
+## Verify
 
 ```sh
-npm test
+go build ./...
+go vet ./...
+go test ./...
+go test -race ./...
 ```
-
-Tests use fake adapters and cover multi-worker claiming, peer review, merge checks, replacement generations, timeouts, board validation and folding, boolean grep, parallel appends, snapshots, messages and identities. No API credentials or installation step needed.
