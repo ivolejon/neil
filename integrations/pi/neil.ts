@@ -1,3 +1,4 @@
+// Managed by `neil install pi`. Local changes may be overwritten on update.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -216,7 +217,7 @@ export default function (pi: ExtensionAPI) {
           job.poll.unref();
         }
       });
-      child.once('error', error => finish(`Could not start Neil: ${error.message}. Build ./neil or set NEIL_BIN.`, true));
+      child.once('error', error => finish(`Could not start Neil: ${error.message}. Install neil on PATH or set NEIL_BIN.`, true));
       child.once('close', (code, signal) => finish(code === 0 ? 'Neil completed' : `Neil failed (${signal ?? `exit ${code}`})`, code !== 0));
     },
   });

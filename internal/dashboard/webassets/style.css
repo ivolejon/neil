@@ -98,6 +98,7 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .msg-pill { display: inline-block; border: 1px solid var(--edge); border-radius: 2rem; padding: .04rem .42rem; font: .68rem/1.5 var(--mono); white-space: nowrap; }
 .msg-pill.protocol { color: var(--accent); border-color: currentColor; }
 .msg-pill.ack-pill[data-ack="acked"] { color: var(--accent); border-color: currentColor; }
+.msg-pill.ack-pill[data-ack="delivered"] { color: var(--fg); border-color: var(--edge); }
 .msg-pill.ack-pill[data-ack="partial"] { color: var(--amber); border-color: currentColor; }
 .msg-pill.ack-pill[data-ack="pending"] { color: var(--amber); border-color: currentColor; border-style: dashed; }
 .msg-pill.ack-pill[data-ack="none"] { color: var(--muted); }

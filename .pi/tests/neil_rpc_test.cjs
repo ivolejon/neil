@@ -57,7 +57,7 @@ test('Pi RPC completion and status report recorded artifacts, not agent text', {
   writeFileSync(fixture, neil, { mode: 0o700 });
   const pi = spawn('pi', [
     '--mode', 'rpc', '--offline', '--no-session', '--no-mcp', '--no-approve', '--no-extensions', '--no-skills',
-    '--no-context-files', '--agent-dir', join(dir, 'pi'), '-e', join(__dirname, '../extensions/neil.ts'),
+    '--no-context-files', '--agent-dir', join(dir, 'pi'), '-e', join(__dirname, '../../integrations/pi/neil.ts'),
   ], { cwd: dir, env: { ...process.env, NEIL_BIN: fixture, TMPDIR: dir }, stdio: ['pipe', 'pipe', 'inherit'] });
   const exited = once(pi, 'close');
   const stream = records(pi.stdout);

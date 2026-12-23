@@ -69,7 +69,11 @@ function prepare(snapshot) {
     const record = JSON.stringify([e.at, e.slot, e.account, e.kind, e.label]);
     const occurrence = occurrences.get(record) || 0;
     occurrences.set(record, occurrence + 1);
-    const acks = Array.isArray(e.acks) ? e.acks.map(a => ({ ...a, at: a.at ? stamp(a.at) : NaN })) : [];
+    const acks = Array.isArray(e.acks) ? e.acks.map(a => ({
+      ...a,
+      deliveredAt: a.deliveredAt ? stamp(a.deliveredAt) : NaN,
+      ackedAt: a.ackedAt ? stamp(a.ackedAt) : NaN,
+    })) : [];
     return { ...e, acks, time: stamp(e.at), markerKey: `${record}:${occurrence}` };
   });
   let end = Math.max(start, Number.isFinite(finished) ? finished : observed);
@@ -341,17 +345,21 @@ function renderLanes(identities, turns, events) {
 
 function ackSummary(event, at) {
   const acks = event.acks || [];
-  const delivered = acks.filter(a => Number.isFinite(a.at) && a.at <= at);
+  const acked = acks.filter(a => Number.isFinite(a.ackedAt) && a.ackedAt <= at);
+  const delivered = acks.filter(a => Number.isFinite(a.deliveredAt) && a.deliveredAt <= at);
   const protocol = event.protocol || (event.to === 'team' ? 'broadcast' : 'a2a');
   if (protocol === 'broadcast') {
     return {
-      state: acks.length === 0 ? 'none' : delivered.length === acks.length ? 'acked' : delivered.length ? 'partial' : 'pending',
-      text: acks.length ? `Ack ${delivered.length}/${acks.length}` : 'No recipients',
+      state: acks.length === 0 ? 'none' : acked.length === acks.length ? 'acked' : acked.length ? 'partial' : 'pending',
+      text: acks.length ? `Ack ${acked.length}/${acks.length}` : 'No recipients',
     };
   }
   const recipientName = event.to || (event.label || '').replace(/^To /, '');
-  const ack = delivered.find(a => a.account === recipientName);
-  return { state: ack ? 'acked' : 'pending', text: ack ? 'Acked' : 'Pending ack' };
+  const ack = acked.find(a => a.account === recipientName);
+  if (ack) return { state: 'acked', text: 'Acked' };
+  const delivery = delivered.find(a => a.account === recipientName);
+  if (delivery || delivered.length) return { state: 'delivered', text: 'Delivered' };
+  return { state: 'pending', text: 'Pending' };
 }
 
 function messageMeta(event, time) {
@@ -370,8 +378,12 @@ function messageMeta(event, time) {
   const ackPill = node('span', 'msg-pill ack-pill');
   ackPill.dataset.ack = ack.state;
   ackPill.textContent = ack.text;
-  const statusLines = acks.map(a => `${a.account}: ${Number.isFinite(a.at) && a.at <= position ? `delivered in next turn at ${clock(a.at)}` : 'not yet delivered in a recorded turn'}`);
-  ackPill.title = 'Ack means included in the recipient\'s next recorded turn' + (statusLines.length ? ` · ${statusLines.join(' · ')}` : '');
+  const statusLines = acks.map(a => {
+    if (Number.isFinite(a.ackedAt) && a.ackedAt <= position) return `${a.account}: acknowledged at ${clock(a.ackedAt)}`;
+    if (Number.isFinite(a.deliveredAt) && a.deliveredAt <= position) return `${a.account}: delivered at ${clock(a.deliveredAt)}, not acknowledged`;
+    return `${a.account}: not delivered at this point`;
+  });
+  ackPill.title = 'Acked means the recipient explicitly ran neil msg ack; Delivered means included in the recipient\'s next recorded turn.' + (statusLines.length ? ` · ${statusLines.join(' · ')}` : '');
   if (event.messageId) meta.title = `${event.messageId} · ${event.at}`;
   meta.append(route, protocolPill, ackPill, time);
   return meta;
@@ -388,7 +400,7 @@ function renderEvents(events) {
       const heading = node('h3', '', title);
       heading.id = `heading-${kind}`;
       section.setAttribute('aria-labelledby', heading.id);
-      const note = kind === 'message' ? node('p', 'muted panel-note', 'Sender → recipient. a2a is direct, broadcast is to the team. Ack means delivered in the recipient\'s next recorded turn.') : null;
+      const note = kind === 'message' ? node('p', 'muted panel-note', 'Sender → recipient. a2a is direct, broadcast is to the team. Ack means explicitly acknowledged with neil msg ack; Delivered means included in the recipient\'s next recorded turn; Pending means not delivered yet at this point.') : null;
       section.append(heading);
       if (note) section.append(note);
       $('events').append(section);

@@ -50,7 +50,13 @@ func TestAgentCommands(t *testing.T) {
 	check("agent-1", "sent M2", "msg", "send", "team", "previous team message")
 	check("agent-2", "[M1 agent-1 -> agent-2] direct to agent 2", "msg", "inbox")
 	check("agent-2", "[M2 agent-1 -> team] previous team message", "msg", "inbox")
+	checkError("agent-1", "cannot acknowledge your own message M1", "msg", "ack", "M1")
+	checkError("agent-2", "unknown message", "msg", "ack", "M99")
+	check("agent-2", "acknowledged M1", "msg", "ack", "M1")
+	check("agent-2", "already acknowledged M1", "msg", "ack", "M1")
+	check("agent-2", "acknowledged M2", "msg", "ack", "M2")
 
+	check("agent-1", "Team: 2 active / 3 concurrent limit · 1 free", "recruit", "--status")
 	check("agent-1", "no recruit requests", "recruit", "--status")
 	checkError("agent-1", "one concrete", "recruit")
 	checkError("agent-1", "one concrete", "recruit", "two", "args")
@@ -60,6 +66,7 @@ func TestAgentCommands(t *testing.T) {
 	check("agent-1", `[RQ1 agent-2] queued (not accepted) — "check error handling"`, "recruit", "--status")
 	check("agent-2", "retired agent-2", "retire", "--reason", "done")
 	check("agent-2", "already retired", "retire")
+	check("agent-1", "Team: 1 active / 3 concurrent limit · 2 free", "recruit", "--status")
 	checkError("agent-2", "has retired", "recruit", "cannot request")
 	checkError("agent-1", "has retired", "msg", "send", "agent-2", "cannot send")
 
@@ -76,6 +83,7 @@ func TestAgentCommands(t *testing.T) {
 	}
 	check("agent-3", "[RQ1 agent-2] accepted as agent-3", "recruit", "--status")
 	check("agent-3", "[RQ2 agent-2] rejected: lifetime agent budget exhausted", "recruit", "--status")
+	checkError("agent-3", "addressed to agent-2", "msg", "ack", "M1")
 	check("agent-3", "(no unread messages)", "msg", "inbox")
 	check("agent-1", "sent M3", "msg", "send", "team", "new team message")
 	check("agent-3", "[M3 agent-1 -> team] new team message", "msg", "inbox")

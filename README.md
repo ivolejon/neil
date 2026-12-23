@@ -24,6 +24,8 @@ flowchart LR
 
 For example, one agent might claim a new CLI flag while another claims its regression test. They agree on the output format by message, work in their own checkouts, and review each other's branches. Those roles come from the work they claim. An agent who finishes early can review a peer's change or take the next open piece.
 
+Team size is part of that self-organization. The default prompt tells agents to inventory independent work units and check `neil recruit --status` for active agents, free capacity and pending requests. When independent work outnumbers the active agents and the cap allows it, agents claim those units and request additional agents themselves; when work is no longer parallelizable, they stop recruiting. You do not need to add recruitment instructions to `task.md`.
+
 ## Quickstart
 
 You'll need **Go 1.23 or newer**, **Git**, and an agent CLI on macOS or Linux. The included config uses [Pi](https://github.com/earendil-works/pi); install and authenticate it before running the example. Your target repository needs at least one commit.
@@ -62,7 +64,8 @@ Here's what the version-flag example looks like from an agent checkout. A claim 
 | See what's underway | `neil board read` | Shows recent claims, findings, and summaries. |
 | Take a piece of work | `neil claim "Add the version flag" --delegation version` | Publishes a claim that expires after the configured TTL. |
 | Coordinate with a peer | `neil msg send agent-2 "The flag prints one line"` | Sends a message to a specific active agent. Use `team` to address everyone. |
-| Request another agent | `neil recruit "Add a regression test for --version"` | Queues a request for one concrete task. Neil decides after the round; use `neil recruit --status` to see the outcome. |
+| Acknowledge a message | `neil msg ack M1` | Records that the recipient read and acknowledged that message. |
+| Request another agent | `neil recruit "Add a regression test for --version"` | Queues a request for one concrete task. Neil decides after the round; use `neil recruit --status` to see active capacity, pending requests and outcomes. |
 | Ask for review | `neil review request agent-1/version` | Records the exact commit at the tip of an already-pushed branch. |
 | Review a branch | `neil review list`, then `neil review approve R1` or `neil review changes R1 --note "…"` | Records the reviewer's decision after they inspect the branch. |
 | Integrate the change | `neil merge agent-1/version` | Tries the merge against current team `main` and runs the configured check. |
@@ -93,7 +96,7 @@ An **agent** has a stable identity such as `agent-1`, with its own checkout, inb
 1. **Start the team.** Neil starts two agents when peer review is on, one when it is off. Each receives the goal, its identity, the current team `main` commit, and shared context.
 2. **Wake agents with new context.** In later rounds, an eligible agent wakes when it has unread board notes or messages. Agents can end a turn while waiting for a peer and pick up again when they receive new context.
 3. **End identities when they retire or run out of turns.** An agent can explicitly retire with a reason; Neil also records retirement when an agent reaches `maxTurnsPerAgent`. A retirement frees room for recruitment only after the current round has drained, so a recruit cannot start while the retiring agent's process is still running.
-4. **Process recruitment between rounds.** An active agent can explicitly request help with `neil recruit`. Queuing is not approval: after the round drains, Neil processes requests in recorded order, rejecting any it cannot accommodate within the active-agent cap. Requests are not deferred. An accepted recruit receives its task, the source agent's identity, and shared context in its first turn, even if the source agent retired.
+4. **Process recruitment between rounds.** The default prompt instructs active agents to right-size the team as work changes, so they request help with `neil recruit` when independent work justifies another agent. Queuing is not approval: after the round drains, Neil processes requests in recorded order, rejecting any it cannot accommodate within the active-agent cap. Requests are not deferred. An accepted recruit receives its task, the source agent's identity, and shared context in its first turn, even if the source agent retired.
 
 For example, with `maxAgents: 3`, agents `agent-1` through `agent-3` can all be active, even if some are waiting for new context. Once `agent-2` retires and the round drains, a queued request can bring in `agent-4`: three active agents, four total. Retirement alone never triggers recruitment. Neil never reuses an identity, and a recruit does not inherit anyone's inbox. Record handoffs on the board or in Git.
 
@@ -157,6 +160,8 @@ Open the printed run directory for `run.json` and the logs. `run.json` includes 
     board.jsonl              Claims, findings, and merge summaries
     identities.jsonl         Agent onboarding and retirement history
     messages.jsonl           Direct and team messages
+    message-deliveries.jsonl Messages included in each agent's turn prompt
+    message-acks.jsonl       Explicit acknowledgements from message recipients
     reviews.jsonl            Requests, decisions, and merge events
     recruit-requests.jsonl   Tasks queued for recruitment
     recruit-decisions.jsonl  Recruitment outcomes and any rejection reasons
@@ -193,13 +198,28 @@ While Neil is working, copy the printed run directory into a second terminal:
 
 Open the printed URL in a browser on the same machine. The server is read-only, binds only to loopback, and needs no internet connection, frontend build, or extra runtime dependencies. Stop it with Ctrl+C; Neil can keep running independently.
 
-The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. Messages show sender → recipient with a protocol pill (`a2a` for a direct message, `broadcast` for the team) and an ack pill. An ack here means the message was included in the recipient's next recorded turn (its read cursor passed the message); it is not an explicit confirmation from the agent. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to read its event and press Escape to close it. Team counts show active and total recorded identities at the selected time, regardless of the agent filter. An idle agent counts as active until its retirement marker, even in a completed replay. Older runs retain their original identities and filters; stable-agent runs without `agentLimitMode` still show a lifetime agent budget, and a legacy run without a finish marker may have an unknown state.
+The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. Messages show sender → recipient with a protocol pill (`a2a` for a direct message, `broadcast` for the team) and a receipt pill. `Pending` means the message was not yet delivered at the selected time. `Delivered` means it was handed off in the recipient's next recorded turn. `Acked` means the recipient explicitly acknowledged it with `neil msg ack <id>`; `Ack X/Y` counts explicit acknowledgements for a team broadcast. Delivery and acknowledgement times are read from durable logs, with a conservative cursor fallback for older runs. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to read its event and press Escape to close it. Team counts show active and total recorded identities at the selected time, regardless of the agent filter. An idle agent counts as active until its retirement marker, even in a completed replay. Older runs retain their original identities and filters; stable-agent runs without `agentLimitMode` still show a lifetime agent budget, and a legacy run without a finish marker may have an unknown state.
 
 The dashboard shows records, not agent thoughts or process liveness: an abruptly stopped run can leave a turn marked open. It shows the result branch at the completed point in the timeline, if one was published. It doesn't serve patch paths, prompts, adapter output, or repository files. Board entries, messages, and recruitment tasks may still contain sensitive local text, so don't forward the server or share its content indiscriminately.
 
+## Install into Pi and other harnesses
+
+Install `neil` on `PATH` first. Then run one command:
+
+```sh
+neil install
+```
+
+This installs:
+
+- the global Pi extension at `$PI_CODING_AGENT_DIR/extensions/neil.ts` (default `~/.pi/agent/extensions/neil.ts`), enabling `/neil` in every Pi session;
+- the portable Agent Skill at `~/.agents/skills/neil/SKILL.md`, falling back to `~/.pi/agent/skills/neil/SKILL.md` when the portable directory is not writable; also `~/.claude/skills/neil/SKILL.md` when `~/.claude` exists.
+
+Use `neil install pi` or `neil install skill` for one target, `--pi-dir` or `--skills-dir` to override paths, and `--force` to replace an existing unmanaged file. Managed files carry a marker and are updated safely on later installs; run `/reload` in an open Pi session after installing or updating. Harnesses that use Agent Skills can read `~/.agents/skills/neil/SKILL.md` directly or receive it via `--skills-dir` pointing at their skills root. The integration sources are [integrations/pi/neil.ts](integrations/pi/neil.ts) and [skills/neil/SKILL.md](skills/neil/SKILL.md).
+
 ## Run Neil from Pi
 
-This repository includes an optional [Pi extension](.pi/extensions/neil.ts). Build `./neil` from this repository, then start Pi here (or use `/reload` in an open, trusted project session). The extension uses `NEIL_BIN` if set, otherwise the local `./neil` or `neil` on `PATH`.
+After installing the Pi extension, use it in any Pi session. The extension uses `NEIL_BIN` if set, otherwise `./neil` if present in the current directory or `neil` on `PATH`.
 
 ```text
 /neil run /path/to/target-repo task.md neil.pi.example.json

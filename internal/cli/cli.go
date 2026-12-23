@@ -24,6 +24,9 @@ Runner:
   neil run <repo> <task.md> <config.json>
   neil dashboard <run-directory>
 
+Setup:
+  neil install [all|pi|skill] [--pi-dir <path>] [--skills-dir <path>] [--force]
+
 Board:
   neil board read
   neil board write <TYPE> <text> [--detail <file>] [--delegation <id>]
@@ -33,6 +36,7 @@ Board:
 Messages:
   neil msg send <agent-N|team> <text>
   neil msg inbox
+  neil msg ack <id>
 
 Work and lifecycle:
   neil claim <text> [--delegation <id>]
@@ -58,6 +62,7 @@ type runConfig struct {
 	PeerReview    *bool  `json:"peerReview"`
 	Checks        string `json:"checks"`
 	InitialAgents *int   `json:"initialAgents"`
+	MaxAgents     int    `json:"maxAgents"`
 }
 
 // Main dispatches an agent command. The executable handles run and dashboard.
@@ -109,7 +114,7 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		}
 		return fmt.Sprintf("claimed %s (expires %s)", note.Label, note.ExpiresAt), nil
 	case "recruit":
-		return w.recruit(args)
+		return w.recruit(args, config)
 	case "retire":
 		_, flags, err := parseOptions(args, "reason")
 		if err != nil {
@@ -339,6 +344,25 @@ func grepLimit(value string) int {
 func (w session) message(argv []string) (string, error) {
 	command, args := subcommand(argv)
 	switch command {
+	case "ack":
+		if !w.stable {
+			return "", errors.New("msg ack is available only in new runs with stable agent IDs")
+		}
+		pos, _, err := parseOptions(args)
+		if err != nil {
+			return "", err
+		}
+		if len(pos) != 1 {
+			return "", errors.New("msg ack requires <id>")
+		}
+		_, already, err := store.AckMessage(w.runDir, w.account, pos[0])
+		if err != nil {
+			return "", err
+		}
+		if already {
+			return "already acknowledged " + pos[0], nil
+		}
+		return "acknowledged " + pos[0], nil
 	case "send":
 		if err := w.assertActive(); err != nil {
 			return "", err
@@ -384,7 +408,7 @@ func (w session) message(argv []string) (string, error) {
 	}
 }
 
-func (w session) recruit(args []string) (string, error) {
+func (w session) recruit(args []string, config runConfig) (string, error) {
 	if !w.stable {
 		return "", errors.New("recruit is available only in new runs with an agent budget (maxAgents)")
 	}
@@ -392,12 +416,16 @@ func (w session) recruit(args []string) (string, error) {
 		return "", errors.New("recruit requires one concrete <task> (quote the task), or --status to check requests")
 	}
 	if args[0] == "--status" {
+		team, err := w.teamStatus(config)
+		if err != nil {
+			return "", err
+		}
 		requests, err := store.ReadRecruitRequests(w.runDir)
 		if err != nil {
 			return "", err
 		}
 		if len(requests) == 0 {
-			return "(no recruit requests)", nil
+			return team + "\n(no recruit requests)", nil
 		}
 		decisions, err := store.ReadRecruitDecisions(w.runDir)
 		if err != nil {
@@ -421,13 +449,31 @@ func (w session) recruit(args []string) (string, error) {
 			}
 			lines = append(lines, fmt.Sprintf("[%s %s] %s — %q", request.ID, request.Requester, status, request.Task))
 		}
-		return strings.Join(lines, "\n"), nil
+		return team + "\n" + strings.Join(lines, "\n"), nil
 	}
 	request, err := store.AppendRecruitRequest(w.runDir, w.account, args[0])
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("queued recruit request %s (not accepted yet); Neil decides after this round. Check with 'neil recruit --status'.", request.ID), nil
+}
+
+func (w session) teamStatus(config runConfig) (string, error) {
+	records, err := store.ReadIdentities(w.runDir)
+	if err != nil {
+		return "", err
+	}
+	active := 0
+	for _, identity := range store.LatestIdentityRecords(records) {
+		if store.ValidAgentID(identity.Account) && identity.Account == identity.Slot && identity.Status == "active" {
+			active++
+		}
+	}
+	if config.MaxAgents <= 0 {
+		return fmt.Sprintf("Team: %d active", active), nil
+	}
+	free := max(0, config.MaxAgents-active)
+	return fmt.Sprintf("Team: %d active / %d concurrent limit · %d free", active, config.MaxAgents, free), nil
 }
 
 func (w session) review(argv []string) (string, error) {

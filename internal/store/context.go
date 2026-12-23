@@ -118,6 +118,114 @@ func AppendMessage(dir string, msg Message) (Message, error) {
 	return msg, nil
 }
 
+// MessageReceipt records either a delivery into an agent's turn prompt or an
+// explicit acknowledgement by that agent. Both logs are append-only.
+type MessageReceipt struct {
+	Seq       int    `json:"seq"`
+	MessageID string `json:"messageId"`
+	Account   string `json:"account"`
+	CreatedAt string `json:"createdAt"`
+}
+
+func ReadMessageDeliveries(dir string) ([]MessageReceipt, error) {
+	return ReadJSONL[MessageReceipt](RunPaths(dir).MessageDeliveries)
+}
+
+func ReadMessageAcks(dir string) ([]MessageReceipt, error) {
+	return ReadJSONL[MessageReceipt](RunPaths(dir).MessageAcks)
+}
+
+// RecordMessageDeliveries durably records the messages included in a turn
+// prompt. Repeated deliveries of the same message to the same agent are
+// ignored so replay keeps the first recorded timestamp.
+func RecordMessageDeliveries(dir, account string, messages []Message) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	return WithLock(dir, "messages", func() error {
+		records, err := ReadMessageDeliveries(dir)
+		if err != nil {
+			return err
+		}
+		seen := make(map[string]bool, len(records))
+		seq := len(records)
+		for _, record := range records {
+			seen[record.MessageID+"\n"+record.Account] = true
+			if record.Seq > seq {
+				seq = record.Seq
+			}
+		}
+		for _, message := range messages {
+			if message.ID == "" || seen[message.ID+"\n"+account] {
+				continue
+			}
+			seq++
+			record := MessageReceipt{Seq: seq, MessageID: message.ID, Account: account, CreatedAt: timestamp(time.Now())}
+			if err := AppendJSONL(RunPaths(dir).MessageDeliveries, record); err != nil {
+				return err
+			}
+			seen[message.ID+"\n"+account] = true
+		}
+		return nil
+	})
+}
+
+// AckMessage records an explicit recipient acknowledgement. It requires an
+// active stable recipient and accepts direct messages or team broadcasts.
+// Repeating the same acknowledgement is idempotent.
+func AckMessage(dir, account, messageID string) (MessageReceipt, bool, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return MessageReceipt{}, false, fmt.Errorf("message ID is required")
+	}
+	var ack MessageReceipt
+	var already bool
+	err := WithLock(dir, "lifecycle", func() error {
+		if err := activeAgent(dir, account); err != nil {
+			return err
+		}
+		return WithLock(dir, "messages", func() error {
+			messages, err := ReadMessages(dir)
+			if err != nil {
+				return err
+			}
+			var message *Message
+			for i := range messages {
+				if messages[i].ID == messageID {
+					message = &messages[i]
+					break
+				}
+			}
+			if message == nil {
+				return fmt.Errorf("unknown message %q; see 'neil msg inbox' for IDs", messageID)
+			}
+			if message.FromAccount == account {
+				return fmt.Errorf("cannot acknowledge your own message %s", messageID)
+			}
+			if message.To != "team" && message.To != account {
+				return fmt.Errorf("message %s is addressed to %s, not %s", messageID, message.To, account)
+			}
+			acks, err := ReadMessageAcks(dir)
+			if err != nil {
+				return err
+			}
+			seq := 0
+			for _, existing := range acks {
+				if existing.Seq > seq {
+					seq = existing.Seq
+				}
+				if existing.MessageID == messageID && existing.Account == account {
+					ack, already = existing, true
+					return nil
+				}
+			}
+			ack = MessageReceipt{Seq: seq + 1, MessageID: messageID, Account: account, CreatedAt: timestamp(time.Now())}
+			return AppendJSONL(RunPaths(dir).MessageAcks, ack)
+		})
+	})
+	return ack, already, err
+}
+
 func RenderMessages(messages []Message) string {
 	if len(messages) == 0 {
 		return "(no messages)"

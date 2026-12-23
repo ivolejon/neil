@@ -10,6 +10,7 @@ import (
 	"github.com/ivolejon/neil/internal/cli"
 	"github.com/ivolejon/neil/internal/dashboard"
 	"github.com/ivolejon/neil/internal/dashboard/webassets"
+	"github.com/ivolejon/neil/internal/harness"
 	"github.com/ivolejon/neil/internal/runner"
 )
 
@@ -35,6 +36,12 @@ func execute(args []string) int {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			err = runner.Run(ctx, args[1:], os.Stdout, executable)
+		}
+	case len(args) > 0 && args[0] == "install":
+		var result string
+		result, err = harness.Install(args[1:], os.Getenv)
+		if err == nil && result != "" {
+			fmt.Println(result)
 		}
 	case len(args) > 0 && args[0] == "dashboard":
 		const usage = "Usage: neil dashboard <run-directory>"

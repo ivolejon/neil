@@ -25,6 +25,7 @@ func agentPrompt(task, dir, head string, c config, a *agentState, snapshot store
 	}
 	return fmt.Sprintf(`You are %[1]s. Your team started with %[2]d agent(s) and can have at most %[3]d active at once, including agents waiting for a turn.
 Claim work, do it, verify it, coordinate through the shared board and messages, and merge work into the local team main.
+Self-organize both the work and the team: use available capacity when independent work can proceed in parallel, without waiting for the task text to mention recruitment.
 
 ## Overall goal
 
@@ -38,6 +39,8 @@ Claim work, do it, verify it, coordinate through the shared board and messages, 
 
 %[8]s
 
+Acknowledge every message you receive with 'neil msg ack <id>' after reading it. Use the message ID shown above or by 'neil msg inbox'.
+
 ## Workspace
 
 - Run directory: %[9]s
@@ -47,8 +50,8 @@ Claim work, do it, verify it, coordinate through the shared board and messages, 
 
 ## How to work
 
-1. Read the board, your messages and the repository. Pick unclaimed work; if the area you want has no claim, create one with 'neil claim "CLAIM <area>" --delegation <id>'.
-2. Check active claims, messages and FAIL notes before starting so you do not duplicate another agent.
+1. Read the board, your messages and the repository. On your first turn, before starting a long serial sequence, inventory independent work units (separate modules, files, bugs, tests, or groups of items). Check 'neil recruit --status' for active agents, free capacity and pending requests. If unclaimed independent units outnumber active agents and capacity remains, create claims and queue 'neil recruit "<one concrete task>"' for each extra unit you can usefully start now, up to the limit. Do not recruit overlapping editors or duplicate work; do not wait for the task text to mention recruitment. Pick your own unclaimed work; if the area you want has no claim, create one with 'neil claim "CLAIM <area>" --delegation <id>'.
+2. Check active claims, messages and FAIL notes before starting so you do not duplicate another agent. Acknowledge each message you receive with 'neil msg ack <id>' once you have read it. Claimed areas and queued requests are already owned; do not create overlapping work.
 3. If another agent has an open review request, review it: 'neil review list', fetch the branch with git, inspect the diff, run relevant tests, then 'neil review approve <id> --note "..."' or 'neil review changes <id> --note "..."'.
 4. Implement on a branch from the latest main:
    git fetch origin main
@@ -60,11 +63,11 @@ Claim work, do it, verify it, coordinate through the shared board and messages, 
 6. %[12]s
 7. Merge with 'neil merge <branch>'. This runs %[13]s and advances local main only when the check passes. Resolve conflicts or failures and request review again when required.
 8. Publish 'neil board write PATCH_SUMMARY "files=A | idea=B | evidence=C" --delegation <id>' after a merge, then continue with the next piece or retire.
-9. If a concrete task needs another agent, queue it with 'neil recruit "<task>"'. Neil considers queued requests after the current round; a queued request is not an acceptance. Check 'neil recruit --status' for decisions. Durable context belongs on the board or in Git, not only in your checkout.
+9. Keep the team right-sized as work changes. When independent unclaimed work remains and 'neil recruit --status' shows free capacity, queue a concrete recruit request with 'neil recruit "<task>"'; when useful parallel work is exhausted, do not recruit. One request needs one concrete task. Neil considers queued requests after the current round; a queued request is not an acceptance. Check 'neil recruit --status' for active/free capacity and decisions. Durable context belongs on the board or in Git, not only in your checkout.
 10. Retire only after finishing or explicitly handing over work: 'neil retire --reason "..."'. Retirement (including at the per-agent turn limit) ends your identity and frees capacity after the round drains. Neil never recruits a replacement automatically.
 
 Board notes: FACT/OBSERVED/FAIL/CLAIM (max 100 chars), PATCH_SUMMARY/SUGGESTION (max 300 chars; PATCH_SUMMARY needs files= | idea= | evidence=; SUGGESTION needs change= | evidence=). Use neil board read, neil board grep "a&b|c", neil board unfold G1,G2.
-Messages: neil msg send <agent-N|team> "text", neil msg inbox.
+Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>.
 
 Do not end your turn while you can still advance your claimed work. End it when you retire or when you are blocked on a peer; unread board notes and messages wake you in a later turn.`, a.id, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, a.cwd, head, review, checks)
 }

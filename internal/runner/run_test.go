@@ -862,3 +862,54 @@ command -v neil
 		})
 	}
 }
+
+func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
+	f := setup(t)
+	dir := f.runOK(`:`, map[string]any{"peerReview": false, "maxAgents": 4})
+	prompt := read(t, dir, "turns/agent-1/t1/prompt.md")
+	contains(t, prompt,
+		"Self-organize both the work and the team",
+		"without waiting for the task text to mention recruitment",
+		"inventory independent work units",
+		"neil recruit --status",
+		"free capacity",
+		"Keep the team right-sized as work changes",
+	)
+}
+
+func TestTurnRecordsMessageDeliveryAndAgentAck(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(`
+case "$NEIL_AGENT" in
+  agent-1)
+    while [ ! -e "$NEIL_RUN/agent2-ready" ]; do sleep 0.02; done
+    neil msg send agent-2 "check the greeting"
+    neil retire --reason "handed off"
+    ;;
+  agent-2)
+    n=$(cat "$NEIL_RUN/agent2-turns" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    printf '%s\n' "$n" > "$NEIL_RUN/agent2-turns"
+    if [ "$n" -eq 1 ]; then
+      touch "$NEIL_RUN/agent2-ready"
+    else
+      neil msg ack M1 > "$NEIL_RUN/ack-reply"
+      neil retire --reason "acknowledged"
+    fi
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{"maxAgents": 2})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	deliveries, err := store.ReadMessageDeliveries(dir)
+	if err != nil || len(deliveries) != 1 || deliveries[0].MessageID != "M1" || deliveries[0].Account != "agent-2" || deliveries[0].CreatedAt == "" {
+		t.Fatalf("unexpected deliveries: %+v, %v", deliveries, err)
+	}
+	acks, err := store.ReadMessageAcks(dir)
+	if err != nil || len(acks) != 1 || acks[0].MessageID != "M1" || acks[0].Account != "agent-2" || acks[0].CreatedAt == "" {
+		t.Fatalf("unexpected acks: %+v, %v", acks, err)
+	}
+	contains(t, read(t, dir, "ack-reply"), "acknowledged M1")
+	contains(t, read(t, dir, "turns/agent-2/t2/prompt.md"), "[M1 agent-1 -> agent-2] check the greeting", "neil msg ack <id>")
+}

@@ -131,6 +131,9 @@ func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir,
 		return err
 	}
 	prompt := agentPrompt(task, dir, head, c, a, snapshot)
+	if err := store.RecordMessageDeliveries(dir, a.id, snapshot.Messages); err != nil {
+		return fmt.Errorf("record message deliveries for %s: %w", a.id, err)
+	}
 	startedAt := time.Now()
 	turnFile := filepath.Join(turnDir, "turn.json")
 	record := struct {

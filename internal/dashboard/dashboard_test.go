@@ -332,13 +332,13 @@ func TestMessageRouteProtocolAndAckProjection(t *testing.T) {
 		t.Fatalf("events: %+v", s.Events)
 	}
 	direct, broadcast, pending := s.Events[0], s.Events[1], s.Events[2]
-	if direct.MessageID != "M1" || direct.To != "agent-2" || direct.Protocol != "a2a" || len(direct.Acks) != 1 || direct.Acks[0].Account != "agent-2" || direct.Acks[0].At == nil || direct.Acks[0].At.Format(time.RFC3339) != "2026-02-01T10:00:05Z" {
+	if direct.MessageID != "M1" || direct.To != "agent-2" || direct.Protocol != "a2a" || len(direct.Acks) != 1 || direct.Acks[0].Account != "agent-2" || direct.Acks[0].DeliveredAt == nil || direct.Acks[0].DeliveredAt.Format(time.RFC3339) != "2026-02-01T10:00:05Z" || direct.Acks[0].AckedAt != nil {
 		t.Errorf("direct message projection: %+v", direct)
 	}
-	if broadcast.MessageID != "M2" || broadcast.To != "team" || broadcast.Protocol != "broadcast" || len(broadcast.Acks) != 1 || broadcast.Acks[0].Account != "agent-2" || broadcast.Acks[0].At == nil || broadcast.Acks[0].At.Format(time.RFC3339) != "2026-02-01T10:00:05Z" {
+	if broadcast.MessageID != "M2" || broadcast.To != "team" || broadcast.Protocol != "broadcast" || len(broadcast.Acks) != 1 || broadcast.Acks[0].Account != "agent-2" || broadcast.Acks[0].DeliveredAt == nil || broadcast.Acks[0].DeliveredAt.Format(time.RFC3339) != "2026-02-01T10:00:05Z" || broadcast.Acks[0].AckedAt != nil {
 		t.Errorf("broadcast message projection: %+v", broadcast)
 	}
-	if pending.MessageID != "M3" || pending.Protocol != "a2a" || len(pending.Acks) != 1 || pending.Acks[0].Account != "agent-1" || pending.Acks[0].At != nil {
+	if pending.MessageID != "M3" || pending.Protocol != "a2a" || len(pending.Acks) != 1 || pending.Acks[0].Account != "agent-1" || pending.Acks[0].DeliveredAt != nil || pending.Acks[0].AckedAt != nil {
 		t.Errorf("pending message projection: %+v", pending)
 	}
 	b, err := json.Marshal(s)
@@ -350,5 +350,40 @@ func TestMessageRouteProtocolAndAckProjection(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("missing %s in %s", want, b)
 		}
+	}
+}
+
+func TestRecordedMessageDeliveriesAndAcksProjectExactTimes(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "run.json", `{"base":"abc123","initialAgents":2,"maxAgents":4,"agentsUsed":2,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:12Z"}`)
+	publish(t, dir, "shared/identities.jsonl", `{"slot":"agent-1","account":"agent-1","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+{"slot":"agent-2","account":"agent-2","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+`)
+	publish(t, dir, "shared/messages.jsonl", `{"seq":1,"id":"M1","from":"agent-1","fromAccount":"agent-1","to":"agent-2","text":"Direct request","createdAt":"2026-02-01T10:00:01Z"}
+{"seq":2,"id":"M2","from":"agent-1","fromAccount":"agent-1","to":"team","text":"Team update","createdAt":"2026-02-01T10:00:02Z"}
+`)
+	publish(t, dir, "shared/message-deliveries.jsonl", `{"seq":1,"messageId":"M1","account":"agent-2","createdAt":"2026-02-01T10:00:07Z"}
+{"seq":2,"messageId":"M2","account":"agent-2","createdAt":"2026-02-01T10:00:08Z"}
+{"seq":3,"messageId":"M1","account":"agent-2","createdAt":"2026-02-01T10:00:10Z"}
+`)
+	publish(t, dir, "shared/message-acks.jsonl", `{"seq":1,"messageId":"M1","account":"agent-2","createdAt":"2026-02-01T10:00:09Z"}
+`)
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Events) != 2 {
+		t.Fatalf("events: %+v", s.Events)
+	}
+	direct, broadcast := s.Events[0], s.Events[1]
+	if len(direct.Acks) != 1 || direct.Acks[0].Account != "agent-2" || direct.Acks[0].DeliveredAt == nil || direct.Acks[0].DeliveredAt.Format(time.RFC3339) != "2026-02-01T10:00:07Z" || direct.Acks[0].AckedAt == nil || direct.Acks[0].AckedAt.Format(time.RFC3339) != "2026-02-01T10:00:09Z" {
+		t.Errorf("recorded direct delivery/ack: %+v", direct)
+	}
+	if len(broadcast.Acks) != 1 || broadcast.Acks[0].Account != "agent-2" || broadcast.Acks[0].DeliveredAt == nil || broadcast.Acks[0].DeliveredAt.Format(time.RFC3339) != "2026-02-01T10:00:08Z" || broadcast.Acks[0].AckedAt != nil {
+		t.Errorf("recorded broadcast delivery/ack: %+v", broadcast)
+	}
+	b, err := json.Marshal(s)
+	if err != nil || !strings.Contains(string(b), `"deliveredAt"`) || !strings.Contains(string(b), `"ackedAt"`) {
+		t.Errorf("receipt fields missing: %s (%v)", b, err)
 	}
 }

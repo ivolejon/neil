@@ -62,22 +62,24 @@ test('a result branch is shown only in the completed replay state', () => {
   assert.equal(statusText({ ...run, resultBranch: undefined }, 40), 'Run completed');
 });
 
-test('message ack pills follow recipient delivery at the replay point', () => {
+test('message pills distinguish pending, delivered and explicitly acked receipts', () => {
   const summary = (event, position) => ({ ...vm.runInContext('ackSummary', context)(event, position) });
   const later = Date.UTC(2026, 1, 1, 10, 0, 5);
   const direct = {
     protocol: 'a2a', to: 'agent-2',
-    acks: [{ account: 'agent-2', at: later }],
+    acks: [{ account: 'agent-2', deliveredAt: later }],
   };
-  assert.deepEqual(summary(direct, later - 1), { state: 'pending', text: 'Pending ack' });
-  assert.deepEqual(summary(direct, later), { state: 'acked', text: 'Acked' });
-  assert.deepEqual(summary({ ...direct, acks: [{ account: 'agent-2' }] }, later), { state: 'pending', text: 'Pending ack' });
+  assert.deepEqual(summary(direct, later - 1), { state: 'pending', text: 'Pending' });
+  assert.deepEqual(summary(direct, later), { state: 'delivered', text: 'Delivered' });
+  assert.deepEqual(summary({ ...direct, acks: [{ account: 'agent-2', deliveredAt: later, ackedAt: later + 1000 }] }, later), { state: 'delivered', text: 'Delivered' });
+  assert.deepEqual(summary({ ...direct, acks: [{ account: 'agent-2', deliveredAt: later, ackedAt: later + 1000 }] }, later + 1000), { state: 'acked', text: 'Acked' });
+  assert.deepEqual(summary({ ...direct, acks: [{ account: 'agent-2' }] }, later), { state: 'pending', text: 'Pending' });
   const team = {
     protocol: 'broadcast', to: 'team',
-    acks: [{ account: 'agent-1', at: later }, { account: 'agent-2' }],
+    acks: [{ account: 'agent-1', deliveredAt: later, ackedAt: later }, { account: 'agent-2', deliveredAt: later }],
   };
   assert.deepEqual(summary(team, later), { state: 'partial', text: 'Ack 1/2' });
-  assert.deepEqual(summary({ ...team, acks: [{ account: 'agent-1', at: later }] }, later), { state: 'acked', text: 'Ack 1/1' });
-  assert.deepEqual(summary({ ...team, acks: [{ account: 'agent-1' }, { account: 'agent-2' }] }, later), { state: 'pending', text: 'Ack 0/2' });
+  assert.deepEqual(summary({ ...team, acks: [{ account: 'agent-1', deliveredAt: later, ackedAt: later }, { account: 'agent-2', deliveredAt: later, ackedAt: later }] }, later), { state: 'acked', text: 'Ack 2/2' });
+  assert.deepEqual(summary({ ...team, acks: [{ account: 'agent-1', deliveredAt: later }, { account: 'agent-2' }] }, later), { state: 'pending', text: 'Ack 0/2' });
   assert.deepEqual(summary({ ...team, acks: [] }, later), { state: 'none', text: 'No recipients' });
 });

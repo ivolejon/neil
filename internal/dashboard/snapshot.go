@@ -72,8 +72,9 @@ type event struct {
 }
 
 type eventAck struct {
-	Account string     `json:"account"`
-	At      *time.Time `json:"at,omitempty"`
+	Account     string     `json:"account"`
+	DeliveredAt *time.Time `json:"deliveredAt,omitempty"`
+	AckedAt     *time.Time `json:"ackedAt,omitempty"`
 }
 
 // runFiles only receives fixed artifact paths and runner-generated directory
@@ -368,6 +369,14 @@ func (r runFiles) collectEvents(s *snapshot) error {
 	if err != nil {
 		return err
 	}
+	deliveries, err := r.messageReceipts("message-deliveries.jsonl")
+	if err != nil {
+		return err
+	}
+	acks, err := r.messageReceipts("message-acks.jsonl")
+	if err != nil {
+		return err
+	}
 	if err := readLog(r, "messages.jsonl", func(m struct {
 		Seq                       int
 		ID, From, FromAccount, To string
@@ -384,13 +393,14 @@ func (r runFiles) collectEvents(s *snapshot) error {
 			MessageID: m.ID, To: m.To, Protocol: protocol,
 		}
 		if m.To != "team" {
-			e.Acks = []eventAck{{Account: m.To, At: deliveryAt(s, cursors, m.To, "", m.Seq, created)}}
+			turnAccount := m.To
+			if s.InitialAgents == nil {
+				turnAccount = ""
+			}
+			e.Acks = []eventAck{messageAckFor(s, cursors, deliveries, acks, m.To, m.To, turnAccount, m.ID, m.Seq, created)}
 		} else {
 			for _, recipient := range teamRecipients(s, m.FromAccount, created) {
-				e.Acks = append(e.Acks, eventAck{
-					Account: recipient.Account,
-					At:      deliveryAt(s, cursors, recipient.Slot, recipient.Account, m.Seq, created),
-				})
+				e.Acks = append(e.Acks, messageAckFor(s, cursors, deliveries, acks, recipient.Slot, recipient.Account, recipient.Account, m.ID, m.Seq, created))
 			}
 		}
 		s.Events = append(s.Events, e)
@@ -466,10 +476,49 @@ func teamRecipients(s *snapshot, fromAccount string, at time.Time) []identity {
 	return recipients
 }
 
-// deliveryAt reports the first recorded turn start that could have included a
-// message for this recipient. It is intentionally conservative: without a
-// cursor advanced past the message and a later recorded turn, the recipient has
-// not acknowledged reading it.
+func (r runFiles) messageReceipts(name string) (map[string]time.Time, error) {
+	receipts := make(map[string]time.Time)
+	err := readLog(r, name, func(record struct {
+		MessageID, Account string
+		CreatedAt          time.Time
+	}) {
+		if record.MessageID == "" || record.Account == "" || record.CreatedAt.IsZero() {
+			return
+		}
+		key := record.MessageID + "\n" + record.Account
+		at := record.CreatedAt.UTC()
+		if earlier, ok := receipts[key]; !ok || at.Before(earlier) {
+			receipts[key] = at
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return receipts, nil
+}
+
+func messageAckFor(s *snapshot, cursors map[string]int, deliveries, acks map[string]time.Time, slot, account, turnAccount, messageID string, seq int, created time.Time) eventAck {
+	ack := eventAck{Account: account}
+	key := messageID + "\n" + account
+	if messageID != "" {
+		if at, ok := deliveries[key]; ok {
+			t := at
+			ack.DeliveredAt = &t
+		}
+		if at, ok := acks[key]; ok {
+			t := at
+			ack.AckedAt = &t
+		}
+	}
+	if ack.DeliveredAt == nil {
+		ack.DeliveredAt = deliveryAt(s, cursors, slot, turnAccount, seq, created)
+	}
+	return ack
+}
+
+// deliveryAt is the legacy fallback for runs recorded before durable message
+// delivery logs were added. It is conservative: without a cursor advanced past
+// the message and a later recorded turn, delivery is not inferred.
 func deliveryAt(s *snapshot, cursors map[string]int, slot, account string, seq int, created time.Time) *time.Time {
 	if slot == "" || cursors[slot] < seq {
 		return nil
