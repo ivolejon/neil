@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -12,7 +13,7 @@ import (
 // All four top-level objects are optional and unknown fields are rejected so a
 // typo cannot silently disable a hook.
 
-var runtimeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var runtimeNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
 var runtimeEventKinds = map[string]bool{
 	"run": true, "turn": true, "board": true, "message": true,
@@ -125,12 +126,12 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 		}
 	}
 
+	seen := make(map[string]bool)
 	if v, present := fields["skills"]; present && v != nil {
 		entries, ok := v.([]any)
 		if !ok {
 			return skills, hooks, budget, wake, fmt.Errorf("skills must be an array")
 		}
-		seen := make(map[string]bool)
 		for i, raw := range entries {
 			path := fmt.Sprintf("skills[%d]", i)
 			obj, ok := raw.(map[string]any)
@@ -157,7 +158,6 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 		if !ok {
 			return skills, hooks, budget, wake, fmt.Errorf("hooks must be an array")
 		}
-		seen := make(map[string]bool)
 		for i, raw := range entries {
 			path := fmt.Sprintf("hooks[%d]", i)
 			obj, ok := raw.(map[string]any)
@@ -182,11 +182,23 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 	return skills, hooks, budget, wake, nil
 }
 
+// validateRuntimeName keeps skill and hook identities in their own lowercase
+// namespace: a name cannot match an agent-N identity or the system identity.
+func validateRuntimeName(name string) error {
+	if name == "system" || strings.HasPrefix(name, "agent-") || !runtimeNamePattern.MatchString(name) {
+		return fmt.Errorf("must match %s and must not imitate an agent or system identity", runtimeNamePattern)
+	}
+	return nil
+}
+
 func parseSkillEntry(obj map[string]any, path string, budget budgetConfig, seen map[string]bool) (skillConfig, error) {
 	entry := skillConfig{Timeout: budget.Timeout, MaxOutputBytes: budget.MaxOutputBytes}
 	name, ok := obj["name"].(string)
-	if !ok || !runtimeNamePattern.MatchString(name) {
+	if !ok {
 		return entry, fmt.Errorf("%s.name must match %s", path, runtimeNamePattern)
+	}
+	if err := validateRuntimeName(name); err != nil {
+		return entry, fmt.Errorf("%s.name %w", path, err)
 	}
 	if seen[name] {
 		return entry, fmt.Errorf("%s.name %q is duplicated", path, name)
@@ -228,8 +240,11 @@ func parseSkillEntry(obj map[string]any, path string, budget budgetConfig, seen 
 func parseHookEntry(obj map[string]any, path string, budget budgetConfig, seen map[string]bool) (hookConfig, error) {
 	entry := hookConfig{Timeout: budget.Timeout, MaxOutputBytes: budget.MaxOutputBytes}
 	name, ok := obj["name"].(string)
-	if !ok || !runtimeNamePattern.MatchString(name) {
+	if !ok {
 		return entry, fmt.Errorf("%s.name must match %s", path, runtimeNamePattern)
+	}
+	if err := validateRuntimeName(name); err != nil {
+		return entry, fmt.Errorf("%s.name %w", path, err)
 	}
 	if seen[name] {
 		return entry, fmt.Errorf("%s.name %q is duplicated", path, name)

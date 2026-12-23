@@ -65,6 +65,7 @@ type agentState struct {
 type roster struct {
 	agents          []*agentState
 	requestsHandled int
+	turns           *turnRegistry
 }
 
 func writeJSON(path string, value any) error {
@@ -113,7 +114,7 @@ func mainHead(ctx context.Context, team string) (string, error) {
 	return strings.TrimSpace(head), err
 }
 
-func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir, team, bin, task string) error {
+func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir, team, bin, task string, turns *turnRegistry) error {
 	turn := a.turns + 1
 	turnDir := filepath.Join(dir, "turns", a.id, fmt.Sprintf("t%d", turn))
 	if err := os.MkdirAll(turnDir, 0700); err != nil {
@@ -149,15 +150,34 @@ func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir,
 	if err := writeJSON(turnFile, record); err != nil {
 		return err
 	}
+	turnCtx, cancelTurn := context.WithCancelCause(ctx)
+	defer cancelTurn(nil)
+	unregister := turns.register(a.id, cancelTurn)
+	defer unregister()
+	emit := func(typ string, payload any) error {
+		if _, err := store.AppendEvent(dir, store.AgentActor(a.id), typ, payload); err != nil {
+			return fmt.Errorf("record %s event for %s: %w", typ, a.id, err)
+		}
+		return nil
+	}
+	if err := emit("turn.started", map[string]any{"turn": turn}); err != nil {
+		return err
+	}
 	p.log("Starting %s turn %d\n", a.id, turn)
-	failure := runAdapter(ctx, c.Agent, c.Timeout, a.cwd, dir, bin, a.id, prompt, turnDir)
+	failure := runAdapter(turnCtx, c.Agent, c.Timeout, a.cwd, dir, bin, a.id, prompt, turnDir)
 	a.turns = turn
 	record.Status, record.DurationMs = "completed", time.Since(startedAt).Milliseconds()
-	if failure != nil {
+	if failure != nil && (errors.Is(failure, errTurnStopped) || errors.Is(context.Cause(turnCtx), errTurnStopped)) {
+		// A stop_turn action ended this turn early. It is a graceful stop,
+		// not a run failure, and the turn still counts against the budget.
+		record.Status = "stopped"
+		failure = nil
+	} else if failure != nil {
 		message := failure.Error()
 		record.Status, record.Error = "failed", &message
 	}
-	return errors.Join(failure, writeJSON(turnFile, record))
+	eventErr := emit("turn.finished", map[string]any{"turn": turn, "status": record.Status, "durationMs": record.DurationMs})
+	return errors.Join(failure, eventErr, writeJSON(turnFile, record))
 }
 
 // finishTurn runs only after the round has drained and the turn was recorded
@@ -270,7 +290,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			go func() {
 				err := wait(ctx, delay)
 				if err == nil {
-					err = executeTurn(ctx, p, c, agent, dir, team, bin, task)
+					err = executeTurn(ctx, p, c, agent, dir, team, bin, task, r.turns)
 				}
 				outcomes <- turnOutcome{agent: agent, err: err}
 			}()
@@ -460,6 +480,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if err := writeJSON(runFile, record); err != nil {
 		return err
 	}
+	runStarted := false
 	// Close the lifecycle on setup failure. Once finalization has set
 	// FinishedAt, do not overwrite its metrics or artifact outcomes.
 	defer func() {
@@ -470,6 +491,11 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 				result = errors.Join(result, fmt.Errorf("persist failed run status: %w", err))
 			}
 		}
+		if runStarted && record.FinishedAt != "" {
+			if _, err := store.AppendEvent(dir, store.SystemActor(), "run.finished", map[string]any{"status": record.Status}); err != nil {
+				result = errors.Join(result, fmt.Errorf("record run.finished event: %w", err))
+			}
+		}
 	}()
 	p := progress{out: out}
 	p.log("Run directory: %s\nBase commit: %s\n", dir, base)
@@ -477,6 +503,12 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if err != nil {
 		return err
 	}
+	if _, err := store.AppendEvent(dir, store.SystemActor(), "run.started", map[string]any{
+		"base": base, "maxAgents": c.MaxAgents, "initialAgents": c.InitialAgents, "peerReview": c.PeerReview,
+	}); err != nil {
+		return fmt.Errorf("record run.started event: %w", err)
+	}
+	runStarted = true
 	if err := setupTeam(ctx, dir, paths.TeamGit, repo, base); err != nil {
 		return err
 	}
@@ -490,15 +522,31 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if err := os.Symlink(executable, filepath.Join(paths.Bin, "neil")); err != nil {
 		return err
 	}
-	var team roster
+	team := roster{turns: newTurnRegistry()}
 	var runErr error
 	for range c.InitialAgents {
 		if _, runErr = team.onboard(ctx, dir, paths.TeamGit, nil); runErr != nil {
 			break
 		}
 	}
+	var skillCancel context.CancelFunc
+	var skillWG sync.WaitGroup
+	if runErr == nil && c.skillsEnabled() {
+		skillCtx, cancel := context.WithCancel(ctx)
+		skillCancel = cancel
+		rt := newSkillRuntime(c, dir, repo, &p, team.turns)
+		skillWG.Add(1)
+		go func() {
+			defer skillWG.Done()
+			rt.run(skillCtx)
+		}()
+	}
 	if runErr == nil {
 		runErr = team.runRounds(ctx, &p, c, dir, paths.TeamGit, paths.Bin, task)
+	}
+	if skillCancel != nil {
+		skillCancel()
+		skillWG.Wait()
 	}
 	if runErr == nil {
 		runErr = context.Cause(ctx)
