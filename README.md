@@ -162,7 +162,7 @@ Migrating an old config? Remove `workers`, set `maxAgents` if you want a limit o
 New runs write `shared/events.jsonl` as an atomic, append-only index of what happened. Each line is one JSON object with a contiguous `seq` starting at 1, an UTC `at` timestamp (`2006-01-02T15:04:05.000Z`), an `actor`, a `type`, and a bounded flat `payload`:
 
 ```json
-{"seq":7,"at":"2026-02-01T10:00:08.000Z","actor":{"kind":"skill","id":"skill:audit"},"type":"action.applied","payload":{"action":"board_note","label":"G4"}}
+{"seq":7,"at":"2026-02-01T10:00:08.000Z","actor":{"kind":"skill","id":"skill:audit"},"type":"action.applied","payload":{"action":"board_note","target":"G4"}}
 ```
 
 - **Actors and identity safety.** `actor.kind` is `agent`, `system`, or `skill`. Agent actors require a canonical `agent-N` ID; `system` is the fixed `{"kind":"system","id":"system"}` identity; skills live in `skill:<name>` with a lowercase name (`[a-z0-9][a-z0-9._-]{0,31}`) that cannot be `system` or start with `agent-`. System and skill identities can never present themselves as an ordinary agent.
@@ -205,7 +205,7 @@ When a hook or skill fires, it receives one JSON object on stdin. `tick` is true
 {"hook":"audit","actor":{"kind":"skill","id":"skill:audit"},"tick":false,"events":[{"seq":5,"at":"2026-02-01T10:00:06.000Z","actor":{"kind":"agent","id":"agent-1"},"type":"board.note","payload":{"label":"G3","noteType":"FACT"}}]}
 ```
 
-The hook prints zero or more JSON Lines actions on stdout. Each line is one strict JSON object; unknown fields (including `actor`, `slot`, `account`, `from`, `as`), trailing data, lines over 16 KiB, and payloads over 64 actions are rejected. Invalid output is logged and recorded as `action.rejected`, but never stops the run.
+The hook prints zero or more JSON Lines actions on stdout. Each line is one strict JSON object; unknown fields (including `actor`, `slot`, `account`, `from`, `as`), trailing data, lines over 16 KiB are rejected, and action lines beyond 64 are ignored and logged. Invalid output is logged and recorded as `action.rejected`, but never stops the run.
 
 | `action` | Allowed fields | Notes |
 | --- | --- | --- |
