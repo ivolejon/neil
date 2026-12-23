@@ -1,8 +1,8 @@
-# Task: port Bassino from Node.js to Go
+# Task: port Bassino from Node.js to Go as the `neil` project
 
 Port the current JavaScript implementation of Bassino to Go in this repository
-checkout. The existing JavaScript implementation and tests are the behavioral
-spec. Add the Go implementation alongside them; do not delete or modify the
+checkout. The new Go project is named `neil`. The existing JavaScript
+implementation and tests are the behavioral spec. Add the Go implementation alongside them; do not delete or modify the
 existing JS files (`run.mjs`, `lib/`, `bin/`, `*.test.mjs`), `README.md`,
 `HANDOFF.md`, `docs/`, `package.json`, `bassino.pi.example.json` or
 `bassino.go-rewrite.example.json` during this pass. We will reconcile and
@@ -23,36 +23,47 @@ remove the JS tree after reviewing the Go patch.
   `shared/locks/`, `shared/team.git/`, `workers/<slot>/checkout/`,
   `turns/<slot>/g<generation>-t<turn>/` and `implementation.patch`.
 - Standard library only unless a dependency is clearly necessary. Keep the
-  single-binary goal: one `bassino` binary is both the runner and the worker CLI.
+  single-binary goal: one `neil` binary is both the runner and the worker CLI.
+
+## Project identity
+
+- Go module: `github.com/ivolejon/neil` at the repository root (`go.mod`).
+- Binary and CLI: `neil`, built from `./cmd/neil` with `go build ./...` or
+  `go build -o neil ./cmd/neil`.
+- Worker environment variables: `NEIL_RUN`, `NEIL_SLOT` and `NEIL_ACCOUNT`.
+- Add `neil.pi.example.json` with the same fields as
+  `bassino.pi.example.json`.
+- The Go code lives in `cmd/neil` and `internal/...`; the existing JS files
+  stay where they are.
 
 ## Command surface
 
 The Go binary must support:
 
 ```text
-bassino run <repo> <task.md> <config.json>
-bassino board read
-bassino board write <TYPE> <text> [--detail <file>] [--delegation <id>]
-bassino board grep [words] [--types TYPE|TYPE] [--limit <n>]
-bassino board unfold <G1,G2>
-bassino msg send <slot|team> <text>
-bassino msg inbox
-bassino claim <text> [--delegation <id>]
-bassino retire [--reason <text>]
-bassino review request <branch> [--note <text>]
-bassino review list
-bassino review show <id>
-bassino review approve <id> [--note <text>]
-bassino review changes <id> --note <text>
-bassino merge <branch>
-bassino --help
+neil run <repo> <task.md> <config.json>
+neil board read
+neil board write <TYPE> <text> [--detail <file>] [--delegation <id>]
+neil board grep [words] [--types TYPE|TYPE] [--limit <n>]
+neil board unfold <G1,G2>
+neil msg send <slot|team> <text>
+neil msg inbox
+neil claim <text> [--delegation <id>]
+neil retire [--reason <text>]
+neil review request <branch> [--note <text>]
+neil review list
+neil review show <id>
+neil review approve <id> [--note <text>]
+neil review changes <id> --note <text>
+neil merge <branch>
+neil --help
 ```
 
-Worker commands read `BASSINO_RUN`, `BASSINO_SLOT` and `BASSINO_ACCOUNT` from
-the environment. The runner sets those variables, sets `PWD` to the worker
-checkout, strips inherited `GIT_*` variables and makes `bassino` available on
-the worker `PATH` (the same binary is fine, for example through a symlink or
-PATH entry).
+Worker commands read `NEIL_RUN`, `NEIL_SLOT` and `NEIL_ACCOUNT` from the
+environment. The runner sets those variables, sets `PWD` to the worker
+checkout, strips inherited `GIT_*` variables and makes `neil` available on the
+worker `PATH` (the same binary is fine, for example through a symlink or PATH
+entry).
 
 ## Behavior to port
 

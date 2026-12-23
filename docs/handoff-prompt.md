@@ -10,6 +10,9 @@ First read HANDOFF.md, README.md, docs/self-organization.md and
 docs/go-rewrite-task.md.
 
 Context:
+- The new Go project must be named `neil`: Go module `github.com/ivolejon/neil`,
+  binary and CLI `neil`, and worker environment variables `NEIL_RUN`,
+  `NEIL_SLOT` and `NEIL_ACCOUNT`.
 - The current JavaScript implementation and its 12 tests are the frozen
   behavioral baseline. Do not edit or delete the JS files, README.md,
   HANDOFF.md, docs/ or the example configs during the rewrite run.
