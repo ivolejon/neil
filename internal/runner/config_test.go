@@ -91,6 +91,9 @@ func TestRuntimeConfigDefaultsAndOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.Budget.MaxTokens != 0 || c.Budget.MaxCostUSD != 0 || c.Budget.WarnAtPercent != 80 {
+		t.Fatalf("unexpected token budget defaults: %+v", c.Budget)
+	}
 	if c.skillsEnabled() {
 		t.Fatal("skill loop must be disabled without skills or hooks")
 	}
@@ -127,6 +130,10 @@ func TestRuntimeConfigDefaultsAndOptIn(t *testing.T) {
 	if err != nil || c.skillsEnabled() {
 		t.Fatalf("null should behave as absent: %+v, %v", c, err)
 	}
+	c, err = parseConfig([]byte(`{"agent":["test"],"budget":{"maxTokens":2000000,"maxCostUsd":25,"warnAtPercent":80}}`))
+	if err != nil || c.Budget.MaxTokens != 2000000 || c.Budget.MaxCostUSD != 25 || c.Budget.WarnAtPercent != 80 || c.skillsEnabled() {
+		t.Fatalf("unexpected token budget config: %+v, %v", c.Budget, err)
+	}
 }
 
 func TestRuntimeConfigValidation(t *testing.T) {
@@ -156,6 +163,14 @@ func TestRuntimeConfigValidation(t *testing.T) {
 		{`{"agent":["test"],"budget":{"maxHookRuns":1.5}}`, "budget.maxHookRuns must be an integer"},
 		{`{"agent":["test"],"budget":{"maxOutputBytes":10}}`, "budget.maxOutputBytes must be an integer"},
 		{`{"agent":["test"],"budget":{"unknown":1}}`, "unsupported budget field"},
+		{`{"agent":["test"],"budget":{"maxTokens":-1}}`, "budget.maxTokens must be an integer"},
+		{`{"agent":["test"],"budget":{"maxTokens":1.5}}`, "budget.maxTokens must be an integer"},
+		{`{"agent":["test"],"budget":{"maxTokens":"10"}}`, "budget.maxTokens must be an integer"},
+		{`{"agent":["test"],"budget":{"maxCostUsd":-1}}`, "budget.maxCostUsd must be a number"},
+		{`{"agent":["test"],"budget":{"maxCostUsd":"2"}}`, "budget.maxCostUsd must be a number"},
+		{`{"agent":["test"],"budget":{"warnAtPercent":101}}`, "budget.warnAtPercent must be a number"},
+		{`{"agent":["test"],"budget":{"warnAtPercent":-1}}`, "budget.warnAtPercent must be a number"},
+		{`{"agent":["test"],"budget":{"warnAtPercent":true}}`, "budget.warnAtPercent must be a number"},
 		{`{"agent":["test"],"wake":"now"}`, "wake must be an object"},
 		{`{"agent":["test"],"wake":{"tickerSeconds":0}}`, "wake.tickerSeconds must be a number"},
 		{`{"agent":["test"],"wake":{"events":["bogus"]}}`, "invalid event kind"},
@@ -177,28 +192,31 @@ func TestPiAgentDefaultsInheritSessionModel(t *testing.T) {
 	}
 	get := func(key string) string { return env[key] }
 	got := inheritPiAgentDefaults([]string{"pi", "--print", "--no-session", "--no-approve", "--", "{prompt}"}, get)
-	want := []string{"pi", "--print", "--no-session", "--no-approve", "--model", "opencode-go/deepseek-v4.1-flash", "--thinking", "high", "--", "{prompt}"}
+	want := []string{"pi", "--print", "--no-session", "--no-approve", "--model", "opencode-go/deepseek-v4.1-flash", "--thinking", "high", "--mode", "json", "--", "{prompt}"}
 	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("unexpected inherited Pi args:\n got %q\nwant %q", got, want)
 	}
 	explicit := []string{"pi", "--model", "other/model", "--thinking", "low", "--", "{prompt}"}
-	if got := inheritPiAgentDefaults(explicit, get); strings.Join(got, "\x00") != strings.Join(explicit, "\x00") {
-		t.Fatalf("explicit Pi model/thinking changed: %q", got)
+	if got := inheritPiAgentDefaults(explicit, get); strings.Join(got, "\x00") != "pi\x00--model\x00other/model\x00--thinking\x00low\x00--mode\x00json\x00--\x00{prompt}" {
+		t.Fatalf("explicit Pi model/thinking changed or JSON mode missing: %q", got)
 	}
 	nonPi := []string{"my-agent", "--print", "--", "{prompt}"}
 	if got := inheritPiAgentDefaults(nonPi, get); strings.Join(got, "\x00") != strings.Join(nonPi, "\x00") {
 		t.Fatalf("non-Pi agent changed: %q", got)
 	}
 	plain := []string{"pi", "--print", "--", "{prompt}"}
-	if got := inheritPiAgentDefaults(plain, func(string) string { return "" }); strings.Join(got, "\x00") != strings.Join(plain, "\x00") {
-		t.Fatalf("empty session env changed args: %q", got)
+	if got := inheritPiAgentDefaults(plain, func(string) string { return "" }); strings.Join(got, "\x00") != "pi\x00--print\x00--mode\x00json\x00--\x00{prompt}" {
+		t.Fatalf("empty session env should only select JSON usage mode: %q", got)
+	}
+	if got := inheritPiAgentDefaults([]string{"pi", "--mode", "text", "--print", "--", "{prompt}"}, func(string) string { return "" }); strings.Join(got, "\x00") != "pi\x00--mode\x00text\x00--print\x00--\x00{prompt}" {
+		t.Fatalf("explicit Pi output mode changed: %q", got)
 	}
 	if got := inheritPiAgentDefaults([]string{"pi", "{prompt}"}, func(key string) string {
 		if key == "PI_MODEL" {
 			return "openai/gpt-5"
 		}
 		return ""
-	}); strings.Join(got, "\x00") != "pi\x00--model\x00openai/gpt-5\x00{prompt}" {
+	}); strings.Join(got, "\x00") != "pi\x00--model\x00openai/gpt-5\x00--mode\x00json\x00{prompt}" {
 		t.Fatalf("full model ID was modified or misplaced: %q", got)
 	}
 }
