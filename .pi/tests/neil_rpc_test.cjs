@@ -9,8 +9,9 @@ const test = require('node:test');
 // A deterministic Neil stand-in lets us exercise real Pi RPC without a model or network.
 const neil = `#!/usr/bin/env node
 const { mkdirSync, symlinkSync, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
-const [, , command, root, variant] = process.argv;
+const { basename, join } = require('node:path');
+const [, , command, root, rawVariant] = process.argv;
+const variant = basename(rawVariant).replace(/[^a-zA-Z0-9._-]/g, '_');
 if (command === 'dashboard') {
   console.log('http://127.0.0.1:12345/');
   setTimeout(() => {}, 3000);
@@ -95,6 +96,9 @@ test('Pi RPC completion and status report recorded artifacts, not agent text', {
       send({ type: 'prompt', message: '/neil status' });
       expectArtifacts(await nextMatching(isNotify(result)));
     }
+    send({ type: 'prompt', message: '/neil make the greeting friendlier' });
+    const natural = await nextMatching(isNotify('Neil completed'));
+    assert.ok(natural.message.includes('Log: '), natural.message);
   } finally {
     pi.stdin.end();
     try {

@@ -418,6 +418,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if err != nil {
 		return err
 	}
+	c.Agent = inheritPiAgentDefaults(c.Agent, os.Getenv)
 	taskData, err := os.ReadFile(args[1])
 	if err != nil {
 		return err

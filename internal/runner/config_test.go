@@ -74,3 +74,37 @@ func TestConfigDefaults(t *testing.T) {
 		t.Fatalf("unexpected boundary config: %+v, %v", c, err)
 	}
 }
+
+func TestPiAgentDefaultsInheritSessionModel(t *testing.T) {
+	env := map[string]string{
+		"PI_PROVIDER":        "opencode-go",
+		"PI_MODEL":           "deepseek-v4.1-flash",
+		"PI_REASONING_LEVEL": "high",
+	}
+	get := func(key string) string { return env[key] }
+	got := inheritPiAgentDefaults([]string{"pi", "--print", "--no-session", "--no-approve", "--", "{prompt}"}, get)
+	want := []string{"pi", "--print", "--no-session", "--no-approve", "--model", "opencode-go/deepseek-v4.1-flash", "--thinking", "high", "--", "{prompt}"}
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("unexpected inherited Pi args:\n got %q\nwant %q", got, want)
+	}
+	explicit := []string{"pi", "--model", "other/model", "--thinking", "low", "--", "{prompt}"}
+	if got := inheritPiAgentDefaults(explicit, get); strings.Join(got, "\x00") != strings.Join(explicit, "\x00") {
+		t.Fatalf("explicit Pi model/thinking changed: %q", got)
+	}
+	nonPi := []string{"my-agent", "--print", "--", "{prompt}"}
+	if got := inheritPiAgentDefaults(nonPi, get); strings.Join(got, "\x00") != strings.Join(nonPi, "\x00") {
+		t.Fatalf("non-Pi agent changed: %q", got)
+	}
+	plain := []string{"pi", "--print", "--", "{prompt}"}
+	if got := inheritPiAgentDefaults(plain, func(string) string { return "" }); strings.Join(got, "\x00") != strings.Join(plain, "\x00") {
+		t.Fatalf("empty session env changed args: %q", got)
+	}
+	if got := inheritPiAgentDefaults([]string{"pi", "{prompt}"}, func(key string) string {
+		if key == "PI_MODEL" {
+			return "openai/gpt-5"
+		}
+		return ""
+	}); strings.Join(got, "\x00") != "pi\x00--model\x00openai/gpt-5\x00{prompt}" {
+		t.Fatalf("full model ID was modified or misplaced: %q", got)
+	}
+}

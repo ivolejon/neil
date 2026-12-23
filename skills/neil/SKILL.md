@@ -29,7 +29,7 @@ neil run /path/to/repo /path/to/task.md /path/to/config.json > /tmp/neil-run.log
 neil dashboard /path/to/run-directory
 ```
 
-The dashboard is a read-only local loopback server. Stop it when no longer needed. In Pi, if the Neil extension is installed, prefer `/neil run <repo> <task.md> <config.json>` for status notifications.
+The dashboard is a read-only local loopback server. Stop it when no longer needed. In Pi, if the Neil extension is installed, prefer `/neil <prompt>` for a run in the current repository (or `/neil run <repo> <task.md> <config.json>` for explicit files) so you get status notifications.
 
 ## Report the result
 

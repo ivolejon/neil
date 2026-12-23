@@ -1,12 +1,12 @@
 // Managed by `neil install pi`. Local changes may be overwritten on update.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 
-const usage = 'Usage: /neil run <repo> <task.md> <config.json> · /neil status';
+const usage = 'Usage: /neil [--config <config.json>] [--repo <repo>] <prompt> · /neil status · /neil run <repo> <task.md> <config.json>';
 
 // Split quoted paths without a shell or command/variable expansion.
 function argumentsOf(input: string): string[] {
@@ -102,6 +102,32 @@ function resultArtifacts(dir: string | undefined, failed: boolean): Artifacts {
   }
 }
 
+function parsePromptOptions(input: string, cwd: string): { prompt: string; repo: string; config?: string } | undefined {
+  let rest = input.trim();
+  let repo = cwd;
+  let config: string | undefined;
+  for (;;) {
+    const match = /^(--config|--repo)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))\s+([\s\S]*)$/.exec(rest);
+    if (!match) break;
+    const value = match[2] ?? match[3] ?? match[4] ?? '';
+    if (!value) return undefined;
+    if (match[1] === '--repo') repo = isAbsolute(value) ? value : resolve(cwd, value);
+    else config = isAbsolute(value) ? value : resolve(cwd, value);
+    rest = match[5].trim();
+  }
+  return rest ? { prompt: rest, repo, config } : undefined;
+}
+
+function defaultConfig(cwd: string): string | undefined {
+  const fromEnv = process.env.NEIL_CONFIG;
+  if (fromEnv) return isAbsolute(fromEnv) ? fromEnv : resolve(cwd, fromEnv);
+  for (const name of ['neil.json', '.neil.json', 'neil.pi.json', 'neil.pi.example.json']) {
+    const path = join(cwd, name);
+    if (existsSync(path)) return path;
+  }
+  return undefined;
+}
+
 export default function (pi: ExtensionAPI) {
   let current: Job | undefined;
   let closed = false;
@@ -157,20 +183,35 @@ export default function (pi: ExtensionAPI) {
     description: 'Run Neil in the background and receive status notifications',
     handler: async (input, ctx) => {
       if (!ctx.hasUI) throw new Error('The Neil command needs Pi interactive mode or a client that displays RPC notifications.');
-      let args: string[];
-      try {
-        args = argumentsOf(input);
-      } catch (error) {
-        ctx.ui.notify(`${(error as Error).message}. ${usage}`, 'warning');
+      const trimmed = input.trim();
+      if (!trimmed || trimmed === '--help' || trimmed === '-h') {
+        ctx.ui.notify(usage, 'info');
         return;
       }
-      if (args.length === 1 && args[0] === 'status') {
+      if (trimmed === 'status') {
         ctx.ui.notify(current ? display(`${current.result ?? 'Neil running'} · ${details(current)}`) : 'No Neil run in this Pi session.', current?.failed ? 'error' : 'info');
         return;
       }
-      if (args.length !== 4 || args[0] !== 'run' || args.some(arg => !arg || arg.includes('\0'))) {
-        ctx.ui.notify(usage, 'info');
-        return;
+      let args: string[];
+      let promptOptions: { prompt: string; repo: string; config?: string } | undefined;
+      if (trimmed === 'run' || trimmed.startsWith('run ')) {
+        try {
+          args = argumentsOf(trimmed);
+        } catch (error) {
+          ctx.ui.notify(`${(error as Error).message}. ${usage}`, 'warning');
+          return;
+        }
+        if (args.length !== 4 || args.some(arg => !arg || arg.includes('\0'))) {
+          ctx.ui.notify(usage, 'info');
+          return;
+        }
+      } else {
+        promptOptions = parsePromptOptions(trimmed, ctx.cwd);
+        if (!promptOptions) {
+          ctx.ui.notify(usage, 'info');
+          return;
+        }
+        args = ['run', promptOptions.repo, '', ''];
       }
       if (current && !current.result) {
         ctx.ui.notify('Neil is already running in this session. Use /neil status.', 'warning');
@@ -179,13 +220,33 @@ export default function (pi: ExtensionAPI) {
       const local = join(ctx.cwd, 'neil');
       const override = process.env.NEIL_BIN;
       const bin = override ? (override.includes('/') ? resolve(ctx.cwd, override) : override) : existsSync(local) ? local : 'neil';
+      const env = { ...process.env };
+      if (ctx.model?.provider && ctx.model?.id) {
+        env.PI_PROVIDER = ctx.model.provider;
+        env.PI_MODEL = ctx.model.id;
+      }
+      if (ctx.thinkingLevel) env.PI_REASONING_LEVEL = ctx.thinkingLevel;
       let job: Job;
       let child: ChildProcess;
       try {
-        job = { log: join(mkdtempSync(join(tmpdir(), 'neil-pi-')), 'run.log') };
+        const workDir = mkdtempSync(join(tmpdir(), 'neil-pi-'));
+        job = { log: join(workDir, 'run.log') };
+        if (promptOptions) {
+          const taskPath = join(workDir, 'task.md');
+          writeFileSync(taskPath, promptOptions.prompt + '\n', { mode: 0o600 });
+          let configPath = promptOptions.config ?? defaultConfig(promptOptions.repo);
+          if (!configPath) {
+            configPath = join(workDir, 'config.json');
+            writeFileSync(configPath, JSON.stringify({
+              agent: ['pi', '--print', '--no-session', '--no-approve', '--no-extensions', '--no-skills', '--', '{prompt}'],
+              peerReview: true,
+            }, null, 2) + '\n', { mode: 0o600 });
+          }
+          args = ['run', promptOptions.repo, taskPath, configPath];
+        }
         const fd = openSync(job.log, 'wx', 0o600);
         try {
-          child = spawn(bin, args, { cwd: ctx.cwd, detached: true, stdio: ['ignore', fd, fd] });
+          child = spawn(bin, args, { cwd: ctx.cwd, detached: true, stdio: ['ignore', fd, fd], env });
         } finally {
           closeSync(fd);
         }

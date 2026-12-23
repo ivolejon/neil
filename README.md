@@ -231,12 +231,19 @@ neil install skill --skills-dir /path/to/skills
 
 After installing the Pi extension, use it in any Pi session. The extension uses `NEIL_BIN` if set, otherwise `./neil` if present in the current directory or `neil` on `PATH`.
 
+When the configured `agent` command is `pi` (or a path to `pi`) and does not already specify `--model` or `--thinking`, Neil inherits the current Pi session's provider/model and reasoning level as worker defaults. This applies both through `/neil run` and when running `neil run` from Pi's shell, which exposes `PI_PROVIDER`, `PI_MODEL`, and `PI_REASONING_LEVEL`. Explicit `--model` or `--thinking` flags in the Neil config take precedence.
+
 ```text
+/neil Fix the failing greeting test without changing existing output
+/neil --config ./neil.json Add the missing regression test
+/neil --repo /path/to/target-repo Update the quickstart
 /neil run /path/to/target-repo task.md neil.pi.example.json
 /neil status
 ```
 
-Quote paths with spaces. Neil runs in the background while you keep using Pi. The extension shows a local dashboard URL and notifies you on success or failure with the log path and any published branch or exported patch recorded by Neil. It does not send log or agent text to the model, start another model turn, switch branches, or apply a patch. It monitors one run at a time per Pi session. Reloading or leaving the session closes its dashboard and stops notifications, but the Neil run and its log remain. To reopen the dashboard later, use `neil dashboard <run-directory>` with the path printed in the log.
+With a prompt, `/neil` runs in the current repository. It writes the prompt to a private `task.md` in the run log directory and uses `NEIL_CONFIG`, `neil.json`, `.neil.json`, `neil.pi.json`, or `neil.pi.example.json` when present; otherwise it generates a temporary config using `pi` and peer review. `--config` and `--repo` override the config or repository. The explicit `/neil run <repo> <task.md> <config.json>` form remains available; quote paths with spaces.
+
+Neil runs in the background while you keep using Pi. The extension shows a local dashboard URL and notifies you on success or failure with the log path and any published branch or exported patch recorded by Neil. It does not send log or agent text to the model, start another model turn, switch branches, or apply a patch. It monitors one run at a time per Pi session. Reloading or leaving the session closes its dashboard and stops notifications, but the Neil run and its log remain. To reopen the dashboard later, use `neil dashboard <run-directory>` with the path printed in the log.
 
 ## Check Neil itself
 
