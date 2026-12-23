@@ -176,7 +176,8 @@ type metrics struct {
 	Main              string
 	Status            string
 	Error             string
-	FinishedAt        string
+	StartedAt         time.Time
+	FinishedAt        time.Time
 }
 
 func readMetrics(t *testing.T, dir string) metrics {
@@ -186,6 +187,54 @@ func readMetrics(t *testing.T, dir string) metrics {
 		t.Fatal(err)
 	}
 	return m
+}
+
+func TestLifecyclePublishedBeforeAdapter(t *testing.T) {
+	f := setup(t)
+	const turnFile = "turns/worker1/g1-t1/turn.json"
+	dir := f.runOK(`
+cp "$NEIL_RUN/run.json" "$NEIL_RUN/run-at-start.json"
+cp "$NEIL_RUN/`+turnFile+`" "$NEIL_RUN/turn-at-start.json"
+`, map[string]any{"workers": 1})
+
+	var running metrics
+	if err := json.Unmarshal([]byte(read(t, dir, "run-at-start.json")), &running); err != nil {
+		t.Fatal(err)
+	}
+	completed := readMetrics(t, dir)
+	if running.Status != "running" || running.StartedAt.IsZero() || !running.FinishedAt.IsZero() {
+		t.Errorf("unexpected run marker during adapter: %+v", running)
+	}
+	if completed.Status != "completed" || !completed.StartedAt.Equal(running.StartedAt) || completed.FinishedAt.Before(completed.StartedAt) {
+		t.Errorf("unexpected completed run: %+v", completed)
+	}
+
+	type turn struct {
+		Slot, Account, Status, MainHead string
+		Generation, Turn                int
+		StartedAt                       time.Time
+		DurationMs                      int64
+		Error                           *string
+	}
+	readTurn := func(path string) turn {
+		t.Helper()
+		var record turn
+		if err := json.Unmarshal([]byte(read(t, dir, path)), &record); err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	before, after := readTurn("turn-at-start.json"), readTurn(turnFile)
+	if before.Status != "running" || before.Slot != "worker1" || before.Account != "worker1-g1" || before.Generation != 1 || before.Turn != 1 || before.MainHead != f.base || before.Error != nil || before.DurationMs != 0 || before.StartedAt.IsZero() || before.StartedAt.Before(running.StartedAt) {
+		t.Errorf("unexpected turn marker during adapter: %+v", before)
+	}
+	if after.Status != "completed" || after.DurationMs < 0 || completed.FinishedAt.Before(after.StartedAt) {
+		t.Errorf("unexpected completed turn: %+v", after)
+	}
+	after.Status, after.DurationMs = before.Status, before.DurationMs
+	if after != before {
+		t.Errorf("turn metadata changed across completion: before=%+v after=%+v", before, after)
+	}
 }
 
 const workerFunctions = `
@@ -229,7 +278,7 @@ fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerSlot": 2})
 	contains(t, read(t, dir, "shared/board.jsonl"), `"type":"ONBOARD"`, `"type":"CLAIM"`, `"type":"PATCH_SUMMARY"`, `"type":"RETIRE"`)
 	m := readMetrics(t, dir)
 	if m.Main == "" || m.Main == f.base || m.Workers != 2 || m.MaxAgents != 4 || m.WorkersUsed != 2 || m.Turns != 4 ||
-		m.Status != "completed" || m.Error != "" || m.FinishedAt == "" {
+		m.Status != "completed" || m.Error != "" || m.FinishedAt.IsZero() {
 		t.Fatalf("unexpected metadata: %+v", m)
 	}
 	f.sourceUntouched()
@@ -351,7 +400,7 @@ wait
 				t.Errorf("unexpected patch: %s", patch)
 			}
 			m := readMetrics(t, dir)
-			if m.Status != "failed" || !strings.Contains(m.Error, kind.message) || m.FinishedAt == "" || m.Main != f.base ||
+			if m.Status != "failed" || !strings.Contains(m.Error, kind.message) || m.StartedAt.IsZero() || m.FinishedAt.Before(m.StartedAt) || m.Main != f.base ||
 				m.WorkersUsed != 1 || m.WorkerGenerations != 1 || m.Turns != 1 {
 				t.Errorf("unexpected metadata: %+v", m)
 			}
@@ -391,7 +440,7 @@ fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false})
 		t.Errorf("patch included unmerged work: %s", patch)
 	}
 	m := readMetrics(t, dir)
-	if m.Status != "failed" || !strings.Contains(m.Error, "worker2: timed out") || m.FinishedAt == "" || m.Main == "" || m.Main == f.base ||
+	if m.Status != "failed" || !strings.Contains(m.Error, "worker2: timed out") || m.FinishedAt.IsZero() || m.Main == "" || m.Main == f.base ||
 		m.WorkersUsed != 2 || m.WorkerGenerations != 2 || m.Turns != 2 ||
 		!reflect.DeepEqual(m.TurnsBySlot, map[string]int{"worker1": 1, "worker2": 1}) ||
 		!reflect.DeepEqual(m.GenerationsBySlot, map[string]int{"worker1": 1, "worker2": 1}) {
@@ -410,8 +459,11 @@ func TestAdapterNonzeroExitFailsRun(t *testing.T) {
 	contains(t, read(t, dir, "turns/worker1/g1-t1/stderr.txt"), "cannot continue")
 	contains(t, read(t, dir, "turns/worker1/g1-t1/turn.json"), `"status": "failed"`)
 	m := readMetrics(t, dir)
-	if m.Status != "failed" || !strings.Contains(m.Error, "exited with 23") {
+	if m.Status != "failed" || !strings.Contains(m.Error, "exited with 23") || m.StartedAt.IsZero() || m.FinishedAt.Before(m.StartedAt) {
 		t.Errorf("unexpected metadata: %+v", m)
+	}
+	if patch := read(t, dir, "implementation.patch"); patch != "" {
+		t.Errorf("unexpected patch: %s", patch)
 	}
 	f.sourceUntouched()
 }
@@ -424,7 +476,7 @@ func TestPatchExportFailureStillFinalizesMetadata(t *testing.T) {
 	}
 	contains(t, err.Error(), "worker1: exited with 23", "export implementation.patch")
 	m := readMetrics(t, dir)
-	if m.Status != "failed" || m.FinishedAt == "" || m.Main != f.base || m.Turns != 1 {
+	if m.Status != "failed" || m.FinishedAt.IsZero() || m.Main != f.base || m.Turns != 1 {
 		t.Errorf("unexpected metadata: %+v", m)
 	}
 	contains(t, m.Error, "worker1: exited with 23", "export implementation.patch")

@@ -1,0 +1,346 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const kinds = [
+  ['board', 'Board & claims', 'No board entries yet'],
+  ['message', 'Messages', 'No messages yet'],
+  ['review', 'Reviews', 'No review activity yet'],
+  ['merge', 'Merges', 'No merge events yet'],
+];
+const palette = ['#7bdcc9', '#b9afff', '#91baff', '#f9bb80', '#eba8d0', '#bedb8b'];
+const stamp = Date.parse;
+const iso = ms => new Date(ms).toISOString();
+const clock = ms => `${iso(ms).slice(11, 23)} UTC`;
+const elapsed = ms => {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+};
+const identityKey = (slot, account) => `${slot}\n${account}`;
+const empty = text => node('p', 'empty', text);
+
+let run;
+let position = 0;
+let follow = true;
+let playing = false;
+let lastFrame = 0;
+let animation;
+const panels = new Map();
+
+function node(tag, className = '', text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function agentColor(slot) {
+  const number = /^worker(\d+)$/.exec(slot);
+  if (number) return palette[(Number(number[1]) - 1 + palette.length) % palette.length];
+  const hash = [...slot].reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 0);
+  return palette[hash % palette.length];
+}
+
+function inFocus(record) {
+  const key = $('focus').value;
+  return !key || key === record.slot || key === identityKey(record.slot, record.account);
+}
+
+function prepare(snapshot) {
+  // Use only snapshot times: the newest selectable point never comes from this browser's wall clock.
+  const start = stamp(snapshot.startedAt);
+  const observed = stamp(snapshot.observedAt);
+  const finished = stamp(snapshot.finishedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(observed)) throw new Error('Invalid snapshot timestamps');
+  const identities = snapshot.identities.map(i => ({ ...i, at: stamp(i.createdAt), retired: stamp(i.retiredAt) }));
+  const turns = snapshot.turns.map(t => ({ ...t, at: stamp(t.startedAt), end: stamp(t.startedAt) + t.durationMs }));
+  const events = snapshot.events.map(e => ({ ...e, time: stamp(e.at) }));
+  let end = Math.max(start, Number.isFinite(finished) ? finished : observed);
+  for (const i of identities) {
+    if (Number.isFinite(i.at)) end = Math.max(end, i.at);
+    if (Number.isFinite(i.retired)) end = Math.max(end, i.retired);
+  }
+  for (const t of turns) {
+    const boundary = t.status === 'running' ? t.at : t.end;
+    if (Number.isFinite(boundary)) end = Math.max(end, boundary);
+  }
+  for (const e of events) if (Number.isFinite(e.time)) end = Math.max(end, e.time);
+  return { ...snapshot, start, end, finished, identities, turns, events };
+}
+
+function refreshChoices() {
+  const choices = new Map([['', 'All agents']]);
+  const slots = new Set(Array.from({ length: run.workers }, (_, i) => `worker${i + 1}`));
+  const accounts = new Map();
+  for (const { slot, account, generation } of [...run.identities, ...run.turns, ...run.events]) {
+    if (!slot) continue;
+    slots.add(slot);
+    if (!account || account === slot) continue;
+    if (!accounts.has(slot)) accounts.set(slot, new Map());
+    const group = accounts.get(slot);
+    if (!group.has(account)) group.set(account, generation);
+  }
+  for (const slot of [...slots].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) {
+    choices.set(slot, `${slot} · all generations`);
+    for (const [account, generation] of accounts.get(slot) || []) {
+      choices.set(identityKey(slot, account), generation ? `${account} · generation ${generation}` : account);
+    }
+  }
+  const focus = $('focus');
+  if (focus.options.length === choices.size && [...focus.options].every(o => choices.get(o.value) === o.textContent)) return;
+  const current = focus.value;
+  focus.replaceChildren(...Array.from(choices, ([key, label]) => {
+    const option = node('option', '', label);
+    option.value = key;
+    return option;
+  }));
+  focus.value = choices.has(current) ? current : '';
+}
+
+function turnState(turn) {
+  if (turn.status === 'running' || position < turn.end) return ['open', 'Open'];
+  if (turn.status === 'failed') return ['failed', 'Failed'];
+  if (turn.status === 'completed') return ['complete', 'Completed'];
+  return ['unknown', 'Unknown state'];
+}
+
+function renderLanes(identities, turns, events) {
+  const lanes = new Map();
+  const include = (slot, account) => {
+    const key = identityKey(slot, account);
+    if (!lanes.has(key)) lanes.set(key, { slot, account, turns: [], events: [] });
+    return lanes.get(key);
+  };
+  identities.forEach(i => { include(i.slot, i.account).identity = i; });
+  turns.forEach(t => include(t.slot, t.account).turns.push(t));
+  events.forEach(e => {
+    if (!e.slot) return;
+    const lane = lanes.get(identityKey(e.slot, e.account));
+    if (lane) lane.events.push(e);
+  });
+  const slots = new Set([...lanes.values()].map(lane => lane.slot));
+  for (let i = 1; i <= run.workers; i++) {
+    const slot = `worker${i}`;
+    if (!slots.has(slot) && (!$('focus').value || $('focus').value === slot)) include(slot, '');
+  }
+  const pct = time => `${Math.min(100, Math.max(0, 100 * (time - run.start) / (run.end - run.start || 1)))}%`;
+  const rows = [...lanes.values()].sort((a, b) => a.slot.localeCompare(b.slot, undefined, { numeric: true }) ||
+    (a.identity?.generation || 0) - (b.identity?.generation || 0) || a.account.localeCompare(b.account)).map(lane => {
+    const { slot, account, identity } = lane;
+    const row = node('div', 'lane');
+    row.style.setProperty('--agent', agentColor(slot));
+    const desc = node('div');
+    const title = node('h3', 'lane-title');
+    const label = account && account !== slot ? `${slot} / ${account}` : slot;
+    title.append(node('span', 'agent-mark'), node('span', '', label));
+    if (identity?.generation) title.append(node('span', 'chip', `G${identity.generation}`));
+    const failed = lane.turns.filter(t => turnState(t)[0] === 'failed').length;
+    const open = lane.turns.filter(t => turnState(t)[0] === 'open').length;
+    const retired = identity?.retired <= position;
+    const summary = !account ? 'Waiting for first record' : [
+      `${lane.turns.length} ${lane.turns.length === 1 ? 'turn' : 'turns'}`,
+      retired ? 'Retired' : '', open ? `${open} open` : '', failed ? `${failed} failed` : '',
+    ].filter(Boolean).join(' · ');
+    desc.append(title, node('span', 'lane-summary', summary));
+    const track = node('div', 'track');
+    track.setAttribute('aria-hidden', 'true');
+    const list = node('ol', 'turn-list');
+    list.setAttribute('aria-label', `${label} turn intervals`);
+    lane.turns.forEach(t => {
+      const [style, word] = turnState(t);
+      const end = style === 'open' ? position : t.end;
+      const interval = node('span', `interval ${style}`);
+      interval.style.left = pct(t.at);
+      interval.style.width = `calc(${pct(end)} - ${pct(t.at)})`;
+      interval.title = `Turn ${t.turn} · ${word} · ${clock(t.at)} → ${clock(end)}`;
+      track.append(interval);
+      const entry = node('li', '', `#${t.turn} ${word} · ${clock(t.at)} → ${clock(end)}`);
+      entry.dataset.state = style;
+      list.append(entry);
+    });
+    for (const e of lane.events) {
+      const dot = node('span', 'event-dot');
+      dot.style.left = pct(e.time);
+      dot.title = `${e.label} · ${clock(e.time)}`;
+      track.append(dot);
+    }
+    const cursor = node('span', 'cursor');
+    cursor.style.left = pct(position);
+    track.append(cursor);
+    const graph = node('div');
+    graph.append(track);
+    if (lane.turns.length) graph.append(list);
+    row.append(desc, graph);
+    return row;
+  });
+  $('lanes').replaceChildren(...(rows.length ? rows : [empty('No agent activity at this point for this selection.')]));
+}
+
+function renderEvents(events) {
+  for (const [kind, title, noEvents] of kinds) {
+    const group = events.filter(e => e.kind === kind).reverse();
+    const signature = JSON.stringify(group);
+    let panel = panels.get(kind);
+    if (panel?.signature === signature) continue;
+    if (!panel) {
+      const section = node('section', 'panel');
+      const heading = node('h3', '', title);
+      heading.id = `heading-${kind}`;
+      section.setAttribute('aria-labelledby', heading.id);
+      section.append(heading);
+      $('events').append(section);
+      panel = { section, heading };
+      panels.set(kind, panel);
+    }
+    panel.signature = signature;
+    panel.heading.replaceChildren(document.createTextNode(title), node('span', 'chip', group.length));
+    if (!group.length) {
+      panel.section.replaceChildren(panel.heading, empty(`${noEvents} for this selection at this point.`));
+      panel.list = null;
+      continue;
+    }
+    const list = node('ol', 'event-list');
+    list.tabIndex = 0;
+    list.setAttribute('aria-labelledby', panel.heading.id);
+    for (const event of group) {
+      const entry = node('li', 'entry');
+      if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
+      const meta = node('div', 'entry-meta');
+      const time = node('time', 'mono', clock(event.time));
+      time.dateTime = event.at;
+      time.title = event.at;
+      meta.append(node('strong', '', event.label), node('span', '', event.account || event.slot || 'Run'), time);
+      entry.append(meta);
+      if (event.text) entry.append(node('p', 'entry-text', event.text));
+      list.append(entry);
+    }
+    if (panel.list) {
+      const scroll = panel.list.scrollTop;
+      // Preserve keyboard focus when a new record updates a scrollable panel.
+      panel.list.replaceChildren(...list.childNodes);
+      panel.list.scrollTop = scroll;
+    } else {
+      panel.section.replaceChildren(panel.heading, list);
+      panel.list = list;
+    }
+  }
+}
+
+function render() {
+  const { start, end, finished } = run;
+  $('run-name').textContent = run.name || 'Agent activity';
+  $('run-meta').textContent = `Local run · read-only · ${run.workers} configured ${run.workers === 1 ? 'slot' : 'slots'}${run.base ? ` · base ${run.base.slice(0, 12)}` : ''}`;
+  $('run-meta').title = run.base || '';
+  const status = $('run-status');
+  status.dataset.state = position < finished ? 'historical' : run.status;
+  status.textContent = position < finished ? 'Before recorded finish' : ({
+    running: 'Run marked running', completed: 'Run completed', failed: 'Run failed',
+  })[run.status] || 'Run state unknown';
+  $('mode').textContent = follow ? 'Following latest' : playing ? 'Playing replay' : 'Replay paused';
+  $('play').textContent = playing ? 'Pause replay' : 'Play replay';
+  $('play').disabled = end === start;
+  $('scrub').max = end - start;
+  $('scrub').disabled = end === start;
+  $('scrub').value = Math.floor(position - start);
+  $('scrub').setAttribute('aria-valuetext', `${elapsed(position - start)} elapsed, ${clock(position)}`);
+  $('start-time').textContent = `START ${clock(start)}`;
+  $('end-time').textContent = `LATEST ${clock(end)}`;
+  $('selected-time').dateTime = iso(position);
+  $('selected-time').textContent = `${elapsed(position - start)} elapsed · ${iso(position).slice(0, 10)} ${clock(position)}`;
+  const identities = run.identities.filter(i => i.at <= position && inFocus(i));
+  const turns = run.turns.filter(t => t.at <= position && inFocus(t));
+  const events = run.events.filter(e => e.time <= position && inFocus(e));
+  const agents = new Set([...turns, ...identities].map(r => identityKey(r.slot, r.account)));
+  const metrics = [['Recorded agents', agents.size], ['Turns started', turns.length],
+    ['Failed turns', turns.filter(t => turnState(t)[0] === 'failed').length],
+    ...kinds.map(([kind, title]) => [title, events.filter(e => e.kind === kind).length])];
+  $('metrics').replaceChildren(...metrics.map(([label, count]) => {
+    const card = node('div', 'metric');
+    card.append(node('strong', '', count), node('span', '', label));
+    return card;
+  }));
+  renderLanes(identities, turns, events);
+  renderEvents(events);
+}
+
+function frame(now) {
+  if (!playing) return;
+  if (lastFrame && now - lastFrame < 100) {
+    animation = requestAnimationFrame(frame);
+    return;
+  }
+  if (lastFrame) position = Math.min(run.end, position + (now - lastFrame) * Number($('speed').value));
+  lastFrame = now;
+  if (position === run.end) playing = false;
+  render();
+  if (playing) animation = requestAnimationFrame(frame);
+}
+
+function pause() {
+  playing = false;
+  cancelAnimationFrame(animation);
+}
+
+function seek(offset) {
+  follow = false;
+  pause();
+  position = Math.max(run.start, Math.min(run.end, run.start + offset));
+  render();
+}
+
+$('play').addEventListener('click', () => {
+  follow = false;
+  if (playing) pause();
+  else {
+    playing = true;
+    if (position === run.end) position = run.start;
+    lastFrame = 0;
+    animation = requestAnimationFrame(frame);
+  }
+  render();
+});
+$('latest').addEventListener('click', () => {
+  follow = true;
+  pause();
+  position = run.end;
+  render();
+});
+$('scrub').addEventListener('input', () => seek(Number($('scrub').value)));
+$('scrub').addEventListener('keydown', event => {
+  const increments = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 };
+  if (event.key === 'Home' || event.key === 'End') {
+    event.preventDefault();
+    seek(event.key === 'Home' ? 0 : run.end - run.start);
+  } else if (increments[event.key]) {
+    event.preventDefault();
+    const step = Math.max(1, Math.round((run.end - run.start) / 100));
+    seek(position - run.start + step * increments[event.key]);
+  }
+});
+$('focus').addEventListener('change', render);
+
+function notice(text, isError) {
+  const el = $('notice');
+  if (el.textContent !== text) el.textContent = text;
+  el.dataset.error = isError;
+  el.hidden = !text;
+}
+
+async function poll() {
+  try {
+    const response = await fetch('/api/run', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    run = prepare(await response.json());
+    if (follow) position = run.end;
+    else position = Math.max(run.start, Math.min(run.end, position));
+    refreshChoices();
+    render();
+    $('dashboard').hidden = false;
+    notice('', false);
+  } catch {
+    notice(run ? 'Refresh failed. Showing the last loaded data; retrying…' : 'Could not load the run snapshot. Retrying…', true);
+  } finally {
+    setTimeout(poll, 1500);
+  }
+}
+
+poll();

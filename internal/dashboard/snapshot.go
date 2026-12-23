@@ -1,0 +1,383 @@
+// Package dashboard serves a read-only projection of Neil's published run artifacts.
+package dashboard
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type runRecord struct {
+	Base       string     `json:"base"`
+	Workers    int        `json:"workers"`
+	Status     string     `json:"status"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+}
+
+type snapshot struct {
+	runRecord
+	Name       string     `json:"name"`
+	ObservedAt time.Time  `json:"observedAt"`
+	Identities []identity `json:"identities"`
+	Turns      []turn     `json:"turns"`
+	Events     []event    `json:"events"`
+}
+
+type identity struct {
+	Slot       string     `json:"slot"`
+	Account    string     `json:"account"`
+	Generation int        `json:"generation"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	RetiredAt  *time.Time `json:"retiredAt,omitempty"`
+}
+
+type turn struct {
+	Slot       string    `json:"slot"`
+	Account    string    `json:"account"`
+	Turn       int       `json:"turn"`
+	StartedAt  time.Time `json:"startedAt"`
+	DurationMs int64     `json:"durationMs"`
+	Status     string    `json:"status"`
+}
+
+type event struct {
+	At        time.Time  `json:"at"`
+	Slot      string     `json:"slot"`
+	Account   string     `json:"account"`
+	Kind      string     `json:"kind"`
+	Label     string     `json:"label"`
+	Text      string     `json:"text"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+}
+
+// runFiles only receives fixed artifact paths and runner-generated directory
+// names, never HTTP input. Ignore links rather than following them into a
+// checkout or other files. The operator must select a trusted local run.
+type runFiles string
+
+func (r runFiles) path(parent []string) (string, error) {
+	p := string(r)
+	for _, part := range parent {
+		p = filepath.Join(p, part)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fs.ErrNotExist
+		}
+	}
+	return p, nil
+}
+
+func (r runFiles) dirs(parent ...string) ([]os.DirEntry, error) {
+	p, err := r.path(parent)
+	var entries []os.DirEntry
+	if err == nil {
+		entries, err = os.ReadDir(p)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return entries, err
+}
+
+func (r runFiles) open(parts []string) (*os.File, error) {
+	p, err := r.path(parts[:len(parts)-1])
+	if err != nil {
+		return nil, err
+	}
+	p = filepath.Join(p, parts[len(parts)-1])
+	info, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fs.ErrNotExist
+	}
+	// Atomic replacement by the writer is expected; never follow a final
+	// symlink or block if a special file replaces the regular file.
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errors.Join(err, fs.ErrNotExist)
+	}
+	return f, nil
+}
+
+func (r runFiles) readJSON(v any, parts ...string) error {
+	f, err := r.open(parts)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	d := json.NewDecoder(f)
+	if err := d.Decode(v); err != nil {
+		return err
+	}
+	if err := d.Decode(new(json.RawMessage)); err != io.EOF {
+		return errors.New("unexpected data after JSON object")
+	}
+	return nil
+}
+
+func readLog[T any](r runFiles, name string, each func(T)) error {
+	f, err := r.open([]string{"shared", name})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
+	defer f.Close()
+	d := json.NewDecoder(f)
+	for i := 1; ; i++ {
+		var v T
+		switch err := d.Decode(&v); err {
+		case nil:
+			each(v)
+		case io.EOF:
+			return nil
+		default:
+			return fmt.Errorf("read %s record %d: %w", name, i, err)
+		}
+	}
+}
+
+func (r runFiles) run() (runRecord, error) {
+	var run runRecord
+	if err := r.readJSON(&run, "run.json"); err != nil {
+		return run, fmt.Errorf("read run.json: %w", err)
+	}
+	if run.Workers < 1 || run.Workers > 256 || run.Base == "" {
+		return run, errors.New("invalid run.json: expected a base and 1–256 workers")
+	}
+	switch run.Status {
+	case "completed", "running", "failed":
+	case "":
+		run.Status = "unknown"
+		if run.FinishedAt != nil && !run.FinishedAt.IsZero() {
+			run.Status = "completed"
+		}
+	default:
+		run.Status = "unknown"
+	}
+	run.StartedAt = run.StartedAt.UTC()
+	if run.FinishedAt != nil {
+		t := run.FinishedAt.UTC()
+		run.FinishedAt = &t
+	}
+	return run, nil
+}
+
+var (
+	slotName = regexp.MustCompile(`^worker[1-9][0-9]*$`)
+	turnName = regexp.MustCompile(`^g[1-9][0-9]*-t[1-9][0-9]*$`)
+)
+
+func (r runFiles) collectTurns(s *snapshot) error {
+	slots, err := r.dirs("turns")
+	if err != nil {
+		return err
+	}
+	for _, slot := range slots {
+		if !slot.IsDir() || !slotName.MatchString(slot.Name()) {
+			continue
+		}
+		dirs, err := r.dirs("turns", slot.Name())
+		if err != nil {
+			return err
+		}
+		for _, dir := range dirs {
+			if !dir.IsDir() || !turnName.MatchString(dir.Name()) {
+				continue
+			}
+			var t turn
+			err := r.readJSON(&t, "turns", slot.Name(), dir.Name(), "turn.json")
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // The runner may still be preparing this turn.
+			}
+			if err != nil {
+				return fmt.Errorf("read turn.json: %w", err)
+			}
+			if t.Slot != slot.Name() || t.Account == "" || t.Turn < 1 || t.StartedAt.IsZero() || t.DurationMs < 0 {
+				return errors.New("invalid turn.json metadata")
+			}
+			switch t.Status {
+			case "completed", "running", "failed":
+			default:
+				t.Status = "unknown"
+			}
+			t.StartedAt = t.StartedAt.UTC()
+			s.Turns = append(s.Turns, t)
+		}
+	}
+	return nil
+}
+
+func (r runFiles) snapshot() (snapshot, error) {
+	run, err := r.run()
+	if err != nil {
+		return snapshot{}, err
+	}
+	s := snapshot{
+		runRecord: run, Name: filepath.Base(string(r)),
+		Identities: []identity{}, Turns: []turn{}, Events: []event{},
+	}
+	type generationKey struct {
+		slot string
+		num  int
+	}
+	generations := map[generationKey]int{}
+	if err := readLog(r, "identities.jsonl", func(id identity) {
+		id.CreatedAt = id.CreatedAt.UTC()
+		if id.RetiredAt != nil {
+			t := id.RetiredAt.UTC()
+			id.RetiredAt = &t
+		}
+		k := generationKey{id.Slot, id.Generation}
+		if i, ok := generations[k]; ok {
+			s.Identities[i] = id
+		} else {
+			generations[k] = len(s.Identities)
+			s.Identities = append(s.Identities, id)
+		}
+	}); err != nil {
+		return snapshot{}, err
+	}
+	if err := r.collectTurns(&s); err != nil {
+		return snapshot{}, err
+	}
+	if err := r.collectEvents(&s); err != nil {
+		return snapshot{}, err
+	}
+	s.ObservedAt = time.Now().UTC()
+	// Separate published artifacts are atomic, not a single transaction.
+	// Stable timestamp order preserves log order among ties in each source.
+	sort.SliceStable(s.Identities, func(i, j int) bool { return s.Identities[i].CreatedAt.Before(s.Identities[j].CreatedAt) })
+	sort.SliceStable(s.Turns, func(i, j int) bool {
+		a, b := s.Turns[i], s.Turns[j]
+		if !a.StartedAt.Equal(b.StartedAt) {
+			return a.StartedAt.Before(b.StartedAt)
+		}
+		if a.Slot != b.Slot {
+			return a.Slot < b.Slot
+		}
+		return a.Turn < b.Turn
+	})
+	sort.SliceStable(s.Events, func(i, j int) bool { return s.Events[i].At.Before(s.Events[j].At) })
+	if s.StartedAt.IsZero() {
+		for _, earliest := range []time.Time{firstTime(s.Identities, func(i identity) time.Time { return i.CreatedAt }), firstTime(s.Turns, func(t turn) time.Time { return t.StartedAt }), firstTime(s.Events, func(e event) time.Time { return e.At })} {
+			if !earliest.IsZero() && (s.StartedAt.IsZero() || earliest.Before(s.StartedAt)) {
+				s.StartedAt = earliest
+			}
+		}
+		if s.StartedAt.IsZero() {
+			s.StartedAt = s.ObservedAt
+			if s.FinishedAt != nil && !s.FinishedAt.IsZero() {
+				s.StartedAt = *s.FinishedAt
+			}
+		}
+	}
+	return s, nil
+}
+
+func firstTime[T any](values []T, at func(T) time.Time) time.Time {
+	for _, v := range values {
+		if t := at(v); !t.IsZero() {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+func (r runFiles) collectEvents(s *snapshot) error {
+	if err := readLog(r, "board.jsonl", func(n struct {
+		Slot, Account, Type, Text string
+		CreatedAt                 time.Time
+		ExpiresAt                 *time.Time
+	}) {
+		var expires *time.Time
+		if n.Type == "CLAIM" && n.ExpiresAt != nil {
+			t := n.ExpiresAt.UTC()
+			expires = &t
+		}
+		s.Events = append(s.Events, event{At: n.CreatedAt.UTC(), Slot: n.Slot, Account: n.Account, Kind: "board", Label: n.Type, Text: n.Text, ExpiresAt: expires})
+	}); err != nil {
+		return err
+	}
+	if err := readLog(r, "messages.jsonl", func(m struct {
+		From, FromAccount, To, Text string
+		CreatedAt                   time.Time
+	}) {
+		s.Events = append(s.Events, event{At: m.CreatedAt.UTC(), Slot: m.From, Account: m.FromAccount, Kind: "message", Label: "To " + m.To, Text: m.Text})
+	}); err != nil {
+		return err
+	}
+	return readLog(r, "reviews.jsonl", func(rec reviewRecord) {
+		if e, ok := rec.event(); ok {
+			s.Events = append(s.Events, e)
+		}
+	})
+}
+
+type reviewRecord struct {
+	Kind, ID, RequestID, Branch, Head, Commit, Decision, Note string
+	AuthorSlot, AuthorAccount, ReviewerSlot, ReviewerAccount  string
+	MergedBySlot, MergedByAccount                             string
+	CreatedAt                                                 time.Time
+}
+
+func (r reviewRecord) event() (event, bool) {
+	e := event{At: r.CreatedAt.UTC(), Kind: "review"}
+	var description string
+	switch r.Kind {
+	case "request":
+		e.Slot, e.Account, e.Label = r.AuthorSlot, r.AuthorAccount, "Review requested"
+		description = fmt.Sprintf("%s · %s at %.12s", r.ID, r.Branch, r.Head)
+	case "review":
+		e.Slot, e.Account = r.ReviewerSlot, r.ReviewerAccount
+		switch r.Decision {
+		case "approve":
+			e.Label = "Review approved"
+		case "changes":
+			e.Label = "Changes requested"
+		default:
+			return event{}, false
+		}
+		description = fmt.Sprintf("%s · %s at %.12s", r.RequestID, r.Branch, r.Head)
+	case "merged":
+		e.Kind, e.Slot, e.Account, e.Label = "merge", r.MergedBySlot, r.MergedByAccount, "Merged into main"
+		description = fmt.Sprintf("%s → main at %.12s", r.Branch, r.Commit)
+		if r.RequestID != "" {
+			description = r.RequestID + " · " + description
+		}
+	default:
+		return event{}, false
+	}
+	e.Text = description
+	if note := strings.TrimSpace(r.Note); note != "" && r.Kind != "merged" {
+		for i := range note {
+			if i >= 800 {
+				note = note[:i] + "…"
+				break
+			}
+		}
+		e.Text += " — " + note
+	}
+	return e, true
+}

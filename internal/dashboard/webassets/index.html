@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Neil · Run dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="top">
+      <div>
+        <p class="eyebrow brand"><span aria-hidden="true">N</span> NEIL / RUN OBSERVATORY</p>
+        <h1 id="run-name">Agent activity</h1>
+        <p class="muted run-meta" id="run-meta">Local run · read-only</p>
+      </div>
+      <div class="status-stack">
+        <span class="badge" id="run-status">Not loaded</span>
+        <span class="mode" id="mode">Awaiting snapshot</span>
+      </div>
+    </header>
+
+    <p class="notice" id="notice" role="status">Loading recorded run activity…</p>
+    <noscript><p class="notice">JavaScript is required to fetch and replay local run records.</p></noscript>
+
+    <div id="dashboard" hidden>
+      <section class="panel transport" aria-labelledby="replay-title">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">01 / TIME CONTROL</p>
+            <h2 id="replay-title">Run replay</h2>
+          </div>
+          <div class="actions">
+            <button type="button" id="play">Play replay</button>
+            <button type="button" id="latest" class="primary">Jump to latest</button>
+          </div>
+        </div>
+        <div class="scrub-header">
+          <label for="scrub">Replay position</label>
+          <time id="selected-time" class="mono"></time>
+        </div>
+        <input type="range" id="scrub" min="0" max="0" value="0">
+        <div class="scrub-ends mono" aria-hidden="true"><span id="start-time"></span><span id="end-time"></span></div>
+        <div class="toolbar">
+          <div class="field"><label for="speed">Playback speed</label><select id="speed"><option value="1">1×</option><option value="10" selected>10×</option><option value="60">60×</option><option value="300">300×</option></select></div>
+          <div class="field"><label for="focus">Focus agent / slot</label><select id="focus"><option value="">All agents</option></select></div>
+        </div>
+      </section>
+
+      <section class="metrics" aria-label="Counts at replay position" id="metrics"></section>
+
+      <section class="panel timeline" aria-labelledby="timeline-title">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">02 / AGENT LANES</p>
+            <h2 id="timeline-title">Turn timeline</h2>
+          </div>
+          <ul class="legend" aria-label="Turn status legend">
+            <li><span class="token complete" aria-hidden="true">✓</span> Completed</li>
+            <li><span class="token active" aria-hidden="true">…</span> Open</li>
+            <li><span class="token failed" aria-hidden="true">!</span> Failed</li>
+          </ul>
+        </div>
+        <p class="muted hint">Turn intervals and coordination markers are cut off at the selected time. An open record does not verify that a process is alive.</p>
+        <div id="lanes"></div>
+      </section>
+
+      <section aria-labelledby="coord-title" class="coordination">
+        <div class="section-head">
+          <p class="eyebrow">03 / RECORDED ACTIVITY</p>
+          <h2 id="coord-title">Coordination &amp; repository</h2>
+          <p class="muted hint">Newest first at the selected time. A claim here is a recorded board entry, not proof it is still active.</p>
+        </div>
+        <div class="event-grid" id="events"></div>
+      </section>
+    </div>
+    <footer>Read-only view of local Neil records. Board entries and messages may contain sensitive text.</footer>
+  </main>
+</body>
+</html>

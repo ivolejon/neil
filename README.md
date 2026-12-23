@@ -143,6 +143,20 @@ git apply --check "$PATCH"
 
 If you want to try the changes, run `git apply "$PATCH"` in that review checkout and run your project's tests. Use trusted adapters: agent commands run with your user permissions.
 
+## Activity dashboard
+
+While Neil is working, copy the printed run directory into a second terminal:
+
+```sh
+./neil dashboard /path/to/neil-run-directory
+```
+
+Open the printed URL in a browser on the same machine. The server is read-only, binds only to loopback, and needs no internet connection, frontend build, or extra runtime dependencies. Stop it with Ctrl+C; Neil can keep running independently.
+
+The view follows recorded turns, board entries and claims, messages, reviews, and merges. Scrub or play the timeline to see activity at a selected time, filter by agent or slot, or select **Jump to latest** to resume following new data. You can also replay runs from older Neil versions; a legacy run without a finish marker may have an unknown state.
+
+The dashboard shows records, not agent thoughts or process liveness: an abruptly stopped run can leave a turn marked open. It doesn't serve prompts, adapter output, or repository files. Board entries and messages may still contain sensitive local text, so don't forward the server or share its content indiscriminately.
+
 ## Check Neil itself
 
 ```sh

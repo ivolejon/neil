@@ -8,6 +8,8 @@ import (
 	"syscall"
 
 	"github.com/ivolejon/neil/internal/cli"
+	"github.com/ivolejon/neil/internal/dashboard"
+	"github.com/ivolejon/neil/internal/dashboard/webassets"
 	"github.com/ivolejon/neil/internal/runner"
 )
 
@@ -17,7 +19,8 @@ func main() {
 
 func execute(args []string) int {
 	var err error
-	if len(args) > 0 && args[0] == "run" {
+	switch {
+	case len(args) > 0 && args[0] == "run":
 		switch {
 		case len(args) == 2 && (args[1] == "--help" || args[1] == "-h"):
 			fmt.Println("Usage: neil run <repo> <task.md> <config.json>")
@@ -33,7 +36,20 @@ func execute(args []string) int {
 			defer cancel()
 			err = runner.Run(ctx, args[1:], os.Stdout, executable)
 		}
-	} else {
+	case len(args) > 0 && args[0] == "dashboard":
+		const usage = "Usage: neil dashboard <run-directory>"
+		switch {
+		case len(args) == 2 && (args[1] == "--help" || args[1] == "-h"):
+			fmt.Println(usage)
+			return 0
+		case len(args) != 2:
+			fmt.Fprintln(os.Stderr, usage)
+			return 2
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		err = dashboard.Serve(ctx, args[1], os.Stdout, webassets.FS)
+	default:
 		var cwd string
 		cwd, err = os.Getwd()
 		if err == nil {

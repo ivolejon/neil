@@ -43,13 +43,14 @@ type runRecord struct {
 	PeerReview        bool           `json:"peerReview"`
 	Checks            string         `json:"checks"`
 	ClaimTTL          int            `json:"claimTtlSeconds"`
+	Status            string         `json:"status"`
+	StartedAt         string         `json:"startedAt"`
 	Main              string         `json:"main,omitempty"`
 	WorkersUsed       int            `json:"workersUsed"`
 	WorkerGenerations int            `json:"workerGenerations"`
 	Turns             int            `json:"turns"`
 	TurnsBySlot       map[string]int `json:"turnsBySlot,omitempty"`
 	GenerationsBySlot map[string]int `json:"generationsBySlot,omitempty"`
-	Status            string         `json:"status,omitempty"`
 	Error             string         `json:"error,omitempty"`
 	FinishedAt        string         `json:"finishedAt,omitempty"`
 }
@@ -131,9 +132,7 @@ func executeTurn(ctx context.Context, p *progress, c config, s *slotState, dir, 
 	prompt := workerPrompt(task, dir, head, c, s, snapshot)
 	s.fresh = false
 	startedAt := time.Now()
-	p.log("Starting %s (%s) turn %d\n", s.slot, s.account, turn)
-	failure := runAdapter(ctx, c.Agent, c.Timeout, s.cwd, dir, bin, s.slot, s.account, prompt, turnDir)
-	s.turns = turn
+	turnFile := filepath.Join(turnDir, "turn.json")
 	record := struct {
 		Slot       string  `json:"slot"`
 		Account    string  `json:"account"`
@@ -144,12 +143,19 @@ func executeTurn(ctx context.Context, p *progress, c config, s *slotState, dir, 
 		StartedAt  string  `json:"startedAt"`
 		DurationMs int64   `json:"durationMs"`
 		MainHead   string  `json:"mainHead"`
-	}{s.slot, s.account, s.generation, turn, "completed", nil, startedAt.UTC().Format(dateFormat), time.Since(startedAt).Milliseconds(), head}
+	}{Slot: s.slot, Account: s.account, Generation: s.generation, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), MainHead: head}
+	if err := writeJSON(turnFile, record); err != nil {
+		return err
+	}
+	p.log("Starting %s (%s) turn %d\n", s.slot, s.account, turn)
+	failure := runAdapter(ctx, c.Agent, c.Timeout, s.cwd, dir, bin, s.slot, s.account, prompt, turnDir)
+	s.turns = turn
+	record.Status, record.DurationMs = "completed", time.Since(startedAt).Milliseconds()
 	if failure != nil {
 		message := failure.Error()
 		record.Status, record.Error = "failed", &message
 	}
-	if err := errors.Join(failure, writeJSON(filepath.Join(turnDir, "turn.json"), record)); err != nil {
+	if err := errors.Join(failure, writeJSON(turnFile, record)); err != nil {
 		return err
 	}
 	identity, err := store.GetIdentity(dir, s.slot)
@@ -260,7 +266,7 @@ func runRounds(ctx context.Context, p *progress, c config, states []*slotState, 
 
 // Run starts a run for repo, task and config. executable is the current neil
 // binary, which will also serve the worker commands.
-func Run(ctx context.Context, args []string, out io.Writer, executable string) error {
+func Run(ctx context.Context, args []string, out io.Writer, executable string) (result error) {
 	if len(args) != 3 {
 		return errors.New("usage: neil run <repo> <task.md> <config.json>")
 	}
@@ -296,15 +302,30 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) e
 	if err != nil {
 		return err
 	}
+	runFile := filepath.Join(dir, "run.json")
+	record := runRecord{
+		Repo: repo, Base: base, Workers: c.Workers, MaxAgents: c.MaxAgents,
+		PeerReview: c.PeerReview, Checks: c.Checks, ClaimTTL: c.ClaimTTL,
+		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat),
+	}
+	if err := writeJSON(runFile, record); err != nil {
+		return err
+	}
+	// Close the lifecycle on setup failure. Once finalization has set
+	// FinishedAt, do not overwrite its metrics or patch outcome.
+	defer func() {
+		if result != nil && record.FinishedAt == "" {
+			record.Status, record.Error = "failed", result.Error()
+			record.FinishedAt = time.Now().UTC().Format(dateFormat)
+			if err := writeJSON(runFile, record); err != nil {
+				result = errors.Join(result, fmt.Errorf("persist failed run status: %w", err))
+			}
+		}
+	}()
 	p := progress{out: out}
 	p.log("Run directory: %s\nBase commit: %s\n", dir, base)
 	paths, err := store.EnsureSharedLayout(dir)
 	if err != nil {
-		return err
-	}
-	runFile := filepath.Join(dir, "run.json")
-	record := runRecord{Repo: repo, Base: base, Workers: c.Workers, MaxAgents: c.MaxAgents, PeerReview: c.PeerReview, Checks: c.Checks, ClaimTTL: c.ClaimTTL}
-	if err := writeJSON(runFile, record); err != nil {
 		return err
 	}
 	if err := setupTeam(ctx, dir, paths.TeamGit, repo, base); err != nil {
@@ -336,7 +357,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) e
 	// interrupted run can still publish what reached team main.
 	finalCtx, finish := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
 	defer finish()
-	return finalizeRun(finalCtx, &p, dir, paths.TeamGit, record, states, runErr)
+	return finalizeRun(finalCtx, &p, dir, paths.TeamGit, &record, states, runErr)
 }
 
 func savePatch(ctx context.Context, team, patch, base, head string) error {
@@ -355,7 +376,7 @@ func savePatch(ctx context.Context, team, patch, base, head string) error {
 	return os.Rename(name, patch)
 }
 
-func finalizeRun(ctx context.Context, p *progress, dir, team string, record runRecord, states []*slotState, runErr error) error {
+func finalizeRun(ctx context.Context, p *progress, dir, team string, record *runRecord, states []*slotState, runErr error) error {
 	record.TurnsBySlot = make(map[string]int, len(states))
 	record.GenerationsBySlot = make(map[string]int, len(states))
 	for _, state := range states {

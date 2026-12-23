@@ -22,6 +22,7 @@ const Usage = `Usage: neil <command> [options]
 
 Runner:
   neil run <repo> <task.md> <config.json>
+  neil dashboard <run-directory>
 
 Board:
   neil board read
@@ -54,7 +55,7 @@ type runConfig struct {
 	Checks     string `json:"checks"`
 }
 
-// Main dispatches a worker command. The executable handles the run command.
+// Main dispatches a worker command. The executable handles run and dashboard.
 func Main(argv []string, getenv func(string) string, cwd string) (string, error) {
 	if len(argv) == 0 || argv[0] == "--help" || argv[0] == "-h" {
 		return Usage, nil
