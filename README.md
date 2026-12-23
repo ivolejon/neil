@@ -240,7 +240,7 @@ Neil records token and cost usage when an adapter reports it. Each turn appends 
 
 Numeric fields are omitted when the adapter did not report them. A missing field means `unknown`, never zero; a reported zero stays a known zero. `source` is `pi-json`, `usage-file`, or `unknown`. Old runs without `shared/usage.jsonl` keep working and show usage as `unknown`.
 
-**Pi JSON mode.** When the `agent` command is `pi` with `--mode json` (or `--mode=json`), Neil reads the authoritative assistant `message.usage` from `message_end` events in the turn's JSONL stdout. Streaming `message_update` records are ignored so repeated cumulative usage is not double-counted, and compaction summary usage is included. For example:
+**Pi JSON mode.** When the `agent` command is `pi`, Neil adds `--mode json` unless the config already sets `--mode` (an explicit `--mode text` or other mode is preserved). Neil reads the authoritative assistant `message.usage` from `message_end` events in the turn's JSONL stdout. Streaming `message_update` records are ignored so repeated cumulative usage is not double-counted, and compaction summary usage is included. For example:
 
 ```json
 {
@@ -249,7 +249,7 @@ Numeric fields are omitted when the adapter did not report them. A missing field
 }
 ```
 
-If `pi` runs without JSON mode, it cannot report usage unless it uses the usage-file protocol below; that turn is recorded as `unknown`.
+If `pi` runs with a non-JSON mode, it cannot report usage unless it uses the usage-file protocol below; that turn is recorded as `unknown`.
 
 **Other adapters (`NEIL_USAGE_FILE`).** Neil sets `NEIL_USAGE_FILE` in the adapter environment to a per-turn file path. An optional adapter can write reported usage there before exiting. The file may contain one JSON object, a JSON array, or JSON Lines. Records can use the `shared/usage.jsonl` field names, or Pi-style fields:
 
@@ -270,7 +270,7 @@ Missing fields stay `unknown`, and records default to `source: "usage-file"`. If
 }
 ```
 
-Known usage is summed against both limits. When the configured threshold is reached, Neil posts an `OBSERVED` budget warning to the board with the current token/cost totals and notes unknown usage when present. Warnings have a 60-second cooldown so several turns finishing near the limit do not spam the board. When either limit is reached, Neil stops scheduling new turns and records the budget stop as an explicit run policy in `run.json`, not as an agent failure; normal patch and result-branch publication rules still apply. `runTimeoutSeconds` remains a separate wall-clock safeguard. Unknown usage is shown as `unknown` and is never counted as zero spend.
+Known usage is summed against both limits. When the configured threshold is reached, Neil posts an `OBSERVED` budget warning to the board with the current token/cost totals and notes unknown usage when present. Warnings have a 60-second cooldown so several turns finishing near the limit do not spam the board. When either limit is reached, Neil stops scheduling new turns and records the budget stop as an explicit run policy in `run.json`, not as an agent failure. A pure budget stop keeps `status: "completed"` and no `error`; `run.json` records `stopReason` with the exhausted limit plus `usage` and `budget` summaries. Normal patch and result-branch publication rules still apply. `runTimeoutSeconds` remains a separate wall-clock safeguard. Unknown usage is shown as `unknown` and is never counted as zero spend.
 
 ## Inspect the result
 
@@ -311,7 +311,7 @@ Open the printed run directory for `run.json` and the logs. `run.json` includes 
 
 ```text
 <run directory>/
-  run.json                   Base, final main, status, agent counts and turns by agent
+  run.json                   Base, final main, status, agent counts, turns, usage/budget summaries and stopReason
   implementation.patch       Only if output.patch was explicitly set to true
   shared/
     board.jsonl              Claims, findings, and merge summaries
