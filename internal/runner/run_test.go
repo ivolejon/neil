@@ -174,6 +174,9 @@ type metrics struct {
 	TurnsBySlot       map[string]int
 	GenerationsBySlot map[string]int
 	Main              string
+	Status            string
+	Error             string
+	FinishedAt        string
 }
 
 func readMetrics(t *testing.T, dir string) metrics {
@@ -225,7 +228,8 @@ fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerSlot": 2})
 	contains(t, read(t, dir, "implementation.patch"), "worker1.txt", "worker2.txt", "+worker1", "+worker2")
 	contains(t, read(t, dir, "shared/board.jsonl"), `"type":"ONBOARD"`, `"type":"CLAIM"`, `"type":"PATCH_SUMMARY"`, `"type":"RETIRE"`)
 	m := readMetrics(t, dir)
-	if m.Main == "" || m.Main == f.base || m.Workers != 2 || m.MaxAgents != 4 || m.WorkersUsed != 2 || m.Turns != 4 {
+	if m.Main == "" || m.Main == f.base || m.Workers != 2 || m.MaxAgents != 4 || m.WorkersUsed != 2 || m.Turns != 4 ||
+		m.Status != "completed" || m.Error != "" || m.FinishedAt == "" {
 		t.Fatalf("unexpected metadata: %+v", m)
 	}
 	f.sourceUntouched()
@@ -343,6 +347,14 @@ wait
 				t.Errorf("unexpected stderr: %q", got)
 			}
 			contains(t, read(t, turn, "turn.json"), `"status": "failed"`, kind.message)
+			if patch := read(t, dir, "implementation.patch"); patch != "" {
+				t.Errorf("unexpected patch: %s", patch)
+			}
+			m := readMetrics(t, dir)
+			if m.Status != "failed" || !strings.Contains(m.Error, kind.message) || m.FinishedAt == "" || m.Main != f.base ||
+				m.WorkersUsed != 1 || m.WorkerGenerations != 1 || m.Turns != 1 {
+				t.Errorf("unexpected metadata: %+v", m)
+			}
 			if kind.field == "timeoutSeconds" {
 				time.Sleep(800 * time.Millisecond)
 				if _, err := os.Stat(filepath.Join(dir, "orphan")); !os.IsNotExist(err) {
@@ -354,6 +366,41 @@ wait
 	}
 }
 
+func TestWorkerTimeoutExportsOnlyMergedWork(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(workerFunctions+`
+if [ "$NEIL_SLOT" = worker1 ]; then
+  make_branch landed landed.txt
+  neil merge landed
+  touch "$NEIL_RUN/landed"
+else
+  wait_for landed
+  make_branch unmerged unmerged.txt
+  sleep 30
+fi`, map[string]any{"timeoutSeconds": 4, "peerReview": false})
+	if err == nil || !strings.Contains(err.Error(), "worker2: timed out") {
+		t.Fatalf("unexpected result: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	team := filepath.Join(dir, "shared", "team.git")
+	if _, err := gitutil.Run(context.Background(), team, "rev-parse", "--verify", "refs/heads/unmerged"); err != nil {
+		t.Fatalf("expected unmerged work on the team repo: %v", err)
+	}
+	patch := read(t, dir, "implementation.patch")
+	contains(t, patch, "+++ b/landed.txt", "+worker1")
+	if strings.Contains(patch, "unmerged.txt") {
+		t.Errorf("patch included unmerged work: %s", patch)
+	}
+	m := readMetrics(t, dir)
+	if m.Status != "failed" || !strings.Contains(m.Error, "worker2: timed out") || m.FinishedAt == "" || m.Main == "" || m.Main == f.base ||
+		m.WorkersUsed != 2 || m.WorkerGenerations != 2 || m.Turns != 2 ||
+		!reflect.DeepEqual(m.TurnsBySlot, map[string]int{"worker1": 1, "worker2": 1}) ||
+		!reflect.DeepEqual(m.GenerationsBySlot, map[string]int{"worker1": 1, "worker2": 1}) {
+		t.Errorf("unexpected metadata: %+v", m)
+	}
+	contains(t, output, "Patch: "+filepath.Join(dir, "implementation.patch"))
+	f.sourceUntouched()
+}
+
 func TestAdapterNonzeroExitFailsRun(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run("echo 'cannot continue' >&2; exit 23", map[string]any{"workers": 1})
@@ -362,7 +409,32 @@ func TestAdapterNonzeroExitFailsRun(t *testing.T) {
 	}
 	contains(t, read(t, dir, "turns/worker1/g1-t1/stderr.txt"), "cannot continue")
 	contains(t, read(t, dir, "turns/worker1/g1-t1/turn.json"), `"status": "failed"`)
+	m := readMetrics(t, dir)
+	if m.Status != "failed" || !strings.Contains(m.Error, "exited with 23") {
+		t.Errorf("unexpected metadata: %+v", m)
+	}
 	f.sourceUntouched()
+}
+
+func TestPatchExportFailureStillFinalizesMetadata(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(`mkdir "$NEIL_RUN/implementation.patch"; exit 23`, map[string]any{"workers": 1})
+	if err == nil {
+		t.Fatalf("expected both worker and export errors:\n%s", output)
+	}
+	contains(t, err.Error(), "worker1: exited with 23", "export implementation.patch")
+	m := readMetrics(t, dir)
+	if m.Status != "failed" || m.FinishedAt == "" || m.Main != f.base || m.Turns != 1 {
+		t.Errorf("unexpected metadata: %+v", m)
+	}
+	contains(t, m.Error, "worker1: exited with 23", "export implementation.patch")
+	if strings.Contains(output, "Patch: ") {
+		t.Errorf("reported an unpublished patch: %s", output)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".implementation-*.patch"))
+	if err != nil || len(matches) != 0 {
+		t.Errorf("temporary patch files: %v, %v", matches, err)
+	}
 }
 
 func TestAdapterPromptArgumentAndStdinContract(t *testing.T) {

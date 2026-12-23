@@ -19,7 +19,10 @@ import (
 	"github.com/ivolejon/neil/internal/store"
 )
 
-const dateFormat = "2006-01-02T15:04:05.000Z"
+const (
+	dateFormat          = "2006-01-02T15:04:05.000Z"
+	finalizationTimeout = 30 * time.Second
+)
 
 type progress struct {
 	mu  sync.Mutex
@@ -41,11 +44,13 @@ type runRecord struct {
 	Checks            string         `json:"checks"`
 	ClaimTTL          int            `json:"claimTtlSeconds"`
 	Main              string         `json:"main,omitempty"`
-	WorkersUsed       int            `json:"workersUsed,omitempty"`
-	WorkerGenerations int            `json:"workerGenerations,omitempty"`
-	Turns             int            `json:"turns,omitempty"`
+	WorkersUsed       int            `json:"workersUsed"`
+	WorkerGenerations int            `json:"workerGenerations"`
+	Turns             int            `json:"turns"`
 	TurnsBySlot       map[string]int `json:"turnsBySlot,omitempty"`
 	GenerationsBySlot map[string]int `json:"generationsBySlot,omitempty"`
+	Status            string         `json:"status,omitempty"`
+	Error             string         `json:"error,omitempty"`
 	FinishedAt        string         `json:"finishedAt,omitempty"`
 }
 
@@ -323,17 +328,34 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) e
 		}
 		states[i] = state
 	}
-	if err := runRounds(ctx, &p, c, states, dir, paths.TeamGit, paths.Bin, task); err != nil {
-		return err
+	runErr := runRounds(ctx, &p, c, states, dir, paths.TeamGit, paths.Bin, task)
+	if runErr == nil {
+		runErr = context.Cause(ctx)
 	}
-	record.Main, err = mainHead(ctx, paths.TeamGit)
+	// The round has drained. Give export its own deadline so a timed-out or
+	// interrupted run can still publish what reached team main.
+	finalCtx, finish := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
+	defer finish()
+	return finalizeRun(finalCtx, &p, dir, paths.TeamGit, record, states, runErr)
+}
+
+func savePatch(ctx context.Context, team, patch, base, head string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(patch), ".implementation-*.patch")
 	if err != nil {
 		return err
 	}
-	patch := filepath.Join(dir, "implementation.patch")
-	if _, err := gitutil.Run(ctx, paths.TeamGit, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--output="+patch, base, record.Main, "--"); err != nil {
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Close(); err != nil {
 		return err
 	}
+	if _, err := gitutil.Run(ctx, team, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--output="+name, base, head, "--"); err != nil {
+		return err
+	}
+	return os.Rename(name, patch)
+}
+
+func finalizeRun(ctx context.Context, p *progress, dir, team string, record runRecord, states []*slotState, runErr error) error {
 	record.TurnsBySlot = make(map[string]int, len(states))
 	record.GenerationsBySlot = make(map[string]int, len(states))
 	for _, state := range states {
@@ -345,10 +367,26 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) e
 		record.Turns += state.turns
 		record.WorkerGenerations += state.generation
 	}
-	record.FinishedAt = time.Now().UTC().Format(dateFormat)
-	if err := writeJSON(runFile, record); err != nil {
-		return err
+	patch := filepath.Join(dir, "implementation.patch")
+	head, exportErr := mainHead(ctx, team)
+	if exportErr == nil {
+		record.Main = head
+		exportErr = savePatch(ctx, team, patch, record.Base, head)
 	}
-	p.log("Main: %s\nWorkers: %d used of %d configured, %d generations\nTurns: %d\nPatch: %s\n", record.Main, record.WorkersUsed, c.Workers, record.WorkerGenerations, record.Turns, patch)
-	return nil
+	if exportErr != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("export implementation.patch: %w", exportErr))
+	}
+	record.Status = "completed"
+	if runErr != nil {
+		record.Status, record.Error = "failed", runErr.Error()
+	}
+	record.FinishedAt = time.Now().UTC().Format(dateFormat)
+	metadataErr := writeJSON(filepath.Join(dir, "run.json"), record)
+	if metadataErr != nil {
+		metadataErr = fmt.Errorf("finalize run.json: %w", metadataErr)
+	}
+	if exportErr == nil {
+		p.log("Main: %s\nWorkers: %d used of %d configured, %d generations\nTurns: %d\nPatch: %s\n", record.Main, record.WorkersUsed, record.Workers, record.WorkerGenerations, record.Turns, patch)
+	}
+	return errors.Join(runErr, metadataErr)
 }

@@ -18,7 +18,7 @@ The target repository needs at least one commit. Neil starts from its committed 
 
 Each worker gets `neil` on `PATH` and the environment variables `NEIL_RUN`, `NEIL_SLOT`, and `NEIL_ACCOUNT`. Workers use `neil board`, `neil msg`, `neil claim`, `neil review`, `neil merge`, and `neil retire` to coordinate. By default, merges require another worker's approval of the current branch head. Configured checks must also pass before the local team branch advances.
 
-The printed run directory holds `run.json`, shared board and review logs, per-turn prompts and diagnostics, and `implementation.patch` after a successful run. Inspect the patch and verify it with `git apply --check` from a checkout at the recorded base commit before applying it.
+The printed run directory holds `run.json`, shared board and review logs, per-turn prompts and diagnostics, and `implementation.patch`. If a worker turn fails or times out, Neil still attempts to export the changes already merged into team `main` and save the final worker counts in `run.json`. The command exits nonzero and `run.json` reports `status: "failed"` and the error. The patch can be empty or incomplete; it never includes unmerged branches. Inspect it and verify it with `git apply --check` from a checkout at the recorded base commit before applying it.
 
 Separate checkouts are not a security sandbox. Adapters run as your user, and prompts and logs can contain repository contents. Use trusted adapters and only send code to providers you are authorized to use.
 
