@@ -685,6 +685,9 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 				MaxTokens: limits.MaxTokens, MaxCostUSD: limits.MaxCostUSD, WarnAtPercent: limits.WarnAtPercent,
 				Percent: evaluation.Percent, Exhausted: evaluation.Exhausted, Reason: evaluation.Reason,
 			}
+			if evaluation.Exhausted && runErr == nil && record.StopReason == "" {
+				record.StopReason = "budget exhausted: " + evaluation.Reason
+			}
 		}
 	}
 	// The round has drained. Give recovery its own deadline so a timed-out
