@@ -138,7 +138,14 @@ func RetireIdentity(dir, slot, account, reason string) (bool, Note, error) {
 			return err
 		}
 		note, err = AppendNote(dir, Note{Type: "RETIRE", Slot: slot, Account: account, Text: account + " is retiring.", Detail: reason})
-		return err
+		if err != nil {
+			return err
+		}
+		if actor, ok := ActorFromIdentity(slot, account); ok {
+			_, err = AppendEvent(dir, actor, "retire.recorded", map[string]any{"slot": slot})
+			return err
+		}
+		return nil
 	})
 	return already, note, err
 }

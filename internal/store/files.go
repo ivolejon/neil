@@ -13,16 +13,16 @@ import (
 )
 
 type Paths struct {
-	Shared, Identities, Board, Messages, Reviews, Cursors, Locks, Bin, TeamGit string
-	RecruitRequests, RecruitDecisions                                          string
-	MessageDeliveries, MessageAcks                                             string
+	Shared, Identities, Board, Messages, Reviews, Events, Cursors, Locks, Bin, TeamGit string
+	RecruitRequests, RecruitDecisions                                                  string
+	MessageDeliveries, MessageAcks                                                     string
 }
 
 func RunPaths(dir string) Paths {
 	s := filepath.Join(dir, "shared")
 	return Paths{
 		Shared: s, Identities: filepath.Join(s, "identities.jsonl"), Board: filepath.Join(s, "board.jsonl"),
-		Messages: filepath.Join(s, "messages.jsonl"), Reviews: filepath.Join(s, "reviews.jsonl"),
+		Messages: filepath.Join(s, "messages.jsonl"), Reviews: filepath.Join(s, "reviews.jsonl"), Events: filepath.Join(s, "events.jsonl"),
 		RecruitRequests: filepath.Join(s, "recruit-requests.jsonl"), RecruitDecisions: filepath.Join(s, "recruit-decisions.jsonl"),
 		MessageDeliveries: filepath.Join(s, "message-deliveries.jsonl"), MessageAcks: filepath.Join(s, "message-acks.jsonl"),
 		Cursors: filepath.Join(s, "cursors"), Locks: filepath.Join(s, "locks"),

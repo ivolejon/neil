@@ -155,8 +155,80 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | `checks` | Shell command run against the proposed merge in the integration checkout. |
 | `agent` | Command and arguments for the agent CLI. Neil substitutes an argument that is exactly `{prompt}`, or sends the prompt on stdin if no such argument exists. |
 | `output` | Optional branch and patch settings. Omit for a local `chore/{runId}` branch and no patch. |
+| `skills` | Optional list of Go-loop skills: `name`, one of `command` or `builtin: "log"`, optional `events`, `intervalSeconds`, `timeoutSeconds`, `maxOutputBytes`. Absent or empty disables the skill loop. |
+| `hooks` | Optional list of external hooks: `name`, `command`, optional `events`, `timeoutSeconds`, `maxOutputBytes`. Each hook receives event JSON on stdin and returns JSON Lines actions on stdout. |
+| `budget` | Optional skill-loop limits: `maxSkillCycles`, `maxHookRuns`, `maxActions`, `maxOutputBytes`, `timeoutSeconds`. |
+| `wake` | Optional skill-loop wake settings: `tickerSeconds` and event namespace/type filters in `events`. |
+
+All four runtime fields are opt-in and optional; a config without them behaves exactly as before. A hook runs with a timeout and bounded output, and its failures are logged without stopping the run. Hooks never write shared logs directly: they emit actions (board note, message, recruit, retire, stop-turn, log) and the runner validates and applies them. Skill and system identities use separate `skill:`/`system` namespaces and cannot impersonate `agent-N` identities, and a skill action cannot change an agent's identity.
 
 Migrating an old config? Remove `workers`, set `maxAgents` if you want a limit other than 10, and rename `maxTurnsPerSlot` to `maxTurnsPerAgent`. Neil rejects the old keys for new runs.
+
+### Events and the opt-in skill loop
+
+New runs write `shared/events.jsonl` as an atomic, append-only index of what happened. Each line is one JSON object with a contiguous `seq` starting at 1, an UTC `at` timestamp (`2006-01-02T15:04:05.000Z`), an `actor`, a `type`, and a bounded flat `payload`:
+
+```json
+{"seq":7,"at":"2026-02-01T10:00:08.000Z","actor":{"kind":"skill","id":"skill:audit"},"type":"action.applied","payload":{"action":"board_note","target":"G4"}}
+```
+
+- **Actors and identity safety.** `actor.kind` is `agent`, `system`, or `skill`. Agent actors require a canonical `agent-N` ID; `system` is the fixed `{"kind":"system","id":"system"}` identity; skills live in `skill:<name>` with a lowercase name (`[a-z0-9][a-z0-9._-]{0,31}`) that cannot be `system` or start with `agent-`. System and skill identities can never present themselves as an ordinary agent.
+- **Event types.** Types use `<namespace>.<name>`; namespaces are `run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`, `action`, `hook`, and `skill`. Sources emit run/turn lifecycle, `board.note`, `message.sent`/`delivered`/`acked`, `review.requested`/`responded`, `merge.completed`, `recruit.requested`/`decided`, `retire.recorded`, and runner action/hook outcomes (`action.applied`, `action.rejected`, `hook.completed`, `hook.failed`).
+- **Bounded payloads.** Payloads are flat JSON objects with scalar values only, at most 2048 encoded bytes, 16 keys, and 512-byte strings. Prompt, stdout/stderr, file contents, paths, diffs, patches, board detail, message bodies, and task text are excluded by key validation and size limits; the event log is an index, not a transcript.
+- **Old runs.** A run directory without `shared/events.jsonl` (or with legacy worker IDs) still reads and replays normally; missing event logs parse as empty and the dashboard replays the existing board/message/review/recruit artifacts. A config without the fields below keeps the previous scheduling and turn behavior: the skill loop is not started, no hooks run, and no actions are applied.
+
+The skill loop is strictly opt-in and starts only when `skills` or `hooks` is non-empty. All four runtime blocks are optional and reject unknown fields:
+
+```json
+{
+  "agent": ["pi", "--print", "--no-session", "--no-approve", "--", "{prompt}"],
+  "skills": [
+    {
+      "name": "audit",
+      "events": ["board", "message"],
+      "intervalSeconds": 10,
+      "command": ["./scripts/audit-hook", "--strict"],
+      "timeoutSeconds": 2,
+      "maxOutputBytes": 32768
+    },
+    { "name": "watcher", "events": ["turn"], "builtin": "log" }
+  ],
+  "hooks": [
+    { "name": "global-audit", "events": ["board", "review"], "command": ["./scripts/hook.sh"], "timeoutSeconds": 5, "maxOutputBytes": 65536 }
+  ],
+  "budget": { "maxSkillCycles": 10000, "maxHookRuns": 200, "maxActions": 1000, "maxOutputBytes": 65536, "timeoutSeconds": 5 },
+  "wake": { "tickerSeconds": 0.25, "events": ["board", "message"] }
+}
+```
+
+- `skills[]`: `name` is required and unique; each entry sets exactly one of `command` (nonempty string array) or `builtin: "log"`. Optional `events` filters by event kind (`run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`; empty means all), `intervalSeconds` adds a periodic tick (default 0, disabled), and `timeoutSeconds`/`maxOutputBytes` override the budget defaults.
+- `hooks[]`: `name` is required and unique, `command` is required, and `events`, `timeoutSeconds`, `maxOutputBytes` are optional. Hooks and skills run as `skill:<name>` actors; the runner owns applying their returned actions, so a hook cannot write the shared logs directly.
+- `budget`: bounds skill-loop cycles, hook executions, applied actions, hook output bytes, and default hook/skill timeouts. Exhausting a budget logs the refusal and continues the run.
+- `wake`: `tickerSeconds` controls how often the loop scans for new events (default 0.25); `events` restricts which event kinds wake it (empty means all).
+
+When a hook or skill fires, it receives one JSON object on stdin. `tick` is true for periodic/interval runs and false for event-driven wake-ups; `events` contains the new matching records:
+
+```json
+{"hook":"audit","actor":{"kind":"skill","id":"skill:audit"},"tick":false,"events":[{"seq":5,"at":"2026-02-01T10:00:06.000Z","actor":{"kind":"agent","id":"agent-1"},"type":"board.note","payload":{"label":"G3","noteType":"FACT"}}]}
+```
+
+The hook prints zero or more JSON Lines actions on stdout. Each line is one strict JSON object; unknown fields (including `actor`, `slot`, `account`, `from`, `as`), trailing data, lines over 16 KiB are rejected, and action lines beyond 64 are ignored and logged. Invalid output is logged and recorded as `action.rejected`, but never stops the run.
+
+| `action` | Allowed fields | Notes |
+| --- | --- | --- |
+| `board_note` | `noteType`, `text`, optional `detail` (≤8 KiB), `delegation` (≤100) | `noteType` is `FACT`, `OBSERVED`, `FAIL`, `CLAIM`, `PATCH_SUMMARY`, or `SUGGESTION`; `text` follows board validation. |
+| `message` | `to`, `text` | `to` is `team` or an `agent-N`; text ≤4000 characters. |
+| `recruit` | `task` | Nonempty task ≤4000 bytes; queued through the normal recruitment budget. |
+| `retire` | `reason`, optional `agent` | Only an agent principal can retire, and only itself: skill/system principals get `skill/system cannot change agent identity`. |
+| `stop_turn` | optional `reason`, optional `agent` | An agent may stop itself; a skill/system must name a valid target agent. The stopped turn is graceful, not a run failure. |
+| `log` | optional `level`, `message` | Level is `debug`, `info`, `warn`, or `error` (default `info`); written to runner progress output, not to event payloads. |
+
+Example action output from a hook that wants to add a board note and report a diagnostic:
+
+```jsonl
+{"action":"board_note","noteType":"OBSERVED","text":"hook checked the board"}
+{"action":"log","level":"info","message":"audit hook completed"}
+```
 
 ## Inspect the result
 
@@ -201,6 +273,7 @@ Open the printed run directory for `run.json` and the logs. `run.json` includes 
   implementation.patch       Only if output.patch was explicitly set to true
   shared/
     board.jsonl              Claims, findings, and merge summaries
+    events.jsonl             Append-only bounded run/board/message/review/merge/recruit/retire events
     identities.jsonl         Agent onboarding and retirement history
     messages.jsonl           Direct and team messages
     message-deliveries.jsonl Messages included in each agent's turn prompt

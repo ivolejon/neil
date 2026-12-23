@@ -15,6 +15,10 @@ type config struct {
 	Checks                                               string
 	PeerReview                                           bool
 	Output                                               outputConfig
+	Skills                                               skillSettings
+	Hooks                                                []hookConfig
+	Budget                                               budgetConfig
+	Wake                                                 wakeConfig
 }
 
 func parseConfig(data []byte) (config, error) {
@@ -101,6 +105,10 @@ func parseConfig(data []byte) (config, error) {
 			return c, fmt.Errorf("maxAgents must be at least 2 when peerReview is enabled; increase maxAgents or set peerReview to false")
 		}
 		c.InitialAgents = 2
+	}
+	c.Skills, c.Hooks, c.Budget, c.Wake, err = parseRuntimeConfig(fields)
+	if err != nil {
+		return c, err
 	}
 	c.Output, err = parseOutput(fields)
 	return c, err

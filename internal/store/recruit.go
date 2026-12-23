@@ -30,9 +30,26 @@ func ReadRecruitRequests(dir string) ([]RecruitRequest, error) {
 	return ReadJSONL[RecruitRequest](RunPaths(dir).RecruitRequests)
 }
 
-// AppendRecruitRequest atomically queues one request, without deduplication.
-// Only the runner can make a budget decision, after the current round drains.
+// AppendRecruitRequest queues one request from an active stable agent.
 func AppendRecruitRequest(dir, requester, task string) (RecruitRequest, error) {
+	actor := AgentActor(requester)
+	if err := ValidateActor(actor); err != nil {
+		return RecruitRequest{}, fmt.Errorf("invalid requester %q", requester)
+	}
+	return appendRecruitRequest(dir, actor, task, true)
+}
+
+// AppendRecruitRequestFrom queues one request on behalf of a canonical event
+// actor. Agent actors must still be active; system and skill actors use their
+// own namespaced identity, which can never collide with agent-N.
+func AppendRecruitRequestFrom(dir string, actor Actor, task string) (RecruitRequest, error) {
+	if err := ValidateActor(actor); err != nil {
+		return RecruitRequest{}, err
+	}
+	return appendRecruitRequest(dir, actor, task, actor.Kind == "agent")
+}
+
+func appendRecruitRequest(dir string, actor Actor, task string, requireActive bool) (RecruitRequest, error) {
 	if len(task) > MaxRecruitTaskBytes {
 		return RecruitRequest{}, fmt.Errorf("recruit task must be at most %d bytes", MaxRecruitTaskBytes)
 	}
@@ -46,8 +63,10 @@ func AppendRecruitRequest(dir, requester, task string) (RecruitRequest, error) {
 	var request RecruitRequest
 	// The same lock as retirement makes the active check and append one operation.
 	err := WithLock(dir, "lifecycle", func() error {
-		if err := activeAgent(dir, requester); err != nil {
-			return err
+		if requireActive {
+			if err := activeAgent(dir, actor.ID); err != nil {
+				return err
+			}
 		}
 		entries, err := ReadRecruitRequests(dir)
 		if err != nil {
@@ -57,8 +76,12 @@ func AppendRecruitRequest(dir, requester, task string) (RecruitRequest, error) {
 		if len(entries) != 0 {
 			seq = entries[len(entries)-1].Seq + 1
 		}
-		request = RecruitRequest{Seq: seq, ID: fmt.Sprintf("RQ%d", seq), Requester: requester, Task: task, CreatedAt: timestamp(time.Now())}
-		return AppendJSONL(RunPaths(dir).RecruitRequests, request)
+		request = RecruitRequest{Seq: seq, ID: fmt.Sprintf("RQ%d", seq), Requester: actor.ID, Task: task, CreatedAt: timestamp(time.Now())}
+		if err := AppendJSONL(RunPaths(dir).RecruitRequests, request); err != nil {
+			return err
+		}
+		_, err = AppendEvent(dir, actor, "recruit.requested", map[string]any{"requestId": request.ID})
+		return err
 	})
 	if err != nil {
 		return RecruitRequest{}, err
@@ -111,6 +134,14 @@ func AppendRecruitDecision(dir string, decision RecruitDecision) error {
 		if decision.CreatedAt == "" {
 			decision.CreatedAt = timestamp(time.Now())
 		}
-		return AppendJSONL(RunPaths(dir).RecruitDecisions, decision)
+		if err := AppendJSONL(RunPaths(dir).RecruitDecisions, decision); err != nil {
+			return err
+		}
+		payload := map[string]any{"requestId": decision.RequestID, "status": decision.Status}
+		if decision.Agent != "" {
+			payload["agent"] = decision.Agent
+		}
+		_, err = AppendEvent(dir, SystemActor(), "recruit.decided", payload)
+		return err
 	})
 }

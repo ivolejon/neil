@@ -129,7 +129,19 @@ func AppendNote(dir string, note Note) (Note, error) {
 		if note.CreatedAt == "" {
 			note.CreatedAt = timestamp(now)
 		}
-		return AppendJSONL(path, note)
+		if err := AppendJSONL(path, note); err != nil {
+			return err
+		}
+		if actor, ok := ActorFromIdentity(note.Slot, note.Account); ok {
+			payload := map[string]any{"label": note.Label, "noteType": note.Type}
+			if note.DelegationID != "" {
+				payload["delegation"] = note.DelegationID
+			}
+			if _, err := AppendEvent(dir, actor, "board.note", payload); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return Note{}, err
 	}
