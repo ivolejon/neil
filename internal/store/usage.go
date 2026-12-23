@@ -17,6 +17,8 @@ import (
 type UsageRecord struct {
 	At               string   `json:"at,omitempty"`
 	Agent            string   `json:"agent"`
+	Slot             string   `json:"slot,omitempty"`
+	Account          string   `json:"account,omitempty"`
 	Turn             int      `json:"turn"`
 	Model            string   `json:"model,omitempty"`
 	InputTokens      *int64   `json:"inputTokens,omitempty"`
@@ -58,8 +60,23 @@ func resolveUsageTotal(r *UsageRecord) {
 // NormalizeUsageRecord validates a record and fills optional defaults. It
 // preserves unknown token/cost values instead of substituting zero.
 func NormalizeUsageRecord(r *UsageRecord) error {
+	if r.Agent == "" {
+		r.Agent = r.Account
+	}
+	if r.Agent == "" {
+		r.Agent = r.Slot
+	}
 	if !ValidAgentID(r.Agent) {
 		return fmt.Errorf("usage agent must be a canonical agent-N identity")
+	}
+	if r.Slot == "" {
+		r.Slot = r.Agent
+	}
+	if r.Account == "" {
+		r.Account = r.Agent
+	}
+	if !ValidAgentID(r.Slot) || !ValidAgentID(r.Account) {
+		return fmt.Errorf("usage slot and account must be canonical agent-N identities")
 	}
 	if r.Turn < 1 {
 		return errors.New("usage turn must be positive")

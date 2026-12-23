@@ -41,6 +41,9 @@ func TestUsageRecordPreservesUnknownAndZero(t *testing.T) {
 	if got[2].TotalTokens != nil || got[2].CostUSD != nil {
 		t.Errorf("unreported usage must stay unknown: %+v", got[2])
 	}
+	if got[2].Agent != "agent-2" || got[2].Slot != "agent-2" || got[2].Account != "agent-2" {
+		t.Errorf("slot/account should default to the agent: %+v", got[2])
+	}
 	if got[2].Model != "unknown" || got[2].Source != "unknown" {
 		t.Errorf("missing model/source should normalize to unknown: %+v", got[2])
 	}
