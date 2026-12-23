@@ -62,6 +62,8 @@ function prepare(snapshot) {
   if (!Number.isFinite(start) || !Number.isFinite(observed)) throw new Error('Invalid snapshot timestamps');
   const identities = snapshot.identities.map(i => ({ ...i, at: stamp(i.createdAt), retired: stamp(i.retiredAt) }));
   const turns = snapshot.turns.map(t => ({ ...t, at: stamp(t.startedAt), end: stamp(t.startedAt) + t.durationMs }));
+  // Missing numeric fields stay undefined (unknown); reported zero stays zero.
+  const usage = (snapshot.usage || []).map(u => ({ ...u, time: stamp(u.at) }));
   // Log positions can shift as new events arrive. Distinguish even identical
   // timestamps within a lane, without depending on the replay/filter selection.
   const occurrences = new Map();
@@ -86,7 +88,8 @@ function prepare(snapshot) {
     if (Number.isFinite(boundary)) end = Math.max(end, boundary);
   }
   for (const e of events) if (Number.isFinite(e.time)) end = Math.max(end, e.time);
-  return { ...snapshot, start, end, finished, identities, turns, events };
+  for (const u of usage) if (Number.isFinite(u.time)) end = Math.max(end, u.time);
+  return { ...snapshot, start, end, finished, identities, turns, events, usage };
 }
 
 function teamCounts(identities, turns, at) {
@@ -108,6 +111,7 @@ function refreshChoices() {
   const numericOrder = (a, b) => a.localeCompare(b, undefined, { numeric: true });
   if (run.initialAgents) {
     const ids = new Set([...run.identities, ...run.turns].map(record => record.account));
+    for (const u of run.usage || []) if (u.agent) ids.add(u.agent);
     for (const id of [...ids].sort(numericOrder)) choices.set(id, id);
   } else {
     const slots = new Set(Array.from({ length: run.workers }, (_, i) => `worker${i + 1}`));
@@ -343,6 +347,239 @@ function renderLanes(identities, turns, events) {
   positionEventPopover();
 }
 
+function usageRecordTotal(record) {
+  if (record.totalTokens !== undefined && record.totalTokens !== null) return record.totalTokens;
+  const parts = [record.inputTokens, record.outputTokens, record.cacheReadTokens, record.cacheWriteTokens]
+    .filter(value => value !== undefined && value !== null);
+  return parts.length ? parts.reduce((sum, value) => sum + value, 0) : undefined;
+}
+
+function summarizeUsage(records) {
+  const summary = {
+    records: 0, totalTokens: 0, costUsd: 0,
+    knownTokenRecords: 0, unknownTokenRecords: 0,
+    knownCostRecords: 0, unknownCostRecords: 0,
+  };
+  for (const record of records) {
+    summary.records++;
+    const total = usageRecordTotal(record);
+    if (total === undefined) summary.unknownTokenRecords++;
+    else { summary.totalTokens += total; summary.knownTokenRecords++; }
+    if (record.costUsd === undefined || record.costUsd === null) summary.unknownCostRecords++;
+    else { summary.costUsd += record.costUsd; summary.knownCostRecords++; }
+  }
+  return summary;
+}
+
+function usageAgentName(record) {
+  return record.account || record.slot || record.agent || '';
+}
+
+function summarizeUsageCoverage(records, turns = []) {
+  const summary = summarizeUsage(records);
+  summary.turns = turns.length;
+  const knownByTurn = new Map();
+  for (const r of records) {
+    if (!Number.isInteger(r.turn)) continue;
+    const key = `${usageAgentName(r)}\n${r.turn}`;
+    const coverage = knownByTurn.get(key) || { tokens: false, cost: false };
+    if (usageRecordTotal(r) !== undefined) coverage.tokens = true;
+    if (r.costUsd !== undefined && r.costUsd !== null) coverage.cost = true;
+    knownByTurn.set(key, coverage);
+  }
+  summary.unknownTokenTurns = 0;
+  summary.unknownCostTurns = 0;
+  for (const t of turns) {
+    const coverage = knownByTurn.get(`${usageAgentName(t)}\n${t.turn}`);
+    if (!coverage?.tokens) summary.unknownTokenTurns++;
+    if (!coverage?.cost) summary.unknownCostTurns++;
+  }
+  return summary;
+}
+
+function usageBreakdown(records, turns = [], identities = []) {
+  const buckets = new Map();
+  const bucket = agent => {
+    if (!agent) return null;
+    if (!buckets.has(agent)) buckets.set(agent, { agent, records: [], turns: [], sources: new Set(), models: new Set() });
+    return buckets.get(agent);
+  };
+  for (const i of identities) bucket(usageAgentName(i));
+  for (const t of turns) bucket(usageAgentName(t))?.turns.push(t);
+  for (const r of records) {
+    const b = bucket(r.agent);
+    if (!b) continue;
+    b.records.push(r);
+    b.sources.add(r.source || 'unknown');
+    b.models.add(r.model || 'unknown');
+  }
+  return [...buckets.values()].sort((a, b) => a.agent.localeCompare(b.agent, undefined, { numeric: true })).map(b => {
+    const summary = summarizeUsageCoverage(b.records, b.turns);
+    return {
+      ...summary, agent: b.agent,
+      sources: [...b.sources].sort(), models: [...b.models].sort(),
+    };
+  });
+}
+
+function usageMetricState(summary, metric) {
+  const known = metric === 'tokens' ? summary.knownTokenRecords : summary.knownCostRecords;
+  const unknown = metric === 'tokens'
+    ? summary.unknownTokenRecords + (summary.unknownTokenTurns || 0)
+    : summary.unknownCostRecords + (summary.unknownCostTurns || 0);
+  if (known > 0 && unknown === 0) return 'known';
+  if (known > 0) return 'partial';
+  return 'unknown';
+}
+
+const formatCount = value => Number(value).toLocaleString('en-US');
+const formatUsageUsd = value => {
+  const number = Number(value);
+  const digits = number === 0 || Math.abs(number) >= 0.01 ? 2 : 4;
+  return `$${number.toFixed(digits)}`;
+};
+
+function formatUsageTokens(summary) {
+  const state = usageMetricState(summary, 'tokens');
+  if (state === 'unknown') return 'unknown';
+  const value = formatCount(summary.totalTokens);
+  return state === 'partial' ? `${value} + unknown` : value;
+}
+
+function formatUsageCost(summary) {
+  const state = usageMetricState(summary, 'cost');
+  if (state === 'unknown') return 'unknown';
+  const value = formatUsageUsd(summary.costUsd);
+  return state === 'partial' ? `${value} + unknown` : value;
+}
+
+function usageCoverageNote(summary, metric) {
+  const state = usageMetricState(summary, metric);
+  if (state === 'known') return 'complete';
+  const unknownRecords = metric === 'tokens' ? summary.unknownTokenRecords : summary.unknownCostRecords;
+  const unknownTurns = metric === 'tokens' ? (summary.unknownTokenTurns || 0) : (summary.unknownCostTurns || 0);
+  const parts = [];
+  if (unknownRecords) parts.push(`${unknownRecords} unknown ${unknownRecords === 1 ? 'record' : 'records'}`);
+  if (unknownTurns) parts.push(`${unknownTurns} unknown ${unknownTurns === 1 ? 'turn' : 'turns'}`);
+  return parts.length ? parts.join(', ') : 'unknown';
+}
+
+// Cumulative known usage over time. Unknown turns and records stay explicit
+// at each point instead of being counted as zero.
+function usageSeries(records, turns = []) {
+  const times = new Map();
+  for (const r of records) if (Number.isFinite(r.time)) times.set(r.time, r.at);
+  for (const t of turns) if (Number.isFinite(t.at)) times.set(t.at, t.startedAt || iso(t.at));
+  const sorted = [...records].filter(r => Number.isFinite(r.time)).sort((a, b) => a.time - b.time);
+  const series = [];
+  for (const time of [...times.keys()].sort((a, b) => a - b)) {
+    const upToRecords = sorted.filter(r => r.time <= time);
+    const upToTurns = turns.filter(t => Number.isFinite(t.at) && t.at <= time);
+    series.push({
+      time, at: times.get(time),
+      summary: summarizeUsageCoverage(upToRecords, upToTurns),
+    });
+  }
+  return series;
+}
+
+function inUsageFocus(record) {
+  const key = $('focus').value;
+  const name = usageAgentName(record);
+  return !key || key === record.agent || key === name || key === identityKey(record.slot || name, name);
+}
+
+function renderUsage(records, turns, identities) {
+  const overall = summarizeUsageCoverage(records, turns);
+  const agents = usageBreakdown(records, turns, identities);
+  const tokenState = usageMetricState(overall, 'tokens');
+  const costState = usageMetricState(overall, 'cost');
+  const coverage = $('usage-coverage');
+  coverage.dataset.state = tokenState === 'known' && costState === 'known' ? 'known' : tokenState === 'unknown' && costState === 'unknown' ? 'unknown' : 'partial';
+  coverage.textContent = coverage.dataset.state === 'known' ? 'Usage complete'
+    : coverage.dataset.state === 'partial' ? 'Partial usage' : 'Usage unknown';
+
+  const cards = [
+    [formatUsageTokens(overall), `Tokens · ${usageCoverageNote(overall, 'tokens')}`, tokenState],
+    [formatUsageCost(overall), `Cost · ${usageCoverageNote(overall, 'cost')}`, costState],
+    [formatCount(overall.turns), `Turns recorded${overall.records ? ` · ${overall.records} usage ${overall.records === 1 ? 'record' : 'records'}` : ' · no usage recorded'}`, overall.turns ? 'known' : 'unknown'],
+  ];
+  $('usage-summary').replaceChildren(...cards.map(([value, label, state]) => {
+    const card = node('div', 'usage-card');
+    card.dataset.state = state;
+    const strong = node('strong', 'mono', value);
+    strong.dataset.state = state;
+    card.append(strong, node('span', '', label));
+    return card;
+  }));
+
+  const agentList = $('usage-agents');
+  if (!agents.length) {
+    agentList.replaceChildren(empty('No agents recorded for this selection at this point.'));
+  } else {
+    const rows = agents.map(a => {
+      const row = node('div', 'usage-agent');
+      row.style.setProperty('--agent', agentColor(a.agent));
+      const tokenStateForAgent = usageMetricState(a, 'tokens');
+      const costStateForAgent = usageMetricState(a, 'cost');
+      const state = tokenStateForAgent === 'known' && costStateForAgent === 'known' ? 'known'
+        : tokenStateForAgent === 'unknown' && costStateForAgent === 'unknown' ? 'unknown' : 'partial';
+      row.dataset.state = state;
+      const name = node('div', 'usage-agent-name');
+      const detail = [`${a.turns} ${a.turns === 1 ? 'turn' : 'turns'}`];
+      if (a.models.length) detail.push(a.models.join(', '));
+      if (a.sources.length) detail.push(a.sources.join(', '));
+      name.append(node('span', 'agent-mark'), node('strong', '', a.agent), node('span', 'muted', detail.join(' · ')));
+      const tokens = node('span', 'usage-value mono', formatUsageTokens(a));
+      tokens.dataset.state = tokenStateForAgent;
+      tokens.title = `Tokens · ${usageCoverageNote(a, 'tokens')}`;
+      const cost = node('span', 'usage-value mono', formatUsageCost(a));
+      cost.dataset.state = costStateForAgent;
+      cost.title = `Cost · ${usageCoverageNote(a, 'cost')}`;
+      const chip = node('span', 'chip usage-chip', state === 'known' ? 'complete' : state === 'partial' ? 'partial unknown' : 'unknown');
+      chip.dataset.state = state;
+      row.append(name, tokens, cost, chip);
+      return row;
+    });
+    agentList.replaceChildren(...rows);
+  }
+
+  const series = usageSeries(records, turns);
+  const seriesEl = $('usage-series');
+  if (!series.length) {
+    seriesEl.replaceChildren(empty('No usage recorded for this selection at this point; usage is unknown.'));
+    return;
+  }
+  let maxTokens = 0;
+  let maxCost = 0;
+  for (const point of series) {
+    maxTokens = Math.max(maxTokens, point.summary.totalTokens);
+    maxCost = Math.max(maxCost, point.summary.costUsd);
+  }
+  const list = node('ol', 'usage-series-list');
+  for (const point of series) {
+    const item = node('li', 'usage-point');
+    const time = node('time', 'mono', clock(point.time));
+    time.dateTime = iso(point.time);
+    const bars = node('div', 'usage-bars');
+    const tokenBar = node('span', 'usage-bar tokens');
+    const tokenFill = node('span', 'usage-fill');
+    tokenFill.style.width = `${maxTokens > 0 ? 100 * point.summary.totalTokens / maxTokens : 0}%`;
+    tokenBar.append(tokenFill);
+    const costBar = node('span', 'usage-bar cost');
+    const costFill = node('span', 'usage-fill');
+    costFill.style.width = `${maxCost > 0 ? 100 * point.summary.costUsd / maxCost : 0}%`;
+    costBar.append(costFill);
+    bars.append(tokenBar, costBar);
+    const label = node('span', 'usage-point-label mono', `${formatUsageTokens(point.summary)} tok · ${formatUsageCost(point.summary)}`);
+    const state = usageMetricState(point.summary, 'tokens') === 'known' && usageMetricState(point.summary, 'cost') === 'known' ? 'known' : 'partial';
+    item.dataset.state = state;
+    item.append(time, bars, label);
+    list.append(item);
+  }
+  seriesEl.replaceChildren(list);
+}
+
 function ackSummary(event, at) {
   const acks = event.acks || [];
   const acked = acks.filter(a => Number.isFinite(a.ackedAt) && a.ackedAt <= at);
@@ -486,6 +723,7 @@ function render() {
   const identities = run.identities.filter(i => i.at <= position && inFocus(i));
   const turns = run.turns.filter(t => t.at <= position && inFocus(t));
   const events = run.events.filter(e => e.time <= position && inFocus(e));
+  const usage = run.usage.filter(u => Number.isFinite(u.time) && u.time <= position && inUsageFocus(u));
   const { active, total } = teamCounts(run.identities, run.turns, position);
   const metrics = [['Team active at selected time', active], ['Team total by selected time', total], ['Turns started', turns.length],
     ['Failed turns', turns.filter(t => turnState(t)[0] === 'failed').length],
@@ -496,6 +734,7 @@ function render() {
     return card;
   }));
   renderLanes(identities, turns, events);
+  renderUsage(usage, turns, identities);
   renderEvents(events);
 }
 

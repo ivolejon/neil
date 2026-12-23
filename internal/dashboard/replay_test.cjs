@@ -84,3 +84,124 @@ test('message pills distinguish pending, delivered and explicitly acked receipts
   assert.deepEqual(summary({ ...team, acks: [{ account: 'agent-1', deliveredAt: later }, { account: 'agent-2' }] }, later), { state: 'pending', text: 'Ack 0/2' });
   assert.deepEqual(summary({ ...team, acks: [] }, later), { state: 'none', text: 'No recipients' });
 });
+
+test('usage summaries keep unknown separate from reported zero', () => {
+  const summarize = vm.runInContext('summarizeUsageCoverage', context);
+  const formatTokens = vm.runInContext('formatUsageTokens', context);
+  const formatCost = vm.runInContext('formatUsageCost', context);
+  const state = vm.runInContext('usageMetricState', context);
+  const at = Date.UTC(2026, 1, 1, 10, 0, 1);
+  const unknown = { at: time(1), agent: 'agent-1', turn: 1, source: 'unknown' };
+  const zero = { at: time(2), agent: 'agent-1', turn: 2, model: 'm', totalTokens: 0, costUsd: 0, source: 'usage-file' };
+  const components = { at: time(3), agent: 'agent-2', turn: 1, inputTokens: 100, outputTokens: 20, costUsd: 0.5, source: 'pi-json' };
+
+  const missing = summarize([unknown], [{ account: 'agent-1', turn: 1 }]);
+  assert.deepEqual({ ...missing }, {
+    records: 1, totalTokens: 0, costUsd: 0,
+    knownTokenRecords: 0, unknownTokenRecords: 1, knownCostRecords: 0, unknownCostRecords: 1,
+    turns: 1, unknownTokenTurns: 1, unknownCostTurns: 1,
+  });
+  assert.equal(state(missing, 'tokens'), 'unknown');
+  assert.equal(formatTokens(missing), 'unknown');
+  assert.equal(formatCost(missing), 'unknown');
+
+  const knownZero = summarize([zero], [{ account: 'agent-1', turn: 2 }]);
+  assert.deepEqual({ ...knownZero }, {
+    records: 1, totalTokens: 0, costUsd: 0,
+    knownTokenRecords: 1, unknownTokenRecords: 0, knownCostRecords: 1, unknownCostRecords: 0,
+    turns: 1, unknownTokenTurns: 0, unknownCostTurns: 0,
+  });
+  assert.equal(state(knownZero, 'tokens'), 'known');
+  assert.equal(formatTokens(knownZero), '0');
+  assert.equal(formatCost(knownZero), '$0.00');
+
+  const mixed = summarize([components, unknown], [{ account: 'agent-1', turn: 1 }, { account: 'agent-2', turn: 1 }]);
+  assert.equal(mixed.totalTokens, 120);
+  assert.equal(mixed.costUsd, 0.5);
+  assert.equal(mixed.knownTokenRecords, 1);
+  assert.equal(mixed.unknownTokenRecords, 1);
+  assert.equal(mixed.unknownTokenTurns, 1);
+  assert.equal(state(mixed, 'tokens'), 'partial');
+  assert.equal(formatTokens(mixed), '120 + unknown');
+  assert.equal(formatCost(mixed), '$0.50 + unknown');
+  assert.ok(Number.isFinite(at));
+});
+
+test('usage breakdown reports known and unknown usage per agent', () => {
+  const breakdown = vm.runInContext('usageBreakdown', context);
+  const state = vm.runInContext('usageMetricState', context);
+  const formatTokens = vm.runInContext('formatUsageTokens', context);
+  const records = [
+    { time: Date.parse(time(1)), at: time(1), agent: 'agent-1', turn: 1, source: 'unknown' },
+    { time: Date.parse(time(2)), at: time(2), agent: 'agent-2', turn: 1, model: 'm', totalTokens: 240, costUsd: 0, source: 'usage-file' },
+  ];
+  const turns = [
+    { account: 'agent-1', turn: 1, at: Date.parse(time(1)) },
+    { account: 'agent-2', turn: 1, at: Date.parse(time(2)) },
+  ];
+  const identities = [{ slot: 'agent-1', account: 'agent-1' }, { slot: 'agent-2', account: 'agent-2' }, { slot: 'agent-3', account: 'agent-3' }];
+  const agents = breakdown(records, turns, identities);
+  assert.deepEqual([...agents].map(a => a.agent), ['agent-1', 'agent-2', 'agent-3']);
+  const [a1, a2, a3] = agents;
+  assert.equal(a1.unknownTokenTurns, 1);
+  assert.equal(a1.knownTokenRecords, 0);
+  assert.equal(state(a1, 'tokens'), 'unknown');
+  assert.equal(formatTokens(a1), 'unknown');
+  assert.equal(a2.totalTokens, 240);
+  assert.equal(a2.knownTokenRecords, 1);
+  assert.equal(a2.unknownTokenTurns, 0);
+  assert.equal(state(a2, 'tokens'), 'known');
+  assert.equal(state(a2, 'cost'), 'known');
+  assert.equal(a3.records, 0);
+  assert.equal(a3.turns, 0);
+  assert.equal(state(a3, 'tokens'), 'unknown');
+  assert.equal(formatTokens(a3), 'unknown');
+});
+
+test('usage series accumulates known usage over time and marks unknown coverage', () => {
+  const series = vm.runInContext('usageSeries', context);
+  const formatTokens = vm.runInContext('formatUsageTokens', context);
+  const fmt = ms => new Date(Date.parse(time(ms)));
+  const records = [
+    { time: Date.parse(time(10)), at: time(10), agent: 'agent-1', turn: 1, source: 'unknown' },
+    { time: Date.parse(time(20)), at: time(20), agent: 'agent-2', turn: 2, totalTokens: 100, costUsd: 1, source: 'usage-file' },
+  ];
+  const turns = [
+    { account: 'agent-1', turn: 1, at: Date.parse(time(0)) },
+    { account: 'agent-2', turn: 2, at: Date.parse(time(15)) },
+    { account: 'agent-2', turn: 3, at: Date.parse(time(30)) },
+  ];
+  const points = series(records, turns);
+  assert.deepEqual([...points].map(p => p.time), [0, 10, 15, 20, 30].map(ms => Date.parse(time(ms))));
+  assert.equal(points[0].summary.unknownTokenTurns, 1);
+  assert.equal(points[1].summary.unknownTokenRecords, 1);
+  assert.equal(points[1].summary.unknownTokenTurns, 1);
+  assert.equal(points[2].summary.unknownTokenTurns, 2);
+  assert.equal(points[3].summary.totalTokens, 100);
+  assert.equal(points[3].summary.costUsd, 1);
+  assert.equal(points[3].summary.knownTokenRecords, 1);
+  assert.equal(points[3].summary.unknownTokenTurns, 1);
+  assert.equal(formatTokens(points[3].summary), '100 + unknown');
+  assert.equal(points[4].summary.totalTokens, 100);
+  assert.equal(points[4].summary.unknownTokenTurns, 2);
+  assert.equal(points[4].summary.unknownCostTurns, 2);
+  assert.ok(fmt(20));
+});
+
+test('prepare preserves absent usage as unknown and includes usage times in the replay', () => {
+  context.snapshot = {
+    startedAt: time(0), observedAt: time(10), finishedAt: time(10),
+    identities: [], turns: [], events: [],
+    usage: [
+      { at: time(5), agent: 'agent-1', turn: 1, source: 'unknown' },
+      { at: time(12), agent: 'agent-1', turn: 2, totalTokens: 0, costUsd: 0, source: 'usage-file' },
+    ],
+  };
+  const prepared = vm.runInContext('prepare(snapshot)', context);
+  assert.equal(prepared.end, Date.parse(time(12)));
+  assert.equal(prepared.usage.length, 2);
+  assert.equal(prepared.usage[0].totalTokens, undefined);
+  assert.equal(prepared.usage[0].costUsd, undefined);
+  assert.equal(prepared.usage[1].totalTokens, 0);
+  assert.equal(prepared.usage[1].costUsd, 0);
+});
