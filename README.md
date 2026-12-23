@@ -145,6 +145,8 @@ If you want to try the changes, run `git apply "$PATCH"` in that review checkout
 
 ## Activity dashboard
 
+![Neil's activity dashboard showing a demo run with a replay timeline, three agent lanes, and the board, messages, reviews, and merges](docs/dashboard.png)
+
 While Neil is working, copy the printed run directory into a second terminal:
 
 ```sh
