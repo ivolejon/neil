@@ -1,24 +1,30 @@
 # neil
 
-**Give a team of coding agents a task. Get back a patch you can review.**
+**Neil turns a coding task into a patch by letting a team of agents organize its own work.**
 
-Neil starts from a commit in a Git repository, gives each agent a separate checkout, and gives the team a shared board, inboxes, and a review workflow. The agents decide how to divide the task. They integrate reviewed work into a local team `main`, and Neil exports the difference between the starting commit and that branch as `implementation.patch`.
+You provide a Git repository and a task. Every worker starts with the same goal. Workers choose what to tackle, share what they learn, and review each other's changes. Neil starts their turns, enforces the merge rules, and collects the work that landed into one patch for you to review.
+
+[Quickstart](#quickstart) · [Worker commands](#follow-one-change-through-the-team) · [How Neil runs the team](#how-neil-runs-the-team) · [Run results](#inspect-the-result)
+
+## How self-orchestration works
+
+**Workers decide what to do. Neil decides when to wake them and what can merge.**
+
+The shared board shows what workers are taking on and what they've learned. Messages let workers coordinate dependencies. Git branches let them develop in parallel; peer review and checks bring the results together on a shared `main`.
 
 ```mermaid
 flowchart LR
-    Source["Target repository at HEAD"] -->|Starting commit| Team["Local team repository"]
-    Team -->|Clone| W1["Worker 1 checkout"]
-    Team -->|Clone| W2["Worker 2 checkout"]
-    W1 -->|Push branch| Team
-    W2 -->|Push branch| Team
-    W1 <-->|Read and write| Shared["Board, messages, reviews"]
-    W2 <-->|Read and write| Shared
-    Team -->|Diff from base to team main| Patch["implementation.patch"]
+    Goal["Shared goal"] --> Context["Read the board and inbox"]
+    Context --> Claim["Claim a piece of work"]
+    Claim --> Build["Build and test on a branch"]
+    Build --> Review["Get a peer review"]
+    Review --> Merge["Merge and share the result"]
+    Merge -.->|More work or a peer to help| Context
 ```
 
-Each worker's Git `origin` points to the **local team repository** for that run. You decide what to apply to your project after inspecting the patch.
+For example, one worker might claim a new CLI flag while another claims its regression test. They agree on the output format by message, work in their own checkouts, and review each other's branches. Those roles come from the work they claim. A worker who finishes early can review a peer's change or take the next open piece.
 
-## Try it
+## Quickstart
 
 You'll need **Go 1.23 or newer**, **Git**, and an agent CLI on macOS or Linux. The included config uses [Pi](https://github.com/earendil-works/pi); install and authenticate it before running the example. Your target repository needs at least one commit.
 
@@ -49,24 +55,7 @@ You'll need **Go 1.23 or newer**, **Git**, and an agent CLI on macOS or Linux. T
 
 ## Follow one change through the team
 
-Imagine worker 1 claims the version flag while worker 2 claims the regression test. Both agents start with the same task and choose their work after reading the board. A claim tells the team who is working on what; a direct message can settle a detail such as the exact version format.
-
-```mermaid
-sequenceDiagram
-    participant A as Worker 1
-    participant N as Neil and team Git
-    participant B as Worker 2
-    A->>N: Claim the version flag
-    B->>N: Claim the regression test
-    A->>N: Push feature branch and request review
-    B->>N: Fetch the branch and approve its current commit
-    A->>N: Request merge
-    N->>N: Integrate with team main and run checks
-    N-->>A: Advance team main if checks pass
-    B->>N: Push test branch and request review
-```
-
-The workers can then swap reviewer and author roles. In a checkout, those steps look like this:
+Here's what the version-flag example looks like from a worker checkout. A claim is a coordination signal: workers read the board before choosing an area, and use messages to agree on overlaps or dependencies.
 
 | Moment | Command | What it does |
 | --- | --- | --- |
@@ -80,7 +69,23 @@ The workers can then swap reviewer and author roles. In a checkout, those steps 
 
 A review is tied to a specific commit. If the branch changes, request a new review. When merging, Neil uses a temporary integration checkout and advances team `main` after the configured checks pass. This lets several workers develop in parallel while integrating one change at a time.
 
-## How turns and workers fit together
+## How Neil runs the team
+
+### Where the work lives
+
+Neil captures the target repository's committed `HEAD` as the **base** and creates a local team repository at that commit. Every worker gets a separate checkout whose Git `origin` points to the team repository. At the end, Neil diffs the base against team `main` to produce the patch.
+
+```mermaid
+flowchart LR
+    Source["Target repository at HEAD"] -->|Starting commit| Team["Local team repository"]
+    Team <-->|Clone, fetch, push branches| W1["Worker 1 checkout"]
+    Team <-->|Clone, fetch, push branches| W2["Worker 2 checkout"]
+    W1 <-->|Read and write| Shared["Board, messages, reviews"]
+    W2 <-->|Read and write| Shared
+    Team -->|Diff base to team main| Patch["implementation.patch"]
+```
+
+### Turns, slots, and generations
 
 A **slot** is a stable team position, such as `worker2`. A **generation** is the identity occupying that slot, such as `worker2-g1`. A **turn** is one invocation of the agent CLI.
 
@@ -146,3 +151,7 @@ go vet ./...
 go test ./...
 go test -race ./...
 ```
+
+## Inspiration
+
+Neil's cooperation loop was inspired by [Agensh](https://github.com/microsoft/Agensh): workers gather context, claim work, verify results, and share progress. Neil uses local Git, a file-backed board and messages, and turn-based agent commands to make that loop concrete.
