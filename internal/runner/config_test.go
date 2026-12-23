@@ -75,6 +75,85 @@ func TestConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestRuntimeConfigDefaultsAndOptIn(t *testing.T) {
+	c, err := parseConfig([]byte(`{"agent":["test"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.skillsEnabled() {
+		t.Fatal("skill loop must be disabled without skills or hooks")
+	}
+	if c.Budget != defaultBudgetConfig() || c.Wake.Ticker != defaultWakeConfig().Ticker || len(c.Wake.Events) != 0 || len(c.Skills.Entries) != 0 || len(c.Hooks) != 0 {
+		t.Fatalf("unexpected runtime defaults: %+v", c)
+	}
+	// budget and wake alone are inert and must not enable the loop.
+	c, err = parseConfig([]byte(`{"agent":["test"],"budget":{"maxActions":5},"wake":{"tickerSeconds":0.01}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.skillsEnabled() || c.Budget.MaxActions != 5 || c.Budget.MaxHookRuns != 200 || c.Wake.Ticker != 10*time.Millisecond {
+		t.Fatalf("unexpected opt-in state: %+v", c)
+	}
+	c, err = parseConfig([]byte(`{"agent":["test"],"skills":[{"name":"audit","events":["board","message"],"intervalSeconds":2.5,"command":["hook","--flag"],"timeoutSeconds":1.5,"maxOutputBytes":2048}],"hooks":[{"name":"global","command":["./hook.sh"]}],"budget":{"timeoutSeconds":2,"maxOutputBytes":4096}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.skillsEnabled() || len(c.Skills.Entries) != 1 || len(c.Hooks) != 1 {
+		t.Fatalf("runtime not enabled: %+v", c)
+	}
+	s := c.Skills.Entries[0]
+	if s.Name != "audit" || len(s.Events) != 2 || s.Events[0] != "board" || s.Interval != 2500*time.Millisecond || s.Timeout != 1500*time.Millisecond || s.MaxOutputBytes != 2048 || s.Command[0] != "hook" {
+		t.Fatalf("unexpected skill: %+v", s)
+	}
+	if c.Hooks[0].Timeout != 2*time.Second || c.Hooks[0].MaxOutputBytes != 4096 {
+		t.Fatalf("hook did not inherit budget defaults: %+v", c.Hooks[0])
+	}
+	c, err = parseConfig([]byte(`{"agent":["test"],"skills":[{"name":"logger","builtin":"log","events":null,"timeoutSeconds":null}]}`))
+	if err != nil || !c.skillsEnabled() || c.Skills.Entries[0].Timeout != 5*time.Second {
+		t.Fatalf("unexpected builtin skill: %+v, %v", c, err)
+	}
+	c, err = parseConfig([]byte(`{"agent":["test"],"skills":null,"hooks":null}`))
+	if err != nil || c.skillsEnabled() {
+		t.Fatalf("null should behave as absent: %+v, %v", c, err)
+	}
+}
+
+func TestRuntimeConfigValidation(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`{"agent":["test"],"skills":{}}`, "skills must be an array"},
+		{`{"agent":["test"],"skills":[null]}`, "skills[0] must be an object"},
+		{`{"agent":["test"],"skills":[{"name":"../x","builtin":"log"}]}`, "skills[0].name must match"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log"},{"name":"a","builtin":"log"}]}`, "duplicated"},
+		{`{"agent":["test"],"skills":[{"name":"a"}]}`, "requires command or builtin"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","command":["x"]}]}`, "either command or builtin"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"nope"}]}`, "builtin must be"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","extra":1}]}`, "unsupported field skills[0].extra"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","events":["nope"]}]}`, "invalid event kind"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","intervalSeconds":-1}]}`, "intervalSeconds must be a number"},
+		{`{"agent":["test"],"skills":[{"name":"a","command":[]}]}`, "nonempty command array"},
+		{`{"agent":["test"],"skills":[{"name":"a","command":[""]}]}`, "empty program"},
+		{`{"agent":["test"],"skills":[{"name":"a","command":["x","\u0000"]}]}`, "without NUL"},
+		{`{"agent":["test"],"hooks":[{"name":"h"}]}`, "hooks[0].command is required"},
+		{`{"agent":["test"],"hooks":{}}`, "hooks must be an array"},
+		{`{"agent":["test"],"hooks":[{"name":"h","command":["x"],"extra":true}]}`, "unsupported field hooks[0].extra"},
+		{`{"agent":["test"],"budget":[]}`, "budget must be an object"},
+		{`{"agent":["test"],"budget":{"maxActions":0}}`, "budget.maxActions must be an integer"},
+		{`{"agent":["test"],"budget":{"maxHookRuns":1.5}}`, "budget.maxHookRuns must be an integer"},
+		{`{"agent":["test"],"budget":{"maxOutputBytes":10}}`, "budget.maxOutputBytes must be an integer"},
+		{`{"agent":["test"],"budget":{"unknown":1}}`, "unsupported budget field"},
+		{`{"agent":["test"],"wake":"now"}`, "wake must be an object"},
+		{`{"agent":["test"],"wake":{"tickerSeconds":0}}`, "wake.tickerSeconds must be a number"},
+		{`{"agent":["test"],"wake":{"events":["bogus"]}}`, "invalid event kind"},
+		{`{"agent":["test"],"wake":{"other":1}}`, "unsupported wake field"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			if _, err := parseConfig([]byte(tc.input)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("parseConfig(%s): got %v, want %s", tc.input, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestPiAgentDefaultsInheritSessionModel(t *testing.T) {
 	env := map[string]string{
 		"PI_PROVIDER":        "opencode-go",
