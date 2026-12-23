@@ -19,6 +19,29 @@ type config struct {
 	Hooks                                                []hookConfig
 	Budget                                               budgetConfig
 	Wake                                                 wakeConfig
+	Review                                               reviewConfig
+}
+
+// reviewConfig stores explicit review overrides. Nil means the default
+// applies: wakeIdle defaults to true and autoReviewer defaults to peerReview.
+// Keeping overrides optional preserves the defaults for zero-value configs.
+type reviewConfig struct {
+	WakeIdle     *bool
+	AutoReviewer *bool
+}
+
+func (c config) wakeIdleEnabled() bool {
+	if c.Review.WakeIdle != nil {
+		return *c.Review.WakeIdle
+	}
+	return true
+}
+
+func (c config) autoReviewerEnabled() bool {
+	if c.Review.AutoReviewer != nil {
+		return *c.Review.AutoReviewer
+	}
+	return c.PeerReview
 }
 
 func parseConfig(data []byte) (config, error) {
@@ -106,10 +129,45 @@ func parseConfig(data []byte) (config, error) {
 		}
 		c.InitialAgents = 2
 	}
+	if v, present := fields["review"]; present {
+		if c.Review, err = parseReviewConfig(v); err != nil {
+			return c, err
+		}
+	}
 	c.Skills, c.Hooks, c.Budget, c.Wake, err = parseRuntimeConfig(fields)
 	if err != nil {
 		return c, err
 	}
 	c.Output, err = parseOutput(fields)
 	return c, err
+}
+
+func parseReviewConfig(value any) (reviewConfig, error) {
+	var c reviewConfig
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return c, fmt.Errorf("review must be an object")
+	}
+	for key := range obj {
+		switch key {
+		case "wakeIdle", "autoReviewer":
+		default:
+			return c, fmt.Errorf("unsupported review field %q", key)
+		}
+	}
+	if v, present := obj["wakeIdle"]; present {
+		b, ok := v.(bool)
+		if !ok {
+			return c, fmt.Errorf("review.wakeIdle must be a boolean")
+		}
+		c.WakeIdle = &b
+	}
+	if v, present := obj["autoReviewer"]; present {
+		b, ok := v.(bool)
+		if !ok {
+			return c, fmt.Errorf("review.autoReviewer must be a boolean")
+		}
+		c.AutoReviewer = &b
+	}
+	return c, nil
 }
