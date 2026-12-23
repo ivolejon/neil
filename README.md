@@ -28,32 +28,63 @@ Team size is part of that self-organization. The default prompt tells agents to 
 
 ## Quickstart
 
-You'll need **Go 1.23 or newer**, **Git**, and an agent CLI on macOS or Linux. The included config uses [Pi](https://github.com/earendil-works/pi); install and authenticate it before running the example. Your target repository needs at least one commit.
+You need **Git**, an authenticated agent CLI on macOS or Linux, and a Git repository with at least one commit. The examples use [Pi](https://github.com/earendil-works/pi); other adapters can be configured in the `agent` field. Release binaries need no Go toolchain.
 
-1. **Build Neil.** From this repository:
+### 1. Install Neil
 
-   ```sh
-   go build -o neil ./cmd/neil
-   ./neil --help
-   ```
+```sh
+curl -fsSL https://raw.githubusercontent.com/ivolejon/neil/main/scripts/install.sh | sh
+```
 
-2. **Write a task.** Save a goal and concrete acceptance criteria in `task.md`. For a Go CLI project, for example:
+The installer downloads the matching macOS/Linux release binary, checks `SHA256SUMS`, and installs to `~/.local/bin/neil` (override with `NEIL_INSTALL_DIR`). It tells you if that directory is missing from `PATH`.
 
-   ```markdown
-   # Add a `--version` flag
+Alternatives:
 
-   - `mytool --version` prints a single version line and exits successfully.
-   - Existing commands keep their current behavior.
-   - Add a regression test for the flag and run `go test ./...`.
-   ```
+```sh
+go install github.com/ivolejon/neil/cmd/neil@latest
+# or, from this checkout (requires Go 1.23+):
+go build -o neil ./cmd/neil
+```
 
-3. **Run the team.** Replace the target path with your project. The example starts two agents, requires peer review, and runs `go test ./...` before each merge. `maxAgents` defaults to 10 and caps how many agents can be active at once, including agents waiting for another turn. For other projects, copy [the config](neil.pi.example.json) and set `checks` to that project's test command.
+### 2. Wire Neil into your harness
 
-   ```sh
-   ./neil run /path/to/target-repo task.md neil.pi.example.json
-   ```
+```sh
+neil install
+```
 
-   Neil prints the run directory and starting commit when it starts. On success it prints `Branch: chore/neil-…` by default. It leaves your current checkout as-is.
+The interactive chooser installs the global Pi extension plus the skill for Pi, Claude Code, OpenCode, or Codex / shared Agent Skills. Use `neil doctor` to check Git, the Pi adapter, detected tests, config lookup, and installed integrations. Run `/reload` in an open Pi session after installing or updating its extension.
+
+### 3. Run a prompt
+
+From inside any Git repository:
+
+```sh
+neil "Fix the failing greeting test without changing existing output"
+```
+
+Neil uses the current repository, writes the prompt to a private temporary `task.md`, and looks for `NEIL_CONFIG`, `neil.json`, `.neil.json`, `neil.pi.json`, or `neil.pi.example.json` in the repository. If none exists, it generates a temporary Pi config with peer review and a detected test command (`go test ./...`, `cargo test`, `npm test`, `pnpm test`, `yarn test`, `bun test`, `python3 -m pytest`, `deno test`, `mix test`, or `composer test`). It prints which config/checks it used.
+
+Useful forms:
+
+```sh
+neil quickstart                         # guided prompt + checks + run
+neil --repo /path/to/repo "Update docs"
+neil --check "make test" "Fix the parser"
+neil --file task.md                     # use an existing task file
+neil --config ./neil.json "Fix the parser"
+neil run /path/to/repo "Update docs"    # explicit repo + prompt
+neil run /path/to/repo task.md neil.pi.example.json  # explicit files
+```
+
+On success Neil prints `Branch: chore/neil-…` by default, review commands, and the dashboard command. It leaves your current checkout untouched and never pushes. A more detailed task file can include acceptance criteria and commands, for example:
+
+```markdown
+# Add a `--version` flag
+
+- `mytool --version` prints a single version line and exits 0.
+- Existing commands keep their current behavior.
+- Add a regression test and run `go test ./...`.
+```
 
 ## Follow one change through the team
 
@@ -150,7 +181,7 @@ For patch-only output use `"branch": false` with a patch destination. Setting bo
 
 ### Run files and recovery
 
-Open the printed run directory for `run.json` and the logs. `run.json` includes `resultBranch` only if a branch was created and `patchPath` only if a patch was exported. Neil also prints `Branch:` and `Patch:` for those artifacts. New runs record `agentLimitMode: "concurrent"`; `agentsUsed` is the historical total and can exceed `maxAgents`.
+Open the printed run directory for `run.json` and the logs. `run.json` includes `resultBranch` only if a branch was created and `patchPath` only if a patch was exported. Neil also prints `Branch:` and `Patch:` for those artifacts, plus copy-pasteable `Review:` git commands and a `neil dashboard <run-directory>` command. New runs record `agentLimitMode: "concurrent"`; `agentsUsed` is the historical total and can exceed `maxAgents`.
 
 ```text
 <run directory>/

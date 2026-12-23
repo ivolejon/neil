@@ -73,7 +73,7 @@ make_branch team-only team-only.txt
 	if m.OutputVersion != 1 || m.ResultBranch != branch || m.PatchPath != "" || m.Status != "completed" || m.Error != "" || m.FinishedAt.IsZero() || m.AgentsUsed != 1 || m.Turns != 1 {
 		t.Errorf("unexpected result metadata: %+v", m)
 	}
-	contains(t, output, "Branch: "+branch+"\n", "Main: "+m.Main)
+	contains(t, output, "Branch: "+branch+"\n", "Main: "+m.Main, "Review:", "git -C ", "Dashboard:", "neil dashboard ")
 	if strings.Contains(output, "\nPatch: ") {
 		t.Errorf("unexpected patch report: %s", output)
 	}

@@ -21,11 +21,15 @@ import (
 const Usage = `Usage: neil <command> [options]
 
 Runner:
+  neil "<prompt>"
+  neil run <repo> "<prompt>"
   neil run <repo> <task.md> <config.json>
   neil dashboard <run-directory>
 
 Setup:
-  neil install [all|pi|skill] [--pi-dir <path>] [--skills-dir <path>] [--force]
+  neil install [pi|claude|opencode|codex|skill|all] [--pi-dir <path>] [--skills-dir <path>] [--force]
+  neil doctor
+  neil quickstart [repo]
 
 Board:
   neil board read

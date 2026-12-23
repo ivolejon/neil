@@ -11,8 +11,19 @@ import (
 	"github.com/ivolejon/neil/internal/dashboard"
 	"github.com/ivolejon/neil/internal/dashboard/webassets"
 	"github.com/ivolejon/neil/internal/harness"
+	"github.com/ivolejon/neil/internal/onboarding"
 	"github.com/ivolejon/neil/internal/runner"
 )
+
+func isAgentCommand(name string) bool {
+	switch name {
+	case "board", "msg", "claim", "recruit", "retire", "review", "merge":
+		return true
+	}
+	return false
+}
+
+var version = "dev"
 
 func main() {
 	os.Exit(execute(os.Args[1:]))
@@ -21,13 +32,16 @@ func main() {
 func execute(args []string) int {
 	var err error
 	switch {
+	case len(args) == 1 && (args[0] == "--version" || args[0] == "-v" || args[0] == "version"):
+		fmt.Println("neil " + version)
+		return 0
 	case len(args) > 0 && args[0] == "run":
 		switch {
 		case len(args) == 2 && (args[1] == "--help" || args[1] == "-h"):
-			fmt.Println("Usage: neil run <repo> <task.md> <config.json>")
+			fmt.Println(onboarding.RunUsage)
 			return 0
-		case len(args) != 4:
-			fmt.Fprintln(os.Stderr, "Usage: neil run <repo> <task.md> <config.json>")
+		case len(args) != 2 && len(args) != 3 && len(args) != 4:
+			fmt.Fprintln(os.Stderr, onboarding.RunUsage)
 			return 2
 		}
 		var executable string
@@ -35,13 +49,42 @@ func execute(args []string) int {
 		if err == nil {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			err = runner.Run(ctx, args[1:], os.Stdout, executable)
+			if len(args) == 4 {
+				err = runner.Run(ctx, args[1:], os.Stdout, executable)
+			} else {
+				var cwd string
+				cwd, err = os.Getwd()
+				if err == nil {
+					promptArgs := args[1:]
+					if len(args) == 3 {
+						promptArgs = []string{"--repo", args[1], args[2]}
+					}
+					err = onboarding.RunPrompt(ctx, promptArgs, os.Stdout, executable, cwd, os.Getenv)
+				}
+			}
 		}
 	case len(args) > 0 && args[0] == "install":
 		var result string
 		result, err = harness.Install(args[1:], os.Getenv, os.Stdin, os.Stdout, harness.IsTerminal(os.Stdin))
 		if err == nil && result != "" {
 			fmt.Println(result)
+		}
+	case len(args) > 0 && args[0] == "doctor":
+		var cwd string
+		cwd, err = os.Getwd()
+		if err == nil {
+			err = onboarding.Doctor(args[1:], os.Getenv, os.Stdout, cwd)
+		}
+	case len(args) > 0 && args[0] == "quickstart":
+		var executable, cwd string
+		executable, err = os.Executable()
+		if err == nil {
+			cwd, err = os.Getwd()
+		}
+		if err == nil {
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			err = onboarding.Quickstart(ctx, args[1:], os.Stdin, os.Stdout, executable, cwd, os.Getenv)
 		}
 	case len(args) > 0 && args[0] == "dashboard":
 		const usage = "Usage: neil dashboard <run-directory>"
@@ -60,10 +103,20 @@ func execute(args []string) int {
 		var cwd string
 		cwd, err = os.Getwd()
 		if err == nil {
-			var result string
-			result, err = cli.Main(args, os.Getenv, cwd)
-			if err == nil && result != "" {
-				fmt.Println(result)
+			if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || os.Getenv("NEIL_RUN") != "" || isAgentCommand(args[0]) {
+				var result string
+				result, err = cli.Main(args, os.Getenv, cwd)
+				if err == nil && result != "" {
+					fmt.Println(result)
+				}
+			} else {
+				var executable string
+				executable, err = os.Executable()
+				if err == nil {
+					ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+					defer cancel()
+					err = onboarding.RunPrompt(ctx, args, os.Stdout, executable, cwd, os.Getenv)
+				}
 			}
 		}
 	}

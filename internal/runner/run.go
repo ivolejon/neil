@@ -574,5 +574,16 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 	if record.PatchPath != "" {
 		p.log("Patch: %s\n", record.PatchPath)
 	}
+	if metadataErr == nil && record.ResultBranch != "" {
+		repo := shellQuote(record.Repo)
+		p.log("\nReview:\n  git -C %s log --oneline %s..%s\n  git -C %s diff %s..%s\n", repo, record.Base, record.ResultBranch, repo, record.Base, record.ResultBranch)
+	}
+	if record.FinishedAt != "" {
+		p.log("Dashboard:\n  neil dashboard %s\n", shellQuote(dir))
+	}
 	return errors.Join(runErr, metadataErr)
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
