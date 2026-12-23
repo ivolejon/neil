@@ -372,3 +372,5 @@ node --test internal/dashboard/replay_test.cjs
 ```
 
 With Pi on `PATH`, you can also run the extension's offline RPC smoke test: `node --test .pi/tests/neil_rpc_test.cjs`.
+
+Every push to `main` runs the test/build CI. After green tests, the release job automatically publishes a new GitHub release and tags it using Conventional Commits (`feat:` bumps minor, `BREAKING CHANGE:` or `!:` bumps major, otherwise patch). Manually pushed `v*` tags still use the tag-triggered release workflow.
