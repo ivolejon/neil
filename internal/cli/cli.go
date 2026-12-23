@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ivolejon/neil/internal/integration"
 	"github.com/ivolejon/neil/internal/store"
@@ -293,13 +295,18 @@ func readDetail(cwd, path string) (string, error) {
 	if len(data) > capBytes {
 		return "", errors.New("detail is larger than 1 MiB")
 	}
+	if !utf8.Valid(data) {
+		// Validate the decoded UTF-8 byte length in AppendNote, not just
+		// the original file length, when replacement runes are needed.
+		return string([]rune(string(data))), nil
+	}
 	return string(data), nil
 }
 
 func grepLimit(value string) int {
 	limit, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 	switch {
-	case err != nil, limit == 0, !(limit <= 500):
+	case err != nil, limit == 0, math.IsNaN(limit), limit > 500:
 		return 500
 	case limit < 1:
 		return 1
