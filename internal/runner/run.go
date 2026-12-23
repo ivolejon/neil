@@ -34,26 +34,75 @@ func (p *progress) log(format string, args ...any) {
 }
 
 type runRecord struct {
-	Repo           string         `json:"repo"`
-	Base           string         `json:"base"`
-	InitialAgents  int            `json:"initialAgents"`
-	MaxAgents      int            `json:"maxAgents"`
-	AgentLimitMode string         `json:"agentLimitMode"`
-	PeerReview     bool           `json:"peerReview"`
-	Checks         string         `json:"checks"`
-	ClaimTTL       int            `json:"claimTtlSeconds"`
-	Status         string         `json:"status"`
-	StartedAt      string         `json:"startedAt"`
-	Main           string         `json:"main,omitempty"`
-	OutputVersion  int            `json:"outputVersion"`
-	ResultBranch   string         `json:"resultBranch,omitempty"`
-	PatchPath      string         `json:"patchPath,omitempty"`
-	PullRequestURL string         `json:"pullRequestUrl,omitempty"`
-	AgentsUsed     int            `json:"agentsUsed"`
-	Turns          int            `json:"turns"`
-	TurnsByAgent   map[string]int `json:"turnsByAgent"`
-	Error          string         `json:"error,omitempty"`
-	FinishedAt     string         `json:"finishedAt,omitempty"`
+	Repo           string              `json:"repo"`
+	Base           string              `json:"base"`
+	InitialAgents  int                 `json:"initialAgents"`
+	MaxAgents      int                 `json:"maxAgents"`
+	AgentLimitMode string              `json:"agentLimitMode"`
+	PeerReview     bool                `json:"peerReview"`
+	Checks         string              `json:"checks"`
+	ClaimTTL       int                 `json:"claimTtlSeconds"`
+	Status         string              `json:"status"`
+	StartedAt      string              `json:"startedAt"`
+	Main           string              `json:"main,omitempty"`
+	OutputVersion  int                 `json:"outputVersion"`
+	ResultBranch   string              `json:"resultBranch,omitempty"`
+	PatchPath      string              `json:"patchPath,omitempty"`
+	PullRequestURL string              `json:"pullRequestUrl,omitempty"`
+	AgentsUsed     int                 `json:"agentsUsed"`
+	Turns          int                 `json:"turns"`
+	TurnsByAgent   map[string]int      `json:"turnsByAgent"`
+	StopReason     string              `json:"stopReason,omitempty"`
+	Usage          *store.UsageSummary `json:"usage,omitempty"`
+	Budget         *budgetRunSummary   `json:"budget,omitempty"`
+	Error          string              `json:"error,omitempty"`
+	FinishedAt     string              `json:"finishedAt,omitempty"`
+}
+
+type budgetRunSummary struct {
+	MaxTokens     int64   `json:"maxTokens,omitempty"`
+	MaxCostUSD    float64 `json:"maxCostUsd,omitempty"`
+	WarnAtPercent float64 `json:"warnAtPercent,omitempty"`
+	Percent       float64 `json:"percent"`
+	Exhausted     bool    `json:"exhausted,omitempty"`
+	Reason        string  `json:"reason,omitempty"`
+}
+
+// budgetExhaustedError marks a run-policy stop, not an agent or adapter
+// failure. Run converts it into a completed run with StopReason.
+type budgetExhaustedError struct{ reason string }
+
+func (e *budgetExhaustedError) Error() string { return e.reason }
+
+// policyStopReason extracts a policy stop only when the entire error tree is
+// that stop. Any genuine failure mixed in still fails the run.
+func policyStopReason(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	if stop, ok := err.(*budgetExhaustedError); ok {
+		return stop.reason, true
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		reason := ""
+		for _, child := range multi.Unwrap() {
+			if child == nil {
+				continue
+			}
+			r, ok := policyStopReason(child)
+			if !ok {
+				return "", false
+			}
+			if reason == "" {
+				reason = r
+			}
+		}
+		return reason, reason != ""
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		return policyStopReason(inner)
+	}
+	return "", false
 }
 
 type agentState struct {
@@ -67,6 +116,22 @@ type roster struct {
 	agents          []*agentState
 	requestsHandled int
 	turns           *turnRegistry
+	budget          *budgetPolicy
+}
+
+// checkBudget enforces run-level token/cost limits before starting a new turn.
+func (r *roster) checkBudget(dir string) error {
+	if r.budget == nil || !r.budget.enabled() {
+		return nil
+	}
+	evaluation, err := r.budget.check(dir)
+	if err != nil {
+		return err
+	}
+	if evaluation.Exhausted {
+		return &budgetExhaustedError{reason: "budget exhausted: " + evaluation.Reason}
+	}
+	return nil
 }
 
 func writeJSON(path string, value any) error {
@@ -115,7 +180,7 @@ func mainHead(ctx context.Context, team string) (string, error) {
 	return strings.TrimSpace(head), err
 }
 
-func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir, team, bin, task string, turns *turnRegistry) error {
+func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir, team, bin, task string, turns *turnRegistry, budget *budgetPolicy) error {
 	turn := a.turns + 1
 	turnDir := filepath.Join(dir, "turns", a.id, fmt.Sprintf("t%d", turn))
 	if err := os.MkdirAll(turnDir, 0700); err != nil {
@@ -167,6 +232,28 @@ func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir,
 	p.log("Starting %s turn %d\n", a.id, turn)
 	failure := runAdapter(turnCtx, c.Agent, c.Timeout, a.cwd, dir, bin, a.id, prompt, turnDir)
 	a.turns = turn
+	// Record what the adapter reported (or an explicit unknown marker) before
+	// evaluating the budget. Missing usage must never collapse into zero spend.
+	var usageErr error
+	stdout, readErr := os.ReadFile(filepath.Join(turnDir, "stdout.txt"))
+	if readErr != nil {
+		usageErr = fmt.Errorf("read adapter output for usage: %w", readErr)
+	} else {
+		records := CollectAdapterUsage(c.Agent, stdout, filepath.Join(turnDir, "usage-report.json"), UsageMeta{
+			Agent: a.id, Turn: turn, At: record.StartedAt,
+		})
+		for _, usage := range records {
+			if _, err := store.AppendUsage(dir, usage); err != nil {
+				usageErr = errors.Join(usageErr, fmt.Errorf("record usage for %s turn %d: %w", a.id, turn, err))
+				break
+			}
+		}
+	}
+	if budget != nil && budget.enabled() {
+		if _, err := budget.check(dir); err != nil {
+			usageErr = errors.Join(usageErr, err)
+		}
+	}
 	record.Status, record.DurationMs = "completed", time.Since(startedAt).Milliseconds()
 	if failure != nil && (errors.Is(failure, errTurnStopped) || errors.Is(context.Cause(turnCtx), errTurnStopped)) {
 		// A stop_turn action ended this turn early. It is a graceful stop,
@@ -178,7 +265,7 @@ func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir,
 		record.Status, record.Error = "failed", &message
 	}
 	eventErr := emit("turn.finished", map[string]any{"turn": turn, "status": record.Status, "durationMs": record.DurationMs})
-	return errors.Join(failure, eventErr, writeJSON(turnFile, record))
+	return errors.Join(failure, usageErr, eventErr, writeJSON(turnFile, record))
 }
 
 // finishTurn runs only after the round has drained and the turn was recorded
@@ -282,6 +369,13 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 			continue
 		}
+		if err := r.checkBudget(dir); err != nil {
+			var stop *budgetExhaustedError
+			if errors.As(err, &stop) {
+				return r.processRecruitments(ctx, p, c.MaxAgents, dir, team, err)
+			}
+			return err
+		}
 		outcomes := make(chan turnOutcome)
 		participants := make([]*agentState, 0, len(runnable))
 		pending := 0
@@ -291,7 +385,10 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			go func() {
 				err := wait(ctx, delay)
 				if err == nil {
-					err = executeTurn(ctx, p, c, agent, dir, team, bin, task, r.turns)
+					err = r.checkBudget(dir)
+				}
+				if err == nil {
+					err = executeTurn(ctx, p, c, agent, dir, team, bin, task, r.turns, r.budget)
 				}
 				outcomes <- turnOutcome{agent: agent, err: err}
 			}()
@@ -324,8 +421,18 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		}
 		poll.Stop()
 		var roundErrors []error
+		var policyStop error
 		for _, agent := range participants {
 			err := results[agent]
+			if err != nil {
+				var stop *budgetExhaustedError
+				if errors.As(err, &stop) {
+					if policyStop == nil {
+						policyStop = err
+					}
+					continue
+				}
+			}
 			if err == nil {
 				err = finishTurn(p, c, agent, dir)
 			}
@@ -334,6 +441,9 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 		}
 		roundErr := errors.Join(recruitErr, errors.Join(roundErrors...), context.Cause(ctx))
+		if roundErr == nil {
+			roundErr = policyStop
+		}
 		recruitErr = r.processRecruitments(ctx, p, c.MaxAgents, dir, team, roundErr)
 		if roundErr != nil {
 			return recruitErr
@@ -355,6 +465,13 @@ func (r *roster) processAvailableRecruitments(ctx context.Context, p *progress, 
 	for _, request := range requests[r.requestsHandled:] {
 		if context.Cause(ctx) != nil || r.activeCount() >= maxAgents {
 			break
+		}
+		if err := r.checkBudget(dir); err != nil {
+			var stop *budgetExhaustedError
+			if errors.As(err, &stop) {
+				break
+			}
+			return err
 		}
 		decision := store.RecruitDecision{RequestID: request.ID, Status: "rejected"}
 		agent, err := r.onboard(ctx, dir, team, &request)
@@ -523,7 +640,8 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if err := os.Symlink(executable, filepath.Join(paths.Bin, "neil")); err != nil {
 		return err
 	}
-	team := roster{turns: newTurnRegistry()}
+	limits := store.BudgetLimits{MaxTokens: c.Budget.MaxTokens, MaxCostUSD: c.Budget.MaxCostUSD, WarnAtPercent: c.Budget.WarnAtPercent}
+	team := roster{turns: newTurnRegistry(), budget: newBudgetPolicy(limits)}
 	var runErr error
 	for range c.InitialAgents {
 		if _, runErr = team.onboard(ctx, dir, paths.TeamGit, nil); runErr != nil {
@@ -551,6 +669,26 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	}
 	if runErr == nil {
 		runErr = context.Cause(ctx)
+	}
+	if reason, ok := policyStopReason(runErr); ok && ctx.Err() == nil {
+		record.StopReason = reason
+		runErr = nil
+	}
+	if records, usageErr := store.ReadUsage(dir); usageErr != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("read usage: %w", usageErr))
+	} else if len(records) > 0 || c.Budget.MaxTokens > 0 || c.Budget.MaxCostUSD > 0 {
+		summary := store.SummarizeUsage(records)
+		record.Usage = &summary
+		if c.Budget.MaxTokens > 0 || c.Budget.MaxCostUSD > 0 {
+			evaluation := store.EvaluateBudget(limits, summary)
+			record.Budget = &budgetRunSummary{
+				MaxTokens: limits.MaxTokens, MaxCostUSD: limits.MaxCostUSD, WarnAtPercent: limits.WarnAtPercent,
+				Percent: evaluation.Percent, Exhausted: evaluation.Exhausted, Reason: evaluation.Reason,
+			}
+			if evaluation.Exhausted && runErr == nil && record.StopReason == "" {
+				record.StopReason = "budget exhausted: " + evaluation.Reason
+			}
+		}
 	}
 	// The round has drained. Give recovery its own deadline so a timed-out
 	// or interrupted run can still report team main and export a requested patch.

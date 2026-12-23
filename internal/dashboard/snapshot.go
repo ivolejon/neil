@@ -34,11 +34,14 @@ type runRecord struct {
 
 type snapshot struct {
 	runRecord
-	Name       string     `json:"name"`
-	ObservedAt time.Time  `json:"observedAt"`
-	Identities []identity `json:"identities"`
-	Turns      []turn     `json:"turns"`
-	Events     []event    `json:"events"`
+	Name         string        `json:"name"`
+	ObservedAt   time.Time     `json:"observedAt"`
+	Identities   []identity    `json:"identities"`
+	Turns        []turn        `json:"turns"`
+	Events       []event       `json:"events"`
+	Usage        []usageRecord `json:"usage,omitempty"`
+	UsageByAgent []agentUsage  `json:"usageByAgent,omitempty"`
+	UsageSummary usageSummary  `json:"usageSummary"`
 }
 
 type identity struct {
@@ -56,6 +59,47 @@ type turn struct {
 	StartedAt  time.Time `json:"startedAt"`
 	DurationMs int64     `json:"durationMs"`
 	Status     string    `json:"status"`
+}
+
+// usageRecord is one reported usage row for an agent, turn and model. Numeric
+// pointers keep an unreported value unknown instead of turning it into zero.
+// A reported zero remains a known value.
+type usageRecord struct {
+	At               time.Time `json:"at"`
+	Agent            string    `json:"agent"`
+	Slot             string    `json:"slot,omitempty"`
+	Account          string    `json:"account,omitempty"`
+	Turn             int       `json:"turn"`
+	Model            string    `json:"model,omitempty"`
+	InputTokens      *int64    `json:"inputTokens,omitempty"`
+	OutputTokens     *int64    `json:"outputTokens,omitempty"`
+	CacheReadTokens  *int64    `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens *int64    `json:"cacheWriteTokens,omitempty"`
+	TotalTokens      *int64    `json:"totalTokens,omitempty"`
+	CostUSD          *float64  `json:"costUsd,omitempty"`
+	Source           string    `json:"source,omitempty"`
+}
+
+// usageSummary aggregates known usage and records how many records or turns
+// lacked a reported value. Known totals contain only reported numbers.
+type usageSummary struct {
+	Records             int     `json:"records"`
+	Turns               int     `json:"turns"`
+	TotalTokens         int64   `json:"totalTokens"`
+	CostUSD             float64 `json:"costUsd"`
+	KnownTokenRecords   int     `json:"knownTokenRecords"`
+	UnknownTokenRecords int     `json:"unknownTokenRecords"`
+	KnownCostRecords    int     `json:"knownCostRecords"`
+	UnknownCostRecords  int     `json:"unknownCostRecords"`
+	UnknownTokenTurns   int     `json:"unknownTokenTurns"`
+	UnknownCostTurns    int     `json:"unknownCostTurns"`
+}
+
+type agentUsage struct {
+	Agent string `json:"agent"`
+	usageSummary
+	Sources []string `json:"sources,omitempty"`
+	Models  []string `json:"models,omitempty"`
 }
 
 type event struct {
@@ -309,6 +353,9 @@ func (r runFiles) snapshot() (snapshot, error) {
 	if err := r.collectTurns(&s); err != nil {
 		return snapshot{}, err
 	}
+	if err := r.collectUsage(&s); err != nil {
+		return snapshot{}, err
+	}
 	if err := r.collectEvents(&s); err != nil {
 		return snapshot{}, err
 	}
@@ -350,6 +397,207 @@ func firstTime[T any](values []T, at func(T) time.Time) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+func (r runFiles) collectUsage(s *snapshot) error {
+	type rawUsage struct {
+		At               string   `json:"at"`
+		Agent            string   `json:"agent"`
+		Slot             string   `json:"slot"`
+		Account          string   `json:"account"`
+		Turn             int      `json:"turn"`
+		Model            string   `json:"model"`
+		InputTokens      *int64   `json:"inputTokens"`
+		OutputTokens     *int64   `json:"outputTokens"`
+		CacheReadTokens  *int64   `json:"cacheReadTokens"`
+		CacheWriteTokens *int64   `json:"cacheWriteTokens"`
+		TotalTokens      *int64   `json:"totalTokens"`
+		CostUSD          *float64 `json:"costUsd"`
+		Source           string   `json:"source"`
+	}
+	var raw []rawUsage
+	if err := readLog(r, "usage.jsonl", func(u rawUsage) { raw = append(raw, u) }); err != nil {
+		return err
+	}
+	records := make([]usageRecord, 0, len(raw))
+	for i, u := range raw {
+		at, err := time.Parse(time.RFC3339Nano, u.At)
+		agent, slot, account := u.Agent, u.Slot, u.Account
+		if agent == "" {
+			agent = account
+		}
+		if agent == "" {
+			agent = slot
+		}
+		if err != nil || agent == "" || u.Turn < 1 {
+			return fmt.Errorf("invalid usage.jsonl record %d: expected timestamp, agent and positive turn", i+1)
+		}
+		if slot == "" {
+			slot = agent
+		}
+		if account == "" {
+			account = agent
+		}
+		model, source := u.Model, u.Source
+		if model == "" {
+			model = "unknown"
+		}
+		if source == "" {
+			source = "unknown"
+		}
+		rec := usageRecord{
+			At: at.UTC(), Agent: agent, Slot: slot, Account: account, Turn: u.Turn, Model: model,
+			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+			CacheReadTokens: u.CacheReadTokens, CacheWriteTokens: u.CacheWriteTokens,
+			TotalTokens: u.TotalTokens, CostUSD: u.CostUSD, Source: source,
+		}
+		for _, tok := range []*int64{rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens, rec.CacheWriteTokens, rec.TotalTokens} {
+			if tok != nil && *tok < 0 {
+				return fmt.Errorf("invalid usage.jsonl record %d: negative tokens", i+1)
+			}
+		}
+		if rec.CostUSD != nil && *rec.CostUSD < 0 {
+			return fmt.Errorf("invalid usage.jsonl record %d: negative cost", i+1)
+		}
+		resolveUsageTotal(&rec)
+		records = append(records, rec)
+	}
+	sort.SliceStable(records, func(i, j int) bool { return records[i].At.Before(records[j].At) })
+	if len(records) > 0 {
+		s.Usage = records
+	}
+
+	// Known coverage per agent and turn. A turn with no reported token or cost
+	// value is unknown, never zero; this includes legacy turns recorded before
+	// usage logging existed.
+	type coverage struct{ tokens, cost bool }
+	known := make(map[string]*coverage)
+	usageAgent := func(u usageRecord) string {
+		if u.Account != "" {
+			return u.Account
+		}
+		if u.Slot != "" {
+			return u.Slot
+		}
+		return u.Agent
+	}
+	turnKey := func(agent string, turn int) string { return agent + "\n" + strconv.Itoa(turn) }
+	for _, u := range records {
+		k := turnKey(usageAgent(u), u.Turn)
+		c := known[k]
+		if c == nil {
+			c = &coverage{}
+			known[k] = c
+		}
+		if u.TotalTokens != nil {
+			c.tokens = true
+		}
+		if u.CostUSD != nil {
+			c.cost = true
+		}
+	}
+
+	agents := make(map[string]*agentUsage)
+	bucket := func(agent string) *agentUsage {
+		if agent == "" {
+			return nil
+		}
+		a := agents[agent]
+		if a == nil {
+			a = &agentUsage{Agent: agent}
+			agents[agent] = a
+		}
+		return a
+	}
+	var overall usageSummary
+	addRecord := func(sum *usageSummary, u usageRecord) {
+		sum.Records++
+		if u.TotalTokens != nil {
+			sum.TotalTokens += *u.TotalTokens
+			sum.KnownTokenRecords++
+		} else {
+			sum.UnknownTokenRecords++
+		}
+		if u.CostUSD != nil {
+			sum.CostUSD += *u.CostUSD
+			sum.KnownCostRecords++
+		} else {
+			sum.UnknownCostRecords++
+		}
+	}
+	for _, id := range s.Identities {
+		agent := id.Account
+		if agent == "" {
+			agent = id.Slot
+		}
+		bucket(agent)
+	}
+	sources := make(map[string]map[string]bool)
+	models := make(map[string]map[string]bool)
+	for _, u := range records {
+		agent := usageAgent(u)
+		a := bucket(agent)
+		addRecord(&a.usageSummary, u)
+		addRecord(&overall, u)
+		if sources[agent] == nil {
+			sources[agent] = make(map[string]bool)
+			models[agent] = make(map[string]bool)
+		}
+		sources[agent][u.Source] = true
+		models[agent][u.Model] = true
+	}
+	for _, t := range s.Turns {
+		agent := t.Account
+		if agent == "" {
+			agent = t.Slot
+		}
+		a := bucket(agent)
+		if a == nil {
+			continue
+		}
+		a.Turns++
+		overall.Turns++
+		c := known[turnKey(agent, t.Turn)]
+		if c == nil || !c.tokens {
+			a.UnknownTokenTurns++
+			overall.UnknownTokenTurns++
+		}
+		if c == nil || !c.cost {
+			a.UnknownCostTurns++
+			overall.UnknownCostTurns++
+		}
+	}
+	for name, a := range agents {
+		for source := range sources[name] {
+			a.Sources = append(a.Sources, source)
+		}
+		for model := range models[name] {
+			a.Models = append(a.Models, model)
+		}
+		sort.Strings(a.Sources)
+		sort.Strings(a.Models)
+		s.UsageByAgent = append(s.UsageByAgent, *a)
+	}
+	sort.Slice(s.UsageByAgent, func(i, j int) bool { return s.UsageByAgent[i].Agent < s.UsageByAgent[j].Agent })
+	s.UsageSummary = overall
+	return nil
+}
+
+func resolveUsageTotal(u *usageRecord) {
+	if u.TotalTokens != nil {
+		return
+	}
+	var total int64
+	known := false
+	for _, value := range []*int64{u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens} {
+		if value != nil {
+			total += *value
+			known = true
+		}
+	}
+	if known {
+		u.TotalTokens = &total
+	}
 }
 
 func (r runFiles) collectEvents(s *snapshot) error {
