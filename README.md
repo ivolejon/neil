@@ -157,7 +157,7 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | `output` | Optional branch and patch settings. Omit for a local `chore/{runId}` branch and no patch. |
 | `skills` | Optional list of Go-loop skills: `name`, one of `command` or `builtin: "log"`, optional `events`, `intervalSeconds`, `timeoutSeconds`, `maxOutputBytes`. Absent or empty disables the skill loop. |
 | `hooks` | Optional list of external hooks: `name`, `command`, optional `events`, `timeoutSeconds`, `maxOutputBytes`. Each hook receives event JSON on stdin and returns JSON Lines actions on stdout. |
-| `budget` | Optional skill-loop limits: `maxSkillCycles`, `maxHookRuns`, `maxActions`, `maxOutputBytes`, `timeoutSeconds`. |
+| `budget` | Optional skill-loop limits (`maxSkillCycles`, `maxHookRuns`, `maxActions`, `maxOutputBytes`, `timeoutSeconds`) and usage limits (`maxTokens`, `maxCostUsd`, `warnAtPercent`). |
 | `wake` | Optional skill-loop wake settings: `tickerSeconds` and event namespace/type filters in `events`. |
 
 All four runtime fields are opt-in and optional; a config without them behaves exactly as before. A hook runs with a timeout and bounded output, and its failures are logged without stopping the run. Hooks never write shared logs directly: they emit actions (board note, message, recruit, retire, stop-turn, log) and the runner validates and applies them. Skill and system identities use separate `skill:`/`system` namespaces and cannot impersonate `agent-N` identities, and a skill action cannot change an agent's identity.
@@ -196,14 +196,14 @@ The skill loop is strictly opt-in and starts only when `skills` or `hooks` is no
   "hooks": [
     { "name": "global-audit", "events": ["board", "review"], "command": ["./scripts/hook.sh"], "timeoutSeconds": 5, "maxOutputBytes": 65536 }
   ],
-  "budget": { "maxSkillCycles": 10000, "maxHookRuns": 200, "maxActions": 1000, "maxOutputBytes": 65536, "timeoutSeconds": 5 },
+  "budget": { "maxSkillCycles": 10000, "maxHookRuns": 200, "maxActions": 1000, "maxOutputBytes": 65536, "timeoutSeconds": 5, "maxTokens": 2000000, "maxCostUsd": 25, "warnAtPercent": 80 },
   "wake": { "tickerSeconds": 0.25, "events": ["board", "message"] }
 }
 ```
 
 - `skills[]`: `name` is required and unique; each entry sets exactly one of `command` (nonempty string array) or `builtin: "log"`. Optional `events` filters by event kind (`run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`; empty means all), `intervalSeconds` adds a periodic tick (default 0, disabled), and `timeoutSeconds`/`maxOutputBytes` override the budget defaults.
 - `hooks[]`: `name` is required and unique, `command` is required, and `events`, `timeoutSeconds`, `maxOutputBytes` are optional. Hooks and skills run as `skill:<name>` actors; the runner owns applying their returned actions, so a hook cannot write the shared logs directly.
-- `budget`: bounds skill-loop cycles, hook executions, applied actions, hook output bytes, and default hook/skill timeouts. Exhausting a budget logs the refusal and continues the run.
+- `budget`: bounds skill-loop cycles, hook executions, applied actions, hook output bytes, and default hook/skill timeouts. Exhausting a skill-loop budget logs the refusal and continues the run. The same block also accepts run usage limits `maxTokens`, `maxCostUsd`, and `warnAtPercent`; see [Usage and budget](#usage-and-budget).
 - `wake`: `tickerSeconds` controls how often the loop scans for new events (default 0.25); `events` restricts which event kinds wake it (empty means all).
 
 When a hook or skill fires, it receives one JSON object on stdin. `tick` is true for periodic/interval runs and false for event-driven wake-ups; `events` contains the new matching records:
@@ -229,6 +229,48 @@ Example action output from a hook that wants to add a board note and report a di
 {"action":"board_note","noteType":"OBSERVED","text":"hook checked the board"}
 {"action":"log","level":"info","message":"audit hook completed"}
 ```
+
+### Usage and budget
+
+Neil records token and cost usage when an adapter reports it. Each turn appends records to `shared/usage.jsonl`, one per agent, turn, and model:
+
+```json
+{"at":"2026-02-01T10:00:08.000Z","agent":"agent-1","slot":"agent-1","account":"agent-1","turn":2,"model":"openai/gpt-5","inputTokens":1200,"outputTokens":350,"cacheReadTokens":800,"cacheWriteTokens":0,"totalTokens":2350,"costUsd":0.031,"source":"pi-json"}
+```
+
+Numeric fields are omitted when the adapter did not report them. A missing field means `unknown`, never zero; a reported zero stays a known zero. `source` is `pi-json`, `usage-file`, or `unknown`. Old runs without `shared/usage.jsonl` keep working and show usage as `unknown`.
+
+**Pi JSON mode.** When the `agent` command is `pi` with `--mode json` (or `--mode=json`), Neil reads the authoritative assistant `message.usage` from `message_end` events in the turn's JSONL stdout. Streaming `message_update` records are ignored so repeated cumulative usage is not double-counted, and compaction summary usage is included. For example:
+
+```json
+{
+  "agent": ["pi", "--mode", "json", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
+  "budget": { "maxTokens": 2000000, "maxCostUsd": 25, "warnAtPercent": 80 }
+}
+```
+
+If `pi` runs without JSON mode, it cannot report usage unless it uses the usage-file protocol below; that turn is recorded as `unknown`.
+
+**Other adapters (`NEIL_USAGE_FILE`).** Neil sets `NEIL_USAGE_FILE` in the adapter environment to a per-turn file path. An optional adapter can write reported usage there before exiting. The file may contain one JSON object, a JSON array, or JSON Lines. Records can use the `shared/usage.jsonl` field names, or Pi-style fields:
+
+```jsonl
+{"model":"openai/gpt-5","inputTokens":1200,"outputTokens":350,"cacheReadTokens":800,"cacheWriteTokens":0,"totalTokens":2350,"costUsd":0.031}
+{"model":"anthropic/claude-sonnet","usage":{"input":1000,"output":200,"cacheRead":0,"cacheWrite":50,"totalTokens":1250,"cost":{"total":0.02}}}
+```
+
+Missing fields stay `unknown`, and records default to `source: "usage-file"`. If neither Pi JSON mode nor a readable usage file reports usage, the turn gets an explicit `source: "unknown"` record with no numeric fields instead of zero usage.
+
+**Limits and warnings.** `budget` accepts `maxTokens`, `maxCostUsd`, and `warnAtPercent` (default 80):
+
+```json
+"budget": {
+  "maxTokens": 2000000,
+  "maxCostUsd": 25,
+  "warnAtPercent": 80
+}
+```
+
+Known usage is summed against both limits. When the configured threshold is reached, Neil posts an `OBSERVED` budget warning to the board with the current token/cost totals and notes unknown usage when present. Warnings have a 60-second cooldown so several turns finishing near the limit do not spam the board. When either limit is reached, Neil stops scheduling new turns and records the budget stop as an explicit run policy in `run.json`, not as an agent failure; normal patch and result-branch publication rules still apply. `runTimeoutSeconds` remains a separate wall-clock safeguard. Unknown usage is shown as `unknown` and is never counted as zero spend.
 
 ## Inspect the result
 
@@ -281,6 +323,7 @@ Open the printed run directory for `run.json` and the logs. `run.json` includes 
     reviews.jsonl            Requests, decisions, and merge events
     recruit-requests.jsonl   Tasks queued for recruitment
     recruit-decisions.jsonl  Recruitment outcomes and any rejection reasons
+    usage.jsonl              Per-turn token and cost usage by agent, turn, and model
     team.git/                Local team repository
   turns/agent-1/t1/          Prompt, stdout, stderr, and turn metadata
 ```
@@ -314,7 +357,7 @@ While Neil is working, copy the printed run directory into a second terminal:
 
 Open the printed URL in a browser on the same machine. The server is read-only, binds only to loopback, and needs no internet connection, frontend build, or extra runtime dependencies. Stop it with Ctrl+C; Neil can keep running independently.
 
-The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. Messages show sender → recipient with a protocol pill (`a2a` for a direct message, `broadcast` for the team) and a receipt pill. `Pending` means the message was not yet delivered at the selected time. `Delivered` means it was handed off in the recipient's next recorded turn. `Acked` means the recipient explicitly acknowledged it with `neil msg ack <id>`; `Ack X/Y` counts explicit acknowledgements for a team broadcast. Delivery and acknowledgement times are read from durable logs, with a conservative cursor fallback for older runs. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to read its event and press Escape to close it. Team counts show active and total recorded identities at the selected time, regardless of the agent filter. An idle agent counts as active until its retirement marker, even in a completed replay. Older runs retain their original identities and filters; stable-agent runs without `agentLimitMode` still show a lifetime agent budget, and a legacy run without a finish marker may have an unknown state.
+The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. It also shows an **Usage & cost** panel with known tokens and cost per agent and cumulatively over time, plus the number of unknown usage records/turns; missing usage is never rendered as zero, and legacy runs without `shared/usage.jsonl` show usage as unknown. Messages show sender → recipient with a protocol pill (`a2a` for a direct message, `broadcast` for the team) and a receipt pill. `Pending` means the message was not yet delivered at the selected time. `Delivered` means it was handed off in the recipient's next recorded turn. `Acked` means the recipient explicitly acknowledged it with `neil msg ack <id>`; `Ack X/Y` counts explicit acknowledgements for a team broadcast. Delivery and acknowledgement times are read from durable logs, with a conservative cursor fallback for older runs. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to read its event and press Escape to close it. Team counts show active and total recorded identities at the selected time, regardless of the agent filter. An idle agent counts as active until its retirement marker, even in a completed replay. Older runs retain their original identities and filters; stable-agent runs without `agentLimitMode` still show a lifetime agent budget, and a legacy run without a finish marker may have an unknown state.
 
 The dashboard shows records, not agent thoughts or process liveness: an abruptly stopped run can leave a turn marked open. It shows the result branch at the completed point in the timeline, if one was published. It doesn't serve patch paths, prompts, adapter output, or repository files. Board entries, messages, and recruitment tasks may still contain sensitive local text, so don't forward the server or share its content indiscriminately.
 
