@@ -138,7 +138,8 @@ func runPrepared(ctx context.Context, repo, prompt, taskFile, configPath string,
 	if _, err := os.Stat(configPath); err != nil {
 		return fmt.Errorf("read config file: %w", err)
 	}
-	return runner.Run(ctx, []string{repo, taskFile, configPath}, out, executable)
+	output := &runOutput{out: out, executable: executable}
+	return runner.Run(ctx, []string{repo, taskFile, configPath}, output, executable)
 }
 
 // RunPrompt implements the natural-language CLI entry point.

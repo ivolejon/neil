@@ -55,7 +55,7 @@ func TestConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.InitialAgents != 2 || !c.PeerReview || c.Timeout != 300*time.Second || c.MaxTurnsPerAgent != 4 || c.MaxAgents != 10 || c.RunTimeout != time.Hour || c.ClaimTTL != 3600 || c.WakeStagger != 125*time.Millisecond || c.Checks != "" {
+	if c.InitialAgents != 2 || !c.PeerReview || c.Timeout != 3600*time.Second || c.MaxTurnsPerAgent != 4 || c.MaxAgents != 10 || c.RunTimeout != time.Hour || c.ClaimTTL != 3600 || c.WakeStagger != 125*time.Millisecond || c.Checks != "" {
 		t.Fatalf("unexpected config defaults: %+v", c)
 	}
 	if c.Output != (outputConfig{branchTemplate: "chore/{runId}"}) {
