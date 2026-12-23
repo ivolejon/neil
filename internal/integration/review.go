@@ -96,7 +96,15 @@ func Request(runDir, cwd, slot, account, branch, note string) (string, error) {
 			}
 		}
 		req.ID = "R" + strconv.Itoa(n)
-		return appendEvent(runDir, events, req)
+		if err := appendEvent(runDir, events, req); err != nil {
+			return err
+		}
+		if actor, ok := store.ActorFromIdentity(slot, account); ok {
+			if _, err := store.AppendEvent(runDir, actor, "review.requested", map[string]any{"reviewId": req.ID, "branch": req.Branch, "head": req.Head}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return "", err
 	}
@@ -142,7 +150,15 @@ func Respond(runDir, cwd, slot, account, id, decision, note string) (string, err
 		if head != req.Head {
 			return fmt.Errorf("branch %s head changed since %s; request a new review", req.Branch, id)
 		}
-		return appendEvent(runDir, events, event{Kind: "review", RequestID: id, Branch: req.Branch, Head: head, ReviewerSlot: slot, ReviewerAccount: account, Decision: decision, Note: note})
+		if err := appendEvent(runDir, events, event{Kind: "review", RequestID: id, Branch: req.Branch, Head: head, ReviewerSlot: slot, ReviewerAccount: account, Decision: decision, Note: note}); err != nil {
+			return err
+		}
+		if actor, ok := store.ActorFromIdentity(slot, account); ok {
+			if _, err := store.AppendEvent(runDir, actor, "review.responded", map[string]any{"reviewId": req.ID, "decision": decision, "head": head}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return "", err
 	}

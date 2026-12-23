@@ -107,7 +107,19 @@ func Merge(runDir, cwd, slot, account, branch string, peerReview bool, checks st
 			if _, err := gitutil.Run(ctx, checkout, "push", "--quiet", "--", team, commit+":refs/heads/main"); err != nil {
 				return fmt.Errorf("could not advance main for %s: %s", branch, diagnostic(err.Error()))
 			}
-			return appendEvent(runDir, events, event{Kind: "merged", RequestID: req.ID, Branch: branch, Head: head, Commit: commit, MergedBySlot: slot, MergedByAccount: account})
+			if err := appendEvent(runDir, events, event{Kind: "merged", RequestID: req.ID, Branch: branch, Head: head, Commit: commit, MergedBySlot: slot, MergedByAccount: account}); err != nil {
+				return err
+			}
+			if actor, ok := store.ActorFromIdentity(slot, account); ok {
+				payload := map[string]any{"branch": branch, "commit": commit}
+				if req.ID != "" {
+					payload["reviewId"] = req.ID
+				}
+				if _, err := store.AppendEvent(runDir, actor, "merge.completed", payload); err != nil {
+					return err
+				}
+			}
+			return nil
 		}); err != nil {
 			return err
 		}

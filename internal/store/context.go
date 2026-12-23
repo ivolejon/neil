@@ -111,7 +111,15 @@ func AppendMessage(dir string, msg Message) (Message, error) {
 		}
 		msg.ID = fmt.Sprintf("M%d", msg.Seq)
 		msg.CreatedAt = timestamp(time.Now())
-		return AppendJSONL(RunPaths(dir).Messages, msg)
+		if err := AppendJSONL(RunPaths(dir).Messages, msg); err != nil {
+			return err
+		}
+		if actor, ok := ActorFromIdentity(msg.From, msg.FromAccount); ok {
+			if _, err := AppendEvent(dir, actor, "message.sent", map[string]any{"messageId": msg.ID, "to": msg.To}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return Message{}, err
 	}
@@ -162,6 +170,9 @@ func RecordMessageDeliveries(dir, account string, messages []Message) error {
 			seq++
 			record := MessageReceipt{Seq: seq, MessageID: message.ID, Account: account, CreatedAt: timestamp(time.Now())}
 			if err := AppendJSONL(RunPaths(dir).MessageDeliveries, record); err != nil {
+				return err
+			}
+			if _, err := AppendEvent(dir, SystemActor(), "message.delivered", map[string]any{"messageId": record.MessageID, "account": record.Account}); err != nil {
 				return err
 			}
 			seen[message.ID+"\n"+account] = true
@@ -220,7 +231,15 @@ func AckMessage(dir, account, messageID string) (MessageReceipt, bool, error) {
 				}
 			}
 			ack = MessageReceipt{Seq: seq + 1, MessageID: messageID, Account: account, CreatedAt: timestamp(time.Now())}
-			return AppendJSONL(RunPaths(dir).MessageAcks, ack)
+			if err := AppendJSONL(RunPaths(dir).MessageAcks, ack); err != nil {
+				return err
+			}
+			actor := AgentActor(account)
+			if err := ValidateActor(actor); err != nil {
+				return err
+			}
+			_, err = AppendEvent(dir, actor, "message.acked", map[string]any{"messageId": messageID})
+			return err
 		})
 	})
 	return ack, already, err
