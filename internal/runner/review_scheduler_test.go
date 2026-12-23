@@ -1,0 +1,373 @@
+package runner_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ivolejon/neil/internal/store"
+)
+
+// waitForTurnStatus is a small shell helper used by the fake adapters below.
+const reviewTestHelpers = `
+wait_for_file() {
+  i=0
+  while [ ! -e "$NEIL_RUN/$1" ]; do
+    sleep 0.02
+    i=$((i+1))
+    if [ "$i" -gt 500 ]; then echo "timeout waiting for $1" >&2; exit 90; fi
+  done
+}
+wait_for_turn_done() {
+  i=0
+  while ! grep -q '"status": "completed"' "$NEIL_RUN/turns/$1/t$2/turn.json" 2>/dev/null; do
+    sleep 0.02
+    i=$((i+1))
+    if [ "$i" -gt 500 ]; then echo "timeout waiting for $1 turn $2" >&2; exit 91; fi
+  done
+}
+`
+
+func TestWakeIdleAgentForReviewWhilePeersKeepRunning(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    id=$(neil review list | awk '$2 == "branch=agent-2/work" {print $1}')
+    if [ -n "$id" ]; then
+      neil review approve "$id" --note "reviewed while peers were still running"
+      touch "$NEIL_RUN/reviewed-by-a"
+      neil retire --reason "mid-round review done"
+    elif [ ! -e "$NEIL_RUN/a-done-t1" ]; then
+      touch "$NEIL_RUN/a-done-t1"
+    else
+      touch "$NEIL_RUN/a-early-done"
+    fi
+    ;;
+  agent-2)
+    wait_for_file a-done-t1
+    neil recruit "Hold a long peer turn"
+    wait_for_file agent-3-started
+    wait_for_file a-early-done
+    make_branch agent-2/work agent-2.txt
+    neil review request agent-2/work --note "please review mid-round"
+    touch "$NEIL_RUN/review-created"
+    wait_for_file reviewed-by-a
+    neil merge agent-2/work
+    neil retire --reason "merged after review"
+    ;;
+  agent-3)
+    touch "$NEIL_RUN/agent-3-started"
+    wait_for_file reviewed-by-a
+    neil retire --reason "long peer finished"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "maxAgents": 3, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	// agent-3 gets a normal first turn; recruit it through agent-2's request.
+	// Because initial agents are 2 and maxAgents is 3, agent-3 is recruited
+	// mid-turn and stays busy. Then agent-1, which already ended its turn, must
+	// wake up for the new review request without waiting for agent-2/3.
+	contains(t, read(t, dir, "reviewed-by-a"), "")
+	if _, err := os.Stat(filepath.Join(dir, "turns", "agent-1", "t3", "turn.json")); err != nil {
+		t.Fatalf("agent-1 was not woken for the review: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agents", "agent-4")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected extra agent: %v", err)
+	}
+	contains(t, read(t, dir, "turns/agent-1/t3/prompt.md"), "Open review request needing a reviewer", "agent-2/work")
+	m := readMetrics(t, dir)
+	if m.Status != "completed" || m.AgentsUsed != 3 || m.TurnsByAgent["agent-1"] != 3 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+}
+
+func TestNoConcurrentTurnsForSameAgent(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+`
+case "$NEIL_AGENT" in
+  agent-1)
+    if [ -e "$NEIL_RUN/turns/agent-1/t2/turn.json" ]; then
+      neil retire --reason "done"
+    else
+      touch "$NEIL_RUN/agent-1-first"
+      i=0
+      while [ "$i" -lt 200 ]; do
+        n=$(cat "$NEIL_RUN/agent-1-signals" 2>/dev/null || echo 0)
+        if [ "$n" -ge 3 ]; then break; fi
+        sleep 0.01
+        i=$((i+1))
+      done
+    fi
+    ;;
+  agent-2)
+    if [ ! -e "$NEIL_RUN/agent-2-signaled" ]; then
+      touch "$NEIL_RUN/agent-2-signaled"
+      n=1
+      while [ "$n" -le 4 ]; do
+        neil board write OBSERVED "wake signal $n"
+        printf '%s\n' "$n" > "$NEIL_RUN/agent-1-signals"
+        n=$((n+1))
+        sleep 0.03
+      done
+    fi
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{"peerReview": false, "maxAgents": 2, "timeoutSeconds": 10, "runTimeoutSeconds": 20})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	// Each agent must have exactly one turn record per executed turn; the
+	// runner state machine prevents launching a second goroutine for an agent
+	// that is already running, even when unread notes arrive continuously.
+	if m := readMetrics(t, dir); m.Status != "completed" || m.Turns != m.TurnsByAgent["agent-1"]+m.TurnsByAgent["agent-2"] {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+}
+
+func TestAutoReviewerFallbackAndReadOnlyPrompt(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    make_branch agent-1/work agent-1.txt
+    neil review request agent-1/work --note "fallback reviewer needed"
+    wait_for_file reviewed-by-auto
+    neil merge agent-1/work
+    neil retire --reason "merged"
+    ;;
+  agent-2)
+    neil retire --reason "no other active agent"
+    ;;
+  agent-3)
+    cat > "$NEIL_RUN/auto-reviewer-prompt"
+    if neil claim "should fail" > "$NEIL_RUN/claim-out" 2>&1; then exit 31; fi
+    if neil merge agent-1/work > "$NEIL_RUN/merge-out" 2>&1; then exit 32; fi
+    if git push origin agent-1/work > "$NEIL_RUN/push-out" 2>&1; then exit 33; fi
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "auto review verified"
+    touch "$NEIL_RUN/reviewed-by-auto"
+    neil retire --reason "auto review finished"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "maxAgents": 3, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "auto-reviewer-prompt"),
+		"Assigned review (dedicated reviewer)", "agent-1/work", "exact head",
+		"run relevant tests", "approve", "changes", "retire", "do not edit",
+		"may only review and report")
+	contains(t, read(t, dir, "claim-out"), "dedicated reviewer")
+	contains(t, read(t, dir, "merge-out"), "dedicated reviewer")
+	if out := read(t, dir, "push-out"); out == "" {
+		t.Fatal("dedicated reviewer git push did not fail")
+	}
+	requests, err := store.ReadRecruitRequests(dir)
+	if err != nil || len(requests) != 1 || requests[0].Requester != "system" {
+		t.Fatalf("auto recruit request: %+v, %v", requests, err)
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil || len(decisions) != 1 || decisions[0].Status != "accepted" || decisions[0].Agent != "agent-3" {
+		t.Fatalf("auto recruit decisions: %+v, %v", decisions, err)
+	}
+	identities, err := store.ReadIdentities(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundReviewer := false
+	for _, id := range identities {
+		if id.Account == "agent-3" && id.ReviewOnly && id.ReviewRequestID == "R1" {
+			foundReviewer = true
+		}
+	}
+	if !foundReviewer {
+		t.Fatalf("auto reviewer identity not marked review-only: %+v", identities)
+	}
+	if m := readMetrics(t, dir); m.Status != "completed" || m.AgentsUsed != 3 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+}
+
+func TestNoAutoReviewerWhenMaxAgentsIsFull(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    make_branch agent-2/work agent-2.txt
+    neil review request agent-2/work --note "reviewed by active peer"
+    touch "$NEIL_RUN/request-created"
+    wait_for_file approved-by-peer
+    neil merge agent-2/work
+    neil retire --reason "merged"
+    ;;
+  agent-2)
+    wait_for_file request-created
+    id=$(neil review list | awk '$2 == "branch=agent-2/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "peer reviewed"
+    touch "$NEIL_RUN/approved-by-peer"
+    neil retire --reason "review delivered"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "maxAgents": 2, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agents", "agent-3")); !os.IsNotExist(err) {
+		t.Fatalf("auto reviewer was spawned despite full maxAgents: %v", err)
+	}
+	if m := readMetrics(t, dir); m.Status != "completed" || m.AgentsUsed != 2 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+}
+
+func TestNewHeadsOnSameBranchDoNotDuplicateAutoReviewers(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    make_branch agent-1/work agent-1.txt
+    neil review request agent-1/work --note "first head"
+    wait_for_file auto-started
+    printf 'second\n' > second.txt
+    git add second.txt
+    git commit -m "second head"
+    git push origin agent-1/work
+    neil review request agent-1/work --note "second head"
+    touch "$NEIL_RUN/second-requested"
+    sleep 0.8
+    test ! -e "$NEIL_RUN/agents/agent-4"
+    touch "$NEIL_RUN/no-duplicate"
+    neil retire --reason "dedupe verified"
+    ;;
+  agent-2)
+    neil retire --reason "no other active agent"
+    ;;
+  agent-3)
+    touch "$NEIL_RUN/auto-started"
+    wait_for_file second-requested
+    # The reviewer may not approve the superseded first head.
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    if [ -n "$id" ]; then
+      if neil review approve "$id" --note "should be superseded" > "$NEIL_RUN/stale-out" 2>&1; then
+        # The review list only shows the latest head; approving that is not a
+        # duplicate reviewer. Record that the old head was not used.
+        :
+      fi
+    fi
+    neil retire --reason "auto reviewer done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "maxAgents": 4, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "turns/agent-1/t1/stdout.txt"), "requested")
+	requests, err := store.ReadRecruitRequests(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("expected exactly one auto-reviewer recruit request, got %+v", requests)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agents", "agent-4")); !os.IsNotExist(err) {
+		t.Fatalf("duplicate auto reviewer exists: %v", err)
+	}
+	if m := readMetrics(t, dir); m.AgentsUsed != 3 {
+		t.Fatalf("unexpected agent count: %+v", m)
+	}
+}
+
+func TestReviewSchedulerHandlesRapidReviewWritesWithRaceDetector(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+`
+case "$NEIL_AGENT" in
+  agent-1)
+    i=0
+    while [ "$i" -lt 15 ]; do
+      neil board write OBSERVED "rapid note $i" >/dev/null
+      i=$((i+1))
+    done
+    neil retire --reason "rapid writes done"
+    ;;
+  agent-2)
+    i=0
+    while [ "$i" -lt 15 ]; do
+      neil msg send team "rapid message $i" >/dev/null
+      i=$((i+1))
+    done
+    neil retire --reason "rapid messages done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "maxAgents": 4, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	if m := readMetrics(t, dir); m.Status != "completed" {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+}
+
+func TestReviewSchedulerDeduplicatesQuickRequests(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    make_branch agent-1/work agent-1.txt
+    neil review request agent-1/work --note "first"
+    neil review request agent-1/work --note "duplicate same head"
+    wait_for_file auto-started
+    touch "$NEIL_RUN/both-requested"
+    sleep 0.4
+    test ! -e "$NEIL_RUN/agents/agent-4"
+    neil retire --reason "requests deduped"
+    ;;
+  agent-2)
+    neil retire --reason "no other active"
+    ;;
+  agent-3)
+    touch "$NEIL_RUN/auto-started"
+    wait_for_file both-requested
+    neil retire --reason "done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "maxAgents": 4, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agents", "agent-4")); !os.IsNotExist(err) {
+		t.Fatalf("duplicate auto reviewer exists: %v", err)
+	}
+	if m := readMetrics(t, dir); m.AgentsUsed != 3 {
+		t.Fatalf("unexpected agent count: %+v", m)
+	}
+}
+
+var _ = fmt.Sprintf
+var _ = strings.Contains
+var _ = time.Second

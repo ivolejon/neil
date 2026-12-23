@@ -8,12 +8,25 @@ import (
 )
 
 type Identity struct {
-	Slot       string `json:"slot"`
-	Account    string `json:"account"`
-	Generation int    `json:"generation,omitempty"`
-	Status     string `json:"status"`
-	CreatedAt  string `json:"createdAt"`
-	RetiredAt  string `json:"retiredAt,omitempty"`
+	Slot            string `json:"slot"`
+	Account         string `json:"account"`
+	Generation      int    `json:"generation,omitempty"`
+	Status          string `json:"status"`
+	CreatedAt       string `json:"createdAt"`
+	RetiredAt       string `json:"retiredAt,omitempty"`
+	ReviewOnly      bool   `json:"reviewOnly,omitempty"`
+	ReviewRequestID string `json:"reviewRequestId,omitempty"`
+	ReviewBranch    string `json:"reviewBranch,omitempty"`
+	ReviewHead      string `json:"reviewHead,omitempty"`
+}
+
+// OnboardOptions marks a dedicated reviewer that may inspect and report but
+// must not change repository code or merge its own result.
+type OnboardOptions struct {
+	ReviewOnly      bool
+	ReviewRequestID string
+	ReviewBranch    string
+	ReviewHead      string
 }
 
 func ReadIdentities(dir string) ([]Identity, error) {
@@ -67,6 +80,10 @@ func activeAgent(dir, id string) error {
 // OnboardAgent publishes a stable identity exactly once. New agents start
 // with a clean inbox; prior board context is deliberately not consumed.
 func OnboardAgent(dir, id string) error {
+	return OnboardAgentWithOptions(dir, id, OnboardOptions{})
+}
+
+func OnboardAgentWithOptions(dir, id string, opts OnboardOptions) error {
 	if !ValidAgentID(id) {
 		return fmt.Errorf("invalid agent ID %q; expected agent-N", id)
 	}
@@ -89,7 +106,11 @@ func OnboardAgent(dir, id string) error {
 		if err := WriteCursor(dir, id, cursor); err != nil {
 			return err
 		}
-		identity := Identity{Slot: id, Account: id, Status: "active", CreatedAt: timestamp(time.Now())}
+		identity := Identity{
+			Slot: id, Account: id, Status: "active", CreatedAt: timestamp(time.Now()),
+			ReviewOnly: opts.ReviewOnly, ReviewRequestID: opts.ReviewRequestID,
+			ReviewBranch: opts.ReviewBranch, ReviewHead: opts.ReviewHead,
+		}
 		if err := AppendJSONL(RunPaths(dir).Identities, identity); err != nil {
 			return err
 		}

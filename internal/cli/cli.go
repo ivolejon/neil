@@ -106,6 +106,9 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		if err := w.assertActive(); err != nil {
 			return "", err
 		}
+		if err := w.assertMayModify(); err != nil {
+			return "", err
+		}
 		pos, flags, err := parseOptions(args, "delegation")
 		if err != nil {
 			return "", err
@@ -139,6 +142,9 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		if err := w.assertActive(); err != nil {
 			return "", err
 		}
+		if err := w.assertMayModify(); err != nil {
+			return "", err
+		}
 		pos, _, err := parseOptions(args)
 		if err != nil {
 			return "", err
@@ -166,6 +172,20 @@ func loadRunConfig(dir string) (runConfig, error) {
 		return config, fmt.Errorf("parse %s: %w", file, err)
 	}
 	return config, nil
+}
+
+// assertMayModify blocks dedicated auto-reviewers from changing code or
+// advancing main. They may still read, run tests, write board reports/messages,
+// approve or request changes, and retire.
+func (w session) assertMayModify() error {
+	identity, err := store.GetIdentity(w.runDir, w.slot)
+	if err != nil {
+		return err
+	}
+	if identity != nil && identity.ReviewOnly {
+		return fmt.Errorf("dedicated reviewer %s may only review and report; it cannot modify code, claim, recruit, request review, or merge", w.account)
+	}
+	return nil
 }
 
 func (w session) assertActive() error {
@@ -417,6 +437,11 @@ func (w session) recruit(args []string, config runConfig) (string, error) {
 	if !w.stable {
 		return "", errors.New("recruit is available only in new runs with an agent budget (maxAgents)")
 	}
+	if len(args) == 1 && args[0] != "--status" {
+		if err := w.assertMayModify(); err != nil {
+			return "", err
+		}
+	}
 	if len(args) != 1 {
 		return "", errors.New("recruit requires one concrete <task> (quote the task), or --status to check requests")
 	}
@@ -504,6 +529,9 @@ func (w session) review(argv []string) (string, error) {
 			return "", err
 		}
 		if command == "request" {
+			if err := w.assertMayModify(); err != nil {
+				return "", err
+			}
 			if len(pos) != 1 {
 				return "", errors.New("review request requires <branch> [--note <text>]")
 			}

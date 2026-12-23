@@ -6,22 +6,28 @@ import (
 	"github.com/ivolejon/neil/internal/store"
 )
 
-func agentPrompt(task, dir, head string, c config, a *agentState, snapshot store.Snapshot) string {
+func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, snapshot store.Snapshot) string {
 	boardTitle := "Shared context board (unread since your last turn)"
-	if a.turns == 0 {
+	if first {
 		boardTitle = "Shared context board (recent)"
 	}
 	delegation := ""
-	if a.request != nil {
-		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n", a.request.Requester, a.request.ID, a.request.Task)
+	if request != nil {
+		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n", request.Requester, request.ID, request.Task)
+	}
+	reviewSection := ""
+	if review != nil {
+		reviewSection = fmt.Sprintf("\n## Assigned review (dedicated reviewer)\n\nReview request %s for branch %s at exact head %s. You may only review and report: do not edit, commit, or push repository code and do not merge. Fetch the branch, inspect the diff, run relevant tests, then approve or request changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'. Retire with 'neil retire --reason \"...\"' after reporting.\n", review.RequestID, review.Branch, review.Head, review.RequestID, review.RequestID)
+	} else if notice != nil {
+		reviewSection = fmt.Sprintf("\n## Open review request needing a reviewer\n\nReview request %s for branch %s at head %s. Fetch the branch, inspect the diff, run relevant tests, then approve or request changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'.\n", notice.RequestID, notice.Branch, notice.Head, notice.RequestID, notice.RequestID)
 	}
 	checks := "the repository tests (no automatic check is configured)"
 	if c.Checks != "" {
 		checks = "the configured check (" + c.Checks + ")"
 	}
-	review := "Ask a peer for review with 'neil review request <branch> --note \"...\"'. A branch merges only after another agent approves its current head. If you push new commits, request review again."
+	reviewInstruction := "Ask a peer for review with 'neil review request <branch> --note \"...\"'. A branch merges only after another agent approves its current head. If you push new commits, request review again."
 	if !c.PeerReview {
-		review = "Peer approval is not required in this run. Verify your own work before merging."
+		reviewInstruction = "Peer approval is not required in this run. Verify your own work before merging."
 	}
 	return fmt.Sprintf(`You are %[1]s. Your team started with %[2]d agent(s) and can have at most %[3]d active at once, including agents waiting for a turn.
 Claim work, do it, verify it, coordinate through the shared board and messages, and merge work into the local team main.
@@ -30,7 +36,7 @@ Self-organize both the work and the team: use available capacity when independen
 ## Overall goal
 
 %[4]s
-%[5]s
+%[5]s%[14]s
 ## %[6]s
 
 %[7]s
@@ -69,5 +75,5 @@ Acknowledge every message you receive with 'neil msg ack <id>' after reading it.
 Board notes: FACT/OBSERVED/FAIL/CLAIM (max 100 chars), PATCH_SUMMARY/SUGGESTION (max 300 chars; PATCH_SUMMARY needs files= | idea= | evidence=; SUGGESTION needs change= | evidence=). Use neil board read, neil board grep "a&b|c", neil board unfold G1,G2.
 Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>.
 
-Do not end your turn while you can still advance your claimed work. End it when you retire or when you are blocked on a peer; unread board notes and messages wake you in a later turn.`, a.id, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, a.cwd, head, review, checks)
+Do not end your turn while you can still advance your claimed work. End it when you retire or when you are blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection)
 }

@@ -129,7 +129,7 @@ func parseConfig(data []byte) (config, error) {
 		}
 		c.InitialAgents = 2
 	}
-	if v, present := fields["review"]; present {
+	if v, present := fields["review"]; present && v != nil {
 		if c.Review, err = parseReviewConfig(v); err != nil {
 			return c, err
 		}
