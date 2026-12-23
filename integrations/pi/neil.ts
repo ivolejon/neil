@@ -54,7 +54,7 @@ function runDirectory(log: string): string | undefined {
   }
 }
 
-type Artifacts = { branch?: string; patch?: string };
+type Artifacts = { branch?: string; patch?: string; pullRequest?: string };
 
 type Job = Artifacts & {
   log: string;
@@ -86,16 +86,18 @@ function resultArtifacts(dir: string | undefined, failed: boolean): Artifacts {
       closeSync(fd);
     }
     if (run?.status !== 'completed' && run?.status !== 'failed') return {};
-    const branch = !failed && run.status === 'completed' && typeof run.resultBranch === 'string'
-      ? run.resultBranch : undefined;
-    if (typeof run.patchPath === 'string' && isAbsolute(run.patchPath)) return { branch, patch: run.patchPath };
+    const completed = !failed && run.status === 'completed';
+    const branch = completed && typeof run.resultBranch === 'string' ? run.resultBranch : undefined;
+    const pullRequest = completed && typeof run.pullRequestUrl === 'string' && /^https?:\/\//.test(run.pullRequestUrl)
+      ? run.pullRequestUrl : undefined;
+    if (typeof run.patchPath === 'string' && isAbsolute(run.patchPath)) return { branch, patch: run.patchPath, pullRequest };
     // Old Neil versions always used this fixed filename. Never follow a link,
     // and don't guess when the record has either of the new artifact fields.
     if (!Object.hasOwn(run, 'outputVersion') && !Object.hasOwn(run, 'resultBranch') && !Object.hasOwn(run, 'patchPath')) {
       const legacy = join(dir, 'implementation.patch');
-      if (lstatSync(legacy).isFile()) return { patch: legacy };
+      if (lstatSync(legacy).isFile()) return { patch: legacy, pullRequest };
     }
-    return { branch };
+    return { branch, pullRequest };
   } catch {
     // Early failures, missing legacy patches, and unreadable metadata are all possible.
     return {};
@@ -133,7 +135,7 @@ export default function (pi: ExtensionAPI) {
   let closed = false;
   const attached = (job: Job) => !closed && current === job;
   const details = (job: Job) => [job.url && `Dashboard: ${job.url}`, job.branch && `Branch: ${job.branch}`,
-    job.patch && `Patch: ${job.patch}`, `Log: ${job.log}`].filter(Boolean).join(' · ');
+    job.pullRequest && `PR: ${job.pullRequest}`, job.patch && `Patch: ${job.patch}`, `Log: ${job.log}`].filter(Boolean).join(' · ');
 
   function detach(job: Job | undefined) {
     if (!job) return;

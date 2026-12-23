@@ -450,7 +450,12 @@ function runStatusText(run, position) {
   switch (run.status) {
     case 'running': return 'Run marked running';
     case 'failed': return 'Run failed';
-    case 'completed': return run.resultBranch ? `Run completed · Branch: ${run.resultBranch}` : 'Run completed';
+    case 'completed': {
+      const parts = ['Run completed'];
+      if (run.resultBranch) parts.push(`Branch: ${run.resultBranch}`);
+      if (run.pullRequestUrl) parts.push(`PR: ${run.pullRequestUrl}`);
+      return parts.join(' · ');
+    }
     default: return 'Run state unknown';
   }
 }
