@@ -62,10 +62,15 @@ func TestBoardValidationClaimsDelegationAndFolding(t *testing.T) {
 		{Note{Type: "PATCH_SUMMARY", Text: "files=a | evidence=test passes"}, "files=, idea= and evidence="},
 		{Note{Type: "SUGGESTION", Text: "change=a | evidence=UNKNOWN!"}, "concrete evidence"},
 		{Note{Type: "SUGGESTION", Text: "evidence=logs available"}, "change= and evidence="},
+		{Note{Type: "INVENTORY", Text: strings.Repeat("x", 301)}, "at most 300 characters"},
 	} {
 		if _, err := AppendNote(dir, tc.note); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("invalid %s: got %v, want %q", tc.note.Type, err, tc.want)
 		}
+	}
+	inventory := addNote(t, dir, Note{Type: "INVENTORY", Text: "units: parser | tests | dependency: config; parallel: docs"})
+	if inventory.Type != "INVENTORY" || inventory.Text != "units: parser | tests | dependency: config; parallel: docs" {
+		t.Fatalf("inventory note not persisted: %+v", inventory)
 	}
 	addNote(t, dir, Note{Type: "PATCH_SUMMARY", Text: "files=a | idea=first | evidence=test passes", DelegationID: "work"})
 	addNote(t, dir, Note{Type: "PATCH_SUMMARY", Text: "files=a | idea=second | evidence=test passes", DelegationID: "work"})

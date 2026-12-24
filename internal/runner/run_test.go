@@ -885,6 +885,9 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 		"do not create a claim for a unit you delegate",
 		"self-contained recruit request",
 		"the recruited agent owns its own claim",
+		"Publish that work inventory on the shared board",
+		"neil board write INVENTORY",
+		"Re-evaluate and update your work inventory after each completed unit or merge",
 	)
 }
 
