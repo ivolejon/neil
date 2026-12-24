@@ -1177,6 +1177,9 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if skillCancel != nil {
 		skillCancel()
 		skillWG.Wait()
+		// The loop goroutine has stopped; drain pending event-driven hooks
+		// synchronously so end-of-round events are not lost.
+		rt.finalDrain(ctx)
 		rt.flushPublication()
 	}
 	if runErr == nil {
