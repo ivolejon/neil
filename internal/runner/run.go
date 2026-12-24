@@ -58,6 +58,11 @@ type runRecord struct {
 	Budget         *budgetRunSummary   `json:"budget,omitempty"`
 	Error          string              `json:"error,omitempty"`
 	FinishedAt     string              `json:"finishedAt,omitempty"`
+
+	// baseBranch is the target repository's checked-out branch captured when
+	// the run starts. Pull request publication must not derive it from the
+	// branch checked out at finish time, which may have changed during the run.
+	baseBranch string
 }
 
 type budgetRunSummary struct {
@@ -1086,6 +1091,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 		return err
 	}
 	base := strings.TrimSpace(head)
+	baseBranch, _ := targetBaseBranch(ctx, repo)
 	tempRoot, err := filepath.Abs(os.TempDir())
 	if err != nil {
 		return err
@@ -1100,7 +1106,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	}
 	runFile := filepath.Join(dir, "run.json")
 	record := runRecord{
-		Repo: repo, Base: base, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents, AgentLimitMode: "concurrent",
+		Repo: repo, Base: base, baseBranch: baseBranch, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents, AgentLimitMode: "concurrent",
 		PeerReview: c.PeerReview, Checks: c.Checks, ClaimTTL: c.ClaimTTL,
 		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int), OutputVersion: 1,
 	}
@@ -1262,7 +1268,10 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 		case !hasOrigin:
 			pullRequestSkipped = "no origin remote"
 		default:
-			baseBranch, baseErr := targetBaseBranch(ctx, record.Repo)
+			baseBranch, baseErr := record.baseBranch, error(nil)
+			if baseBranch == "" {
+				baseBranch, baseErr = targetBaseBranch(ctx, record.Repo)
+			}
 			if baseErr == nil {
 				var url string
 				url, baseErr = createPullRequest(ctx, record.Repo, record.ResultBranch, baseBranch, pullRequestTitle(task, record.ResultBranch), pullRequestBody(dir, record.ResultBranch, record.Base, record.Checks, record.AgentsUsed, record.Turns, task), output.pullRequest)

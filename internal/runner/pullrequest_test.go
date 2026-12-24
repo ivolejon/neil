@@ -54,6 +54,33 @@ func TestDefaultDraftPullRequest(t *testing.T) {
 	}
 }
 
+func TestPullRequestUsesBaseBranchCapturedAtRunStart(t *testing.T) {
+	f := setup(t)
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	if out, err := gitutil.Run(context.Background(), filepath.Dir(f.repo), "init", "--bare", "--quiet", bare); err != nil {
+		t.Fatal(err, out)
+	}
+	f.git("remote", "add", "origin", bare)
+	calls := filepath.Join(t.TempDir(), "gh-calls")
+	t.Setenv("GH_CALLS", calls)
+	ghDir := fakeGH(t)
+	t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("NEIL_TEST_TARGET_REPO", f.repo)
+	baseBranch := f.git("symbolic-ref", "--short", "HEAD")
+	dir, output, err := f.run(`
+repo="$NEIL_TEST_TARGET_REPO"
+git -C "$repo" checkout -q -b switched-during-run
+neil retire --reason "done"`, map[string]any{"peerReview": false})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	recorded := read(t, filepath.Dir(calls), filepath.Base(calls))
+	contains(t, recorded, "--base\n"+baseBranch)
+	if strings.Contains(recorded, "switched-during-run") {
+		t.Fatalf("pull request used branch checked out at finish time:\n%s", recorded)
+	}
+}
+
 func TestReadyPullRequestOmitsDraftFlag(t *testing.T) {
 	f := setup(t)
 	bare := filepath.Join(t.TempDir(), "origin.git")
