@@ -55,7 +55,7 @@
       <section class="panel usage" aria-labelledby="usage-title">
         <div class="panel-head">
           <div>
-            <p class="eyebrow">03 / USAGE &amp; COST</p>
+            <p class="eyebrow">04 / USAGE &amp; COST</p>
             <h2 id="usage-title">Usage &amp; cost</h2>
           </div>
           <span class="chip" id="usage-coverage" data-state="unknown">Usage unknown</span>
@@ -90,10 +90,22 @@
         <div id="lanes"></div>
       </section>
 
+      <section class="panel test-results" aria-labelledby="test-results-title">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">03 / SPECIALIST TESTS</p>
+            <h2 id="test-results-title">Test results</h2>
+          </div>
+          <span class="chip" id="test-results-status" data-state="unknown">No results yet</span>
+        </div>
+        <p class="muted hint">Read-only bounded results from shared/test-results.jsonl, cut off at the selected time. Artifact contents stay in the specialist's own directory.</p>
+        <ul class="test-results-list" id="test-results"></ul>
+      </section>
+
       <section class="panel message-map" aria-labelledby="message-map-title">
         <div class="panel-head">
           <div>
-            <p class="eyebrow">04 / COMMUNICATION</p>
+            <p class="eyebrow">05 / COMMUNICATION</p>
             <h2 id="message-map-title">Message flow</h2>
           </div>
           <button type="button" id="message-map-clear" disabled>Show all messages</button>
@@ -113,7 +125,7 @@
 
       <section aria-labelledby="coord-title" class="coordination">
         <div class="section-head">
-          <p class="eyebrow">05 / RECORDED ACTIVITY</p>
+          <p class="eyebrow">06 / RECORDED ACTIVITY</p>
           <h2 id="coord-title">Coordination &amp; repository</h2>
           <p class="muted hint">Newest first at the selected time. A claim here is a recorded board entry, not proof it is still active.</p>
         </div>

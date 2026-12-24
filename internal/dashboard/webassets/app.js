@@ -77,6 +77,9 @@ function prepare(snapshot) {
   if (!Number.isFinite(start) || !Number.isFinite(observed)) throw new Error('Invalid snapshot timestamps');
   const identities = snapshot.identities.map(i => ({ ...i, at: stamp(i.createdAt), retired: stamp(i.retiredAt) }));
   const turns = snapshot.turns.map(t => ({ ...t, at: stamp(t.startedAt), end: stamp(t.startedAt) + t.durationMs }));
+  const testResults = (snapshot.testResults || []).map(r => ({
+    ...r, slot: r.agent, account: r.agent, time: stamp(r.at),
+  }));
   // Missing numeric fields stay undefined (unknown); reported zero stays zero.
   const usage = (snapshot.usage || []).map(u => ({ ...u, time: stamp(u.at) }));
   // Log positions can shift as new events arrive. Distinguish even identical
@@ -104,20 +107,37 @@ function prepare(snapshot) {
   }
   for (const e of events) if (Number.isFinite(e.time)) end = Math.max(end, e.time);
   for (const u of usage) if (Number.isFinite(u.time)) end = Math.max(end, u.time);
-  return { ...snapshot, start, end, finished, identities, turns, events, usage };
+  for (const r of testResults) if (Number.isFinite(r.time)) end = Math.max(end, r.time);
+  return { ...snapshot, start, end, finished, identities, turns, events, usage, testResults };
+}
+
+function skillNameOf(identity) {
+  return typeof identity?.skillName === 'string' ? identity.skillName.trim() : '';
+}
+
+function skillLabel(identity) {
+  const name = skillNameOf(identity);
+  return name ? `Skill · ${name}` : '';
 }
 
 function teamCounts(identities, turns, at) {
   const seen = new Set();
   const retired = new Set();
+  const skill = new Set();
   for (const i of identities) {
-    if (i.at > at || !Number.isFinite(i.at)) continue;
     const key = identityKey(i.slot, i.account);
+    if (skillNameOf(i)) skill.add(key);
+    if (i.at > at || !Number.isFinite(i.at)) continue;
+    if (skill.has(key)) continue;
     seen.add(key);
     if (i.retired <= at) retired.add(key);
   }
   // Older runs can have turn records without the corresponding identity log.
-  for (const t of turns) if (t.at <= at) seen.add(identityKey(t.slot, t.account));
+  for (const t of turns) {
+    if (t.at > at) continue;
+    const key = identityKey(t.slot, t.account);
+    if (!skill.has(key)) seen.add(key);
+  }
   return { active: seen.size - retired.size, total: seen.size };
 }
 
@@ -335,6 +355,8 @@ function renderLanes(identities, turns, events) {
     const label = account && account !== slot ? `${slot} / ${account}` : slot;
     title.append(node('span', 'agent-mark'), node('span', '', label));
     if (!run.initialAgents && identity?.generation) title.append(node('span', 'chip', `G${identity.generation}`));
+    const skill = skillLabel(identity);
+    if (skill) title.append(node('span', 'chip skill-chip', skill));
     const reviewer = reviewerByAgent.get(account);
     if (reviewer) {
       const badge = node('span', 'chip reviewer-chip', `Dedicated reviewer · ${reviewer.requestId}`);
@@ -390,6 +412,63 @@ function renderLanes(identities, turns, events) {
     (active.isConnected ? active : $('timeline-title')).focus({ preventScroll: true });
   }
   positionEventPopover();
+}
+
+function testResultStatusText(status) {
+  return ({ passed: 'Passed', failed: 'Failed', error: 'Error', skipped: 'Skipped' })[status] || 'Unknown';
+}
+
+function testResultsUpTo(results, at) {
+  return results.filter(r => Number.isFinite(r.time) && r.time <= at)
+    .sort((a, b) => a.time - b.time || String(a.id || '').localeCompare(String(b.id || '')));
+}
+
+function testResultSummary(results) {
+  const counts = { total: results.length, passed: 0, failed: 0, error: 0, skipped: 0 };
+  for (const result of results) if (Object.hasOwn(counts, result.status) && result.status !== 'total') counts[result.status]++;
+  const state = !counts.total ? 'unknown' : (counts.failed || counts.error ? 'failed' : 'passed');
+  const parts = [`${counts.total} ${counts.total === 1 ? 'result' : 'results'}`];
+  if (counts.failed) parts.push(`${counts.failed} failed`);
+  if (counts.error) parts.push(`${counts.error} error`);
+  if (counts.passed) parts.push(`${counts.passed} passed`);
+  if (counts.skipped) parts.push(`${counts.skipped} skipped`);
+  return { ...counts, state, text: counts.total ? parts.join(' · ') : 'No results yet' };
+}
+
+function renderTestResults(results, position) {
+  const list = $('test-results');
+  const status = $('test-results-status');
+  const shown = testResultsUpTo(results, position);
+  const summary = testResultSummary(shown);
+  status.textContent = summary.text;
+  status.dataset.state = summary.state;
+  if (!shown.length) {
+    list.replaceChildren(node('li', 'empty', 'No specialist test results at this point for this selection.'));
+    return;
+  }
+  list.replaceChildren(...shown.map(result => {
+    const item = node('li', 'test-result');
+    item.dataset.status = result.status;
+    item.style.setProperty('--agent', agentColor(result.agent));
+    const headline = node('div', 'test-result-head');
+    const badge = node('span', 'chip test-status', testResultStatusText(result.status));
+    badge.dataset.state = result.status;
+    headline.append(node('strong', '', result.suite), badge);
+    const meta = node('div', 'entry-meta');
+    const parts = [result.agent];
+    if (result.role) parts.push(result.role);
+    if (result.skill) parts.push(`skill ${result.skill}`);
+    if (result.head) parts.push(result.head.slice(0, 12));
+    if (result.id) parts.push(result.id);
+    for (const part of parts) if (part) meta.append(node('span', '', part));
+    const time = node('time', 'mono', clock(result.time));
+    time.dateTime = result.at;
+    meta.append(time);
+    item.append(headline, meta);
+    if (result.summary) item.append(node('p', 'entry-text', result.summary));
+    if (result.artifact) item.append(node('p', 'muted test-result-artifact', `Artifact metadata: ${result.artifact}`));
+    return item;
+  }));
 }
 
 function usageRecordTotal(record) {
@@ -988,9 +1067,11 @@ function render() {
     !inFocus(e) && messageRoute(e)?.to === $('focus').value) : [];
   const coordination = received.length ? [...events, ...received].sort((a, b) => a.time - b.time) : events;
   const usage = run.usage.filter(u => Number.isFinite(u.time) && u.time <= position && inUsageFocus(u));
+  const testResults = run.testResults.filter(r => r.time <= position && inFocus(r));
   const { active, total } = teamCounts(run.identities, run.turns, position);
   const metrics = [['Team active at selected time', active], ['Team total by selected time', total], ['Turns started', turns.length],
     ['Failed turns', turns.filter(t => turnState(t)[0] === 'failed').length],
+    ['Test results', testResults.length],
     ...eventKinds().map(([kind, title]) => [title, events.filter(e => e.kind === kind).length])];
   $('metrics').replaceChildren(...metrics.map(([label, count]) => {
     const card = node('div', 'metric');
@@ -998,6 +1079,7 @@ function render() {
     return card;
   }));
   renderLanes(identities, turns, events);
+  renderTestResults(testResults, position);
   renderUsage(usage, turns, identities);
   renderMessageMap(coordination);
   renderEvents(coordination);

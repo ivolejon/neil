@@ -43,12 +43,14 @@ type snapshot struct {
 	UsageByAgent []agentUsage        `json:"usageByAgent,omitempty"`
 	UsageSummary usageSummary        `json:"usageSummary"`
 	Reviewers    []dedicatedReviewer `json:"reviewers,omitempty"`
+	TestResults  []testResult        `json:"testResults,omitempty"`
 }
 
 type identity struct {
 	Slot       string     `json:"slot"`
 	Account    string     `json:"account"`
 	Generation int        `json:"generation,omitempty"`
+	SkillName  string     `json:"skillName,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	RetiredAt  *time.Time `json:"retiredAt,omitempty"`
 }
@@ -136,6 +138,21 @@ type dedicatedReviewer struct {
 	Decision   string     `json:"decision,omitempty"`
 	Reason     string     `json:"reason,omitempty"`
 	RecordedAt *time.Time `json:"recordedAt,omitempty"`
+}
+
+// testResult is the bounded read-only projection of one specialist test result.
+// Artifact contents, free-form detail and unknown fields never enter it.
+type testResult struct {
+	ID       string    `json:"id"`
+	At       time.Time `json:"at"`
+	Agent    string    `json:"agent"`
+	Skill    string    `json:"skill,omitempty"`
+	Role     string    `json:"role,omitempty"`
+	Suite    string    `json:"suite"`
+	Status   string    `json:"status"`
+	Summary  string    `json:"summary,omitempty"`
+	Artifact string    `json:"artifact,omitempty"`
+	Head     string    `json:"head,omitempty"`
 }
 
 // runFiles only receives fixed artifact paths and runner-generated directory
@@ -351,6 +368,7 @@ func (r runFiles) snapshot() (snapshot, error) {
 			}
 			id.Generation = 0
 		}
+		id.SkillName = strings.TrimSpace(id.SkillName)
 		id.CreatedAt = id.CreatedAt.UTC()
 		if id.RetiredAt != nil {
 			t := id.RetiredAt.UTC()
@@ -376,6 +394,9 @@ func (r runFiles) snapshot() (snapshot, error) {
 		return snapshot{}, err
 	}
 	if err := r.collectReviewers(&s); err != nil {
+		return snapshot{}, err
+	}
+	if err := r.collectTestResults(&s); err != nil {
 		return snapshot{}, err
 	}
 	s.ObservedAt = time.Now().UTC()
@@ -407,6 +428,93 @@ func (r runFiles) snapshot() (snapshot, error) {
 		}
 	}
 	return s, nil
+}
+
+var (
+	testResultID       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	testResultArtifact = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})*$`)
+	testResultSkill    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+)
+
+func boundedTestText(s string, limit int) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\n', '\r', '\t':
+			b.WriteByte(' ')
+		default:
+			if r < 0x20 || r == 0x7f {
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	runes := []rune(strings.TrimSpace(b.String()))
+	if len(runes) <= limit {
+		return string(runes)
+	}
+	if limit <= 1 {
+		return string(runes[:limit])
+	}
+	return string(runes[:limit-1]) + "…"
+}
+
+func cleanTestResult(raw testResult) (testResult, bool) {
+	raw.ID = strings.TrimSpace(raw.ID)
+	if !testResultID.MatchString(raw.ID) || raw.At.IsZero() || !agentName.MatchString(raw.Agent) {
+		return testResult{}, false
+	}
+	switch raw.Status {
+	case "passed", "failed", "error", "skipped":
+	default:
+		return testResult{}, false
+	}
+	suite := boundedTestText(raw.Suite, 120)
+	if suite == "" {
+		return testResult{}, false
+	}
+	skill := strings.TrimSpace(raw.Skill)
+	if skill == "system" || strings.HasPrefix(skill, "agent-") || !testResultSkill.MatchString(skill) {
+		skill = ""
+	}
+	role := strings.ToLower(strings.TrimSpace(raw.Role))
+	if role != "tester" && role != "judge" {
+		role = ""
+	}
+	head := strings.TrimSpace(raw.Head)
+	if len(head) > 100 || strings.ContainsAny(head, " \t\r\n\x00") {
+		head = ""
+	}
+	artifact := strings.TrimSpace(raw.Artifact)
+	if len(artifact) > 200 || strings.Contains(artifact, "..") || strings.HasPrefix(artifact, "/") || !testResultArtifact.MatchString(artifact) {
+		artifact = ""
+	}
+	return testResult{
+		ID: raw.ID, At: raw.At.UTC(), Agent: raw.Agent, Skill: skill, Role: role,
+		Suite: suite, Status: raw.Status, Summary: boundedTestText(raw.Summary, 500),
+		Artifact: artifact, Head: head,
+	}, true
+}
+
+// collectTestResults reads the optional bounded specialist result index.
+// Older runs and disabled tester skills have no file and stay unchanged.
+func (r runFiles) collectTestResults(s *snapshot) error {
+	if err := readLog(r, "test-results.jsonl", func(raw testResult) {
+		if result, ok := cleanTestResult(raw); ok {
+			s.TestResults = append(s.TestResults, result)
+		}
+	}); err != nil {
+		return err
+	}
+	sort.SliceStable(s.TestResults, func(i, j int) bool {
+		a, b := s.TestResults[i], s.TestResults[j]
+		if !a.At.Equal(b.At) {
+			return a.At.Before(b.At)
+		}
+		return a.ID < b.ID
+	})
+	return nil
 }
 
 func firstTime[T any](values []T, at func(T) time.Time) time.Time {

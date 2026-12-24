@@ -77,6 +77,7 @@ var allowedNoteTypes = map[string]bool{
 	"CLAIM":         true,
 	"PATCH_SUMMARY": true,
 	"SUGGESTION":    true,
+	"TEST_RESULT":   true,
 }
 
 var allowedLogLevels = map[string]bool{
