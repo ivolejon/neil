@@ -82,3 +82,15 @@ Agensh löser delvis samma problem med en fast worker-pool och en återkommande 
 - **Semantisk claim-kontroll.** Agenshs valfria `adaptive_n_agent` låter en one-shot checker-agent jämföra en ny claim mot tidigare accepterade claims med verdict `none`/`marginal`/`large`/`complete`; vid stor överlapp avslutas den nya workern utan ersättare, medan den gamla claimen fortsätter gälla även om dess författare lämnat. Neil har i dag textlikhet; en opt-in semantisk kontroll kan komplettera den, men får inte stoppa legitima kompletterande undersökningar.
 - **Skilj på teamstorlek och arbetsfördelning.** Agensh väljer workerantal i körningskonfigurationen och håller alla sysselsatta med en ständigt tillgänglig backlogg/claim-loop; `adaptive_n_agent` kan krympa teamet men rekryterar inte fler. Neil rekryterar i stället på begäran. Utvärdera båda modellerna: fast team med arbetskö kan vara enklare för stora uppgifter, medan Neils dynamiska rekrytering kan vara bättre när arbetet växer under körningen.
 - **Idle- och koordinationssignaler.** Agensh skickar direkta meddelanden och board-inlägg mitt i en pågående tur för snabba kollisioner, och en idle watchdog påminner worker om att läsa om kraven och leta gap i `main`. Se om Neils wake-, meddelande- och liveness-signaler kan återanvändas för samma syfte.
+
+### 5. Rekryterade agenter ska inte bli beroende av rekryterarens långa tur
+
+I del 7-körningen (`neil-2655256854`) skapade agent-2 claims för flera arbetsströmmar och rekryterade sedan agent-3 och agent-4 med texter som ”Claim G5/G6 already owned”. De nya agenterna arbetade alltså under agent-2:s claims utan att äga dem själva. Agent-3 fick vänta på ett kontraktsvar från agent-2 medan agent-2 var mitt i en lång första tur; agent-4 blev beroende av att agent-2:s core och agent-1:s R1 först mergades. En vanlig rekryterad granskare (agent-6) granskade dessutom R1 parallellt med att agent-2 redan godkänt samma head.
+
+Plan för att undvika detta:
+
+- **Gör rekryteringsuppdraget självständigt.** En `neil recruit` ska innehålla en komplett uppgift med fil-/områdesgränser, förväntat resultat och acceptanskriterier så att den nya agenten inte behöver fråga rekryteraren mitt i en pågående tur.
+- **Låt utföraren äga claimen.** När en rekrytering accepteras bör arbetet kopplas till den nya agentens identitet, eller den nya agenten skapa en egen claim direkt. Rekryterarens gamla claim ska inte stå kvar som ägare till arbete någon annan utför.
+- **Minska beroenden i uppdelningen.** Rekrytera helst avgränsade delar som kan påbörjas och verifieras utan att vänta på att rekryterarens egen branch blir klar. Om en del är beroende av en annan ska beroendet stå i arbetsenheten och synas i `recruit --status`.
+- **Undvik dubbelgranskning även för vanliga rekryterade granskare.** En review-förfrågan som redan fått beslut för samma head ska inte skicka en ny agent på samma granskning; kontrollera senaste review innan en granskare startar.
+- **Mät väntetid och beroenden.** Följ hur länge rekryterade agenter väntar på svar från en upptagen rekryterare, hur ofta rekryterarens claim står kvar efter delegering, och hur mycket dubbelgranskning som sker.
