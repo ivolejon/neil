@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -101,6 +104,9 @@ func collectCodeView(r runFiles, run runRecord) *codeView {
 	team, err := r.path([]string{"shared", "team.git"})
 	if err != nil {
 		return codeUnavailable("No committed team repository is available for this run.")
+	}
+	if !safeTeamRepoLayout(team) {
+		return codeUnavailable("Team repository contains unsupported links.")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -224,6 +230,42 @@ func runGit(parent context.Context, dir string, limit int, args ...string) ([]by
 		return buf.Bytes(), false, code, ctx.Err()
 	}
 	return buf.Bytes(), false, code, nil
+}
+
+var errUnsafeTeamRepo = errors.New("unsafe team repository layout")
+
+// safeTeamRepoLayout rejects symlinks in the control files and refs tree of
+// the bare team repository before Git reads them. Object files are only read
+// by Git's own content-addressed parser, never served as arbitrary files.
+func safeTeamRepoLayout(team string) bool {
+	for _, name := range []string{"HEAD", "packed-refs", "config", "objects/info/alternates"} {
+		p := filepath.Join(team, filepath.FromSlash(name))
+		info, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	refs := filepath.Join(team, "refs")
+	info, err := os.Lstat(refs)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	err = filepath.WalkDir(refs, func(_ string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return errUnsafeTeamRepo
+		}
+		return nil
+	})
+	return err == nil
 }
 
 func resolveGitCommit(ctx context.Context, team, rev string) (string, bool) {

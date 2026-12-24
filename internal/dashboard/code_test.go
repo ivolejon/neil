@@ -235,6 +235,26 @@ func TestCodeViewSymlinkAndPathSafety(t *testing.T) {
 			t.Fatalf("malicious base was accepted: %+v", s.Code)
 		}
 	})
+	t.Run("symlinked ref inside team repository is rejected", func(t *testing.T) {
+		fixture, base, main := makeCodeFixture(t)
+		outside := filepath.Join(t.TempDir(), "outside")
+		writeTestFile(t, outside, main+"\n")
+		if err := os.Symlink(outside, filepath.Join(fixture, "shared", "team.git", "refs", "heads", "extra")); err != nil {
+			t.Fatal(err)
+		}
+		s, err := runFiles(fixture).snapshotWithOptions(snapshotOptions{ShowCode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Code == nil || s.Code.Available {
+			t.Fatalf("symlinked ref was accepted: %+v", s.Code)
+		}
+		_ = base
+		body, _ := json.Marshal(s)
+		if strings.Contains(string(body), "PRIVATE_COMMITTED_CONTENT") {
+			t.Errorf("symlinked ref snapshot leaked code: %s", body)
+		}
+	})
 	t.Run("missing team repository stays unavailable", func(t *testing.T) {
 		dir := t.TempDir()
 		writeTestFile(t, filepath.Join(dir, "run.json"),
