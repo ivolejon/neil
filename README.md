@@ -160,12 +160,29 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | `skills` | Optional list of Go-loop skills: `name` and one of `command` or `builtin`. Supports [opt-in liveness skills](#liveness-and-progress). If both `skills` and `hooks` are absent or empty, the skill loop stays disabled. |
 | `hooks` | Optional list of external hooks: `name`, `command`, optional `events`, `timeoutSeconds`, `maxOutputBytes`. Each hook receives event JSON on stdin and returns JSON Lines actions on stdout. |
 | `budget` | Optional skill-loop limits (`maxSkillCycles`, `maxHookRuns`, `maxActions`, `maxOutputBytes`, `timeoutSeconds`) and usage limits (`maxTokens`, `maxCostUsd`, `warnAtPercent`). |
-| `wake` | Optional skill-loop wake settings: `tickerSeconds` and event namespace/type filters in `events`. |
+| `wake` | Optional wake settings: skill-loop scan controls (`tickerSeconds`, `events`) plus opt-in start ramp and backoff (`maxStaggerSeconds`, `rampAgentThreshold`, `backoffSeconds`). |
 | `review` | Optional review scheduler settings: `wakeIdle` (default `true`) wakes idle agents mid-round for unread context and review requests; `autoReviewer` (default `peerReview`) recruits one read-only reviewer per open branch/head when no other agent can review and capacity allows. |
 
 All four runtime fields are opt-in and optional; a config without them behaves exactly as before. Review settings are optional too: `wakeIdle` defaults to `true`, and `autoReviewer` defaults to the `peerReview` value. A dedicated auto-reviewer appears as a normal agent and counts against `maxAgents`, but may only review and report: it cannot claim, recruit, request review, push code, or merge, and it retires after its assigned review. Auto-recruitment is skipped when `maxAgents` is full, leaving the request available to active agents. A hook runs with a timeout and bounded output, and its failures are logged without stopping the run. Hooks never write shared logs directly: they emit actions (board note, message, recruit, retire, stop-turn, log) and the runner validates and applies them. Skill and system identities use separate `skill:`/`system` namespaces and cannot impersonate `agent-N` identities, and a skill action cannot change an agent's identity.
 
 Migrating an old config? Remove `workers`, set `maxAgents` if you want a limit other than 10, and rename `maxTurnsPerSlot` to `maxTurnsPerAgent`. Neil rejects the old keys for new runs.
+
+### Wake ramp and backoff
+
+The top-level `wake` object accepts three optional scheduling fields in addition to the skill-loop scan settings described below. Unlike the skill-loop scan, ramp and backoff apply whenever they are non-zero and do not require `skills` or `hooks`. Their defaults preserve existing behavior: `maxStaggerSeconds` 0, `rampAgentThreshold` 16, and `backoffSeconds` 0.
+
+```json
+{
+  "agent": ["pi", "--print", "--no-session", "--no-approve", "--", "{prompt}"],
+  "wake": { "maxStaggerSeconds": 120, "rampAgentThreshold": 16, "backoffSeconds": 15 }
+}
+```
+
+- `maxStaggerSeconds` (number 0–86400, default 0) enables a progressive start ramp when the number of active agents exceeds `rampAgentThreshold`. Active agents are non-retired agents, including newly onboarded ones. Each launch adds spacing of `maxStaggerSeconds * min(active - threshold, maxAgents - threshold) / (maxAgents - threshold)`, capped at `maxStaggerSeconds`; if `maxAgents <= rampAgentThreshold` and active agents exceed the threshold, the extra spacing is `maxStaggerSeconds`. The extra spacing is added to `wakeStaggerSeconds` for initial starts, recruits, and idle/review wakes. Teams at or below the threshold get zero ramp delay. The ramp only affects launch spacing; it never changes permissions, claims, review, merge, or check rules.
+- `rampAgentThreshold` (integer 1–256, default 16) sets the active-agent count at or below which the ramp never applies. It is validated even when `maxStaggerSeconds` is 0.
+- `backoffSeconds` (number 0–86400, default 0) enables bounded retry with exponential backoff. When it is greater than 0, adapter failures—including rate-limit/429 responses and repeated failures—are retried in the same turn, up to 4 total attempts. The wait before the first retry is `backoffSeconds`; each subsequent retry doubles it, capped at 8× `backoffSeconds`. While a turn backs off, a global gate delays other launches until the delay expires. Waits honor the run timeout and context cancellation and abort promptly; a turn timeout or `stop_turn` is not retried. A retry reuses the same agent identity and turn, so it consumes no extra turn and never double-starts an agent. Each backoff emits a `turn.backoff` event.
+
+Existing configs without these keys and legacy run directories behave unchanged.
 
 ### Events and the opt-in skill loop
 
@@ -176,7 +193,7 @@ New runs write `shared/events.jsonl` as an atomic, append-only index of what hap
 ```
 
 - **Actors and identity safety.** `actor.kind` is `agent`, `system`, or `skill`. Agent actors require a canonical `agent-N` ID; `system` is the fixed `{"kind":"system","id":"system"}` identity; skills live in `skill:<name>` with a lowercase name (`[a-z0-9][a-z0-9._-]{0,31}`) that cannot be `system` or start with `agent-`. System and skill identities can never present themselves as an ordinary agent.
-- **Event types.** Types use `<namespace>.<name>`; namespaces are `run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`, `action`, `hook`, and `skill`. Sources emit run/turn lifecycle, `board.note`, `message.sent`/`delivered`/`acked`, `review.requested`/`responded`, `merge.completed`, `recruit.requested`/`decided`, `retire.recorded`, and runner action/hook outcomes (`action.applied`, `action.rejected`, `hook.completed`, `hook.failed`).
+- **Event types.** Types use `<namespace>.<name>`; namespaces are `run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`, `action`, `hook`, and `skill`. Sources emit run/turn lifecycle (including `turn.backoff` when a retrying turn waits), `board.note`, `message.sent`/`delivered`/`acked`, `review.requested`/`responded`, `merge.completed`, `recruit.requested`/`decided`, `retire.recorded`, and runner action/hook outcomes (`action.applied`, `action.rejected`, `hook.completed`, `hook.failed`).
 - **Bounded payloads.** Payloads are flat JSON objects with scalar values only, at most 2048 encoded bytes, 16 keys, and 512-byte strings. Prompt, stdout/stderr, file contents, paths, diffs, patches, board detail, message bodies, and task text are excluded by key validation and size limits; the event log is an index, not a transcript.
 - **Old runs.** A run directory without `shared/events.jsonl` (or with legacy worker IDs) still reads and replays normally; missing event logs parse as empty and the dashboard replays the existing board/message/review/recruit artifacts. A config without the fields below keeps the previous scheduling and turn behavior: the skill loop is not started, no hooks run, and no actions are applied.
 
@@ -207,7 +224,7 @@ The skill loop is strictly opt-in and starts only when `skills` or `hooks` is no
 - `skills[]`: `name` is required and unique; each entry sets exactly one of `command` (nonempty string array) or `builtin` (`log` or one of the liveness names below). Optional `events` filters by event kind (`run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`; empty means all), `intervalSeconds` adds a periodic tick (default 0 for `command` and `log`), and `timeoutSeconds`/`maxOutputBytes` override the budget defaults for commands.
 - `hooks[]`: `name` is required and unique, `command` is required, and `events`, `timeoutSeconds`, `maxOutputBytes` are optional. Hooks and skills run as `skill:<name>` actors; the runner owns applying their returned actions, so a hook cannot write the shared logs directly.
 - `budget`: bounds skill-loop cycles, hook executions, applied actions, hook output bytes, and default hook/skill timeouts. Exhausting a skill-loop budget logs the refusal and continues the run. The same block also accepts run usage limits `maxTokens`, `maxCostUsd`, and `warnAtPercent`; see [Usage and budget](#usage-and-budget).
-- `wake`: `tickerSeconds` controls how often the loop scans for new events (default 0.25); `events` restricts which event kinds wake it (empty means all).
+- `wake`: `tickerSeconds` controls how often the loop scans for new events (default 0.25); `events` restricts which event kinds wake it (empty means all). The same object accepts the opt-in ramp and backoff fields in [Wake ramp and backoff](#wake-ramp-and-backoff).
 
 When a hook or command-based skill fires, it receives one JSON object on stdin. `tick` is true for periodic/interval runs and false for event-driven wake-ups; `events` contains the new matching records:
 
