@@ -77,6 +77,8 @@ Del 4-körningen (`neil-1912112521`) och auto-reviewer-körningen visade att tv�
 - Förtydliga att mindre oberoende spår kan delegeras: tester för en separat modul, dokumentation, migrationssteg, undersökning av en bugg eller review av en annan branch.
 - Låt agenterna omvärdera efter varje avslutad enhet, inte bara på första turen, så att nya parallella spår upptäcks när koden har kartlagts.
 
+**Delvis genomfört:** boarden har nu note-typen `INVENTORY` (max 300 tecken). Standardprompten kräver att varje agent publicerar en work inventory med oberoende enheter, filer/moduler, beroenden och parallellt arbete innan den claimar eller rekryterar, motiverar varför den inte rekryterar om kapacitet finns, och uppdaterar inventeringen efter varje avslutad enhet/merge. Kvar är strukturerade work items, semantisk claim-kontroll och mätningarna.
+
 ### 2. Strukturera arbetet på boarden
 
 - Inför en enkel work item-modell med id, område/filer, beroenden, ägare och status.

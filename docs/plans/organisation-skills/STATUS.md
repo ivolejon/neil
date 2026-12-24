@@ -32,7 +32,7 @@ Senast uppdaterad: 2026-12-24.
 | `neil recruit --help` ska inte starta agent | Klar | PR #11 | – |
 | Överflödiga auto-reviewers och synliga reviewer-utfall | Klar | PR #14 + uppföljning i 04 (aktiva peers prioriteras, reviewer avbryts vid resolved/superseded, rätt Working on-rad) | – |
 | Teamstorlek: förstå och jämföra 4 vs 7 agenter | Planerad | [04-teamoptimering.md](04-teamoptimering.md) | Mätningar och beslutslogg |
-| Ökad arbetsdelning inspirerad av Agensh | Planerad | [04-teamoptimering.md](04-teamoptimering.md) avsnitt 1–4 | Promptdelning, work items, semantisk claim-kontroll m.m. |
+| Ökad arbetsdelning inspirerad av Agensh | Delvis | `INVENTORY`-note och work-inventory-prompt i 04 avsnitt 1 | Strukturerade work items, semantisk claim-kontroll, mätningar |
 | Rekryterade agenters claims och beroenden | Delvis | [04-teamoptimering.md](04-teamoptimering.md) avsnitt 5 | Klart: självständiga uppdrag och utföraren äger claim i prompten. Kvar: mät väntetider/beroenden och undvik dubbelgranskning av vanliga rekryterade granskare |
 
 ## Rutin

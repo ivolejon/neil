@@ -237,7 +237,7 @@ The hook prints zero or more JSON Lines actions on stdout. Each line is one stri
 
 | `action` | Allowed fields | Notes |
 | --- | --- | --- |
-| `board_note` | `noteType`, `text`, optional `detail` (≤8 KiB), `delegation` (≤100) | `noteType` is `FACT`, `OBSERVED`, `FAIL`, `CLAIM`, `PATCH_SUMMARY`, `TEST_RESULT`, or `SUGGESTION`; `text` follows board validation. |
+| `board_note` | `noteType`, `text`, optional `detail` (≤8 KiB), `delegation` (≤100) | `noteType` is `FACT`, `OBSERVED`, `FAIL`, `CLAIM`, `INVENTORY`, `PATCH_SUMMARY`, `TEST_RESULT`, or `SUGGESTION`; `text` follows board validation. |
 | `message` | `to`, `text` | `to` is `team` or an `agent-N`; text ≤4000 characters. |
 | `recruit` | `task` | Nonempty task ≤4000 bytes; queued through the normal recruitment budget. |
 | `retire` | `reason`, optional `agent` | Only an agent principal can retire, and only itself: skill/system principals get `skill/system cannot change agent identity`. |

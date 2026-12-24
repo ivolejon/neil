@@ -29,7 +29,7 @@ type Note struct {
 var noteCaps = map[string]int{
 	"FACT": 100, "OBSERVED": 100, "FAIL": 100, "CLAIM": 100,
 	"PATCH_SUMMARY": 300, "SUGGESTION": 300, "ONBOARD": 200, "RETIRE": 200,
-	"TEST_RESULT": 300,
+	"TEST_RESULT": 300, "INVENTORY": 300,
 }
 
 var placeholderEvidence = regexp.MustCompile(`(?i)^(tbd|todo|pending|unverified|n/a|none|unknown)[.!]*$`)
