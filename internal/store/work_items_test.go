@@ -31,10 +31,10 @@ func TestWorkItemsOwnershipDependenciesAndFileOverlap(t *testing.T) {
 	if _, err := CompleteWorkItem(dir, a2, w1.ID); err == nil || !strings.Contains(err.Error(), "not claimed by agent-2") {
 		t.Fatalf("non-owner completion error = %v", err)
 	}
-	if done, err := CompleteWorkItem(dir, a1, w1.ID); err != nil || done.Status != WorkItemDone {
+	if done, err := CompleteWorkItem(dir, a1, w1.ID); err != nil || done.Status != WorkItemDone || done.DoneAt == "" {
 		t.Fatalf("complete W1: %+v, %v", done, err)
 	}
-	if claimed, err := ClaimWorkItem(dir, a2, w2.ID); err != nil || claimed.Owner != "agent-2" {
+	if claimed, err := ClaimWorkItem(dir, a2, w2.ID); err != nil || claimed.Owner != "agent-2" || claimed.ClaimedAt == "" {
 		t.Fatalf("claim W2 after dependency done: %+v, %v", claimed, err)
 	}
 	w3, err := CreateWorkItem(dir, a1, "Overlapping parser edit", []string{"internal/parser"}, nil)
