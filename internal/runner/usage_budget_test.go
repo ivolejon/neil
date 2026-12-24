@@ -3,6 +3,7 @@ package runner_test
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,6 +93,55 @@ JSON
 	// second turn even though the warning board note made one runnable.
 	if turns := readUsageRun(t, dir); turns.Usage == nil || turns.Usage.Records != 1 {
 		t.Fatalf("budget stop still started another turn: %+v", turns)
+	}
+}
+
+func TestLiveBudgetStopsPreparingTurnWithoutCancelingActiveTurn(t *testing.T) {
+	f := setup(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEIL_TEST_GIT", realGit)
+	t.Setenv("NEIL_TEST_GATE", f.dir)
+	t.Setenv("PATH", f.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// A second agent pauses in read-only preparation once the first adapter has
+	// enabled the gate. It is released only after limit-reaching usage is durable.
+	f.write(filepath.Join(f.dir, "git"), `#!/bin/sh
+set -eu
+if [ -f "$NEIL_TEST_GATE/gate-enabled" ] && [ "$*" = "-c core.hooksPath=/dev/null rev-parse refs/heads/main" ]; then
+  touch "$NEIL_TEST_GATE/preparing"
+  n=0
+  while [ ! -f "$NEIL_TEST_GATE/release" ]; do
+    n=$((n + 1))
+    if [ "$n" -ge 400 ]; then echo 'timed out waiting for budget test gate' >&2; exit 1; fi
+    sleep 0.02
+  done
+fi
+exec "$NEIL_TEST_GIT" "$@"
+`, 0700)
+	dir := f.runOK(`
+touch "$NEIL_TEST_GATE/gate-enabled"
+neil recruit "Handle the follow-up"
+while [ ! -f "$NEIL_TEST_GATE/preparing" ]; do sleep 0.02; done
+printf '{"at":"2026-02-01T10:00:00Z","agent":"%s","turn":1,"costUsd":1}\n' "$NEIL_AGENT" > "$NEIL_RUN/shared/usage.tmp"
+mv "$NEIL_RUN/shared/usage.tmp" "$NEIL_RUN/shared/usage.jsonl"
+touch "$NEIL_TEST_GATE/release"
+touch "$NEIL_TEST_GATE/adapter-finished"
+`, map[string]any{
+		"peerReview": false, "maxAgents": 2, "maxTurnsPerAgent": 1,
+		"timeoutSeconds": 5, "runTimeoutSeconds": 10,
+		"budget": map[string]any{"maxCostUsd": 1},
+		"output": map[string]any{"branch": false, "patch": false},
+	})
+	if record := readMetrics(t, dir); record.Turns != 1 || record.Status != "completed" {
+		t.Fatalf("expected just the active turn to complete: %+v", record)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "adapter-finished")); err != nil {
+		t.Fatalf("active adapter did not finish: %v", err)
+	}
+	if record := readUsageRun(t, dir); !strings.Contains(record.StopReason, "maxCostUsd") {
+		t.Fatalf("expected a cost budget stop, got %q", record.StopReason)
 	}
 }
 

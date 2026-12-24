@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ivolejon/neil/internal/store"
 )
@@ -15,6 +14,17 @@ func usageFloat64Ptr(value float64) *float64 { return &value }
 
 func usageMeta() UsageMeta {
 	return UsageMeta{Agent: "agent-2", Turn: 3, At: "2026-02-01T10:00:00.000Z"}
+}
+
+func parsePiUsage(stdout []byte, meta UsageMeta) []store.UsageRecord {
+	var records []store.UsageRecord
+	var parser piUsageParser
+	for _, line := range strings.Split(string(stdout), "\n") {
+		if record, ok := parser.parseLine([]byte(line), meta); ok {
+			records = append(records, record)
+		}
+	}
+	return records
 }
 
 func TestParsePiJSONUsageUsesAuthoritativeMessageEnd(t *testing.T) {
@@ -30,7 +40,7 @@ func TestParsePiJSONUsageUsesAuthoritativeMessageEnd(t *testing.T) {
 		`{"type":"agent_settled","aborted":false}`,
 	}, "\n")
 	meta := UsageMeta{Agent: "agent-1", Turn: 2}
-	records := ParsePiJSONUsage([]byte(stdout), meta)
+	records := parsePiUsage([]byte(stdout), meta)
 	if len(records) != 3 {
 		t.Fatalf("got %d records, want 3: %+v", len(records), records)
 	}
@@ -38,9 +48,8 @@ func TestParsePiJSONUsageUsesAuthoritativeMessageEnd(t *testing.T) {
 	if first.Agent != "agent-1" || first.Turn != 2 || first.Model != "p/m1" || first.Source != "pi-json" {
 		t.Errorf("unexpected first identity: %+v", first)
 	}
-	wantAt := time.UnixMilli(1733234402000).UTC().Format("2006-01-02T15:04:05.000Z")
-	if first.At != wantAt {
-		t.Errorf("At = %q, want %q", first.At, wantAt)
+	if first.At != "" {
+		t.Errorf("expected the store to stamp observation time, got %q", first.At)
 	}
 	if first.InputTokens == nil || *first.InputTokens != 100 ||
 		first.OutputTokens == nil || *first.OutputTokens != 20 ||
@@ -64,24 +73,6 @@ func TestParsePiJSONUsageUsesAuthoritativeMessageEnd(t *testing.T) {
 	if last.At != "" {
 		t.Errorf("record without timestamp should keep empty At, got %q", last.At)
 	}
-
-	// Collected usage is aggregated per model; known zero cache values survive.
-	collected := CollectAdapterUsage([]string{"pi", "--mode", "json", "--", "{prompt}"}, []byte(stdout), "", meta)
-	if len(collected) != 1 {
-		t.Fatalf("collected %d records, want 1: %+v", len(collected), collected)
-	}
-	total := collected[0]
-	if total.Agent != "agent-1" || total.Turn != 2 || total.Model != "p/m1" || total.Source != "pi-json" {
-		t.Errorf("unexpected collected identity: %+v", total)
-	}
-	if total.InputTokens == nil || *total.InputTokens != 180 ||
-		total.OutputTokens == nil || *total.OutputTokens != 35 ||
-		total.CacheReadTokens == nil || *total.CacheReadTokens != 5 ||
-		total.CacheWriteTokens == nil || *total.CacheWriteTokens != 3 ||
-		total.TotalTokens == nil || *total.TotalTokens != 223 ||
-		total.CostUSD == nil || *total.CostUSD < 0.659 || *total.CostUSD > 0.661 {
-		t.Errorf("unexpected aggregated usage: %+v", total)
-	}
 }
 
 func TestParsePiJSONUsageMissingFieldsStayUnknown(t *testing.T) {
@@ -89,7 +80,7 @@ func TestParsePiJSONUsageMissingFieldsStayUnknown(t *testing.T) {
 		`{"type":"message_end","message":{"role":"assistant","model":"m","timestamp":1733234402000,"usage":{"input":10,"output":2,"totalTokens":12,"cost":{"total":0.02}}}}`,
 		`{"type":"message_end","message":{"role":"assistant","model":"m","timestamp":1733234403000,"usage":{"input":5,"output":1,"totalTokens":6}}}`,
 	}, "\n")
-	records := ParsePiJSONUsage([]byte(stdout), usageMeta())
+	records := parsePiUsage([]byte(stdout), usageMeta())
 	if len(records) != 2 {
 		t.Fatalf("got %d records, want 2", len(records))
 	}
@@ -99,17 +90,9 @@ func TestParsePiJSONUsageMissingFieldsStayUnknown(t *testing.T) {
 	if records[1].CacheReadTokens != nil || records[1].CacheWriteTokens != nil {
 		t.Errorf("missing cache fields must stay unknown: %+v", records[1])
 	}
-	collected := CollectAdapterUsage([]string{"/usr/local/bin/pi", "--mode=json", "--", "{prompt}"}, []byte(stdout), "", usageMeta())
-	if len(collected) != 1 {
-		t.Fatalf("got %d collected records, want 1: %+v", len(collected), collected)
-	}
-	got := collected[0]
-	if got.InputTokens == nil || *got.InputTokens != 15 || got.OutputTokens == nil || *got.OutputTokens != 3 || got.TotalTokens == nil || *got.TotalTokens != 18 {
-		t.Errorf("known fields should aggregate: %+v", got)
-	}
-	// One contributor omitted cost. The aggregate must not treat that as zero.
-	if got.CostUSD != nil {
-		t.Errorf("partially unknown cost must stay unknown, got %v", *got.CostUSD)
+	summary := store.SummarizeUsage(records)
+	if summary.TotalTokens != 18 || summary.CostUSD != 0.02 || summary.UnknownCostRecords != 1 {
+		t.Errorf("summary must keep known spend and unknown coverage: %+v", summary)
 	}
 }
 
@@ -123,24 +106,8 @@ func TestParsePiJSONUsageNoUsageDoesNotInventZero(t *testing.T) {
 		"empty":          "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			records := ParsePiJSONUsage([]byte(stdout), meta)
-			if len(records) != 0 {
-				t.Fatalf("ParsePiJSONUsage returned %+v, want no records", records)
-			}
-			collected := CollectAdapterUsage([]string{"pi", "--mode", "json"}, []byte(stdout), "", meta)
-			if len(collected) != 1 {
-				t.Fatalf("CollectAdapterUsage returned %+v, want one unknown record", collected)
-			}
-			got := collected[0]
-			if got.Agent != meta.Agent || got.Slot != meta.Agent || got.Account != meta.Agent || got.Turn != meta.Turn || got.At != meta.At || got.Model != "unknown" || got.Source != "unknown" {
-				t.Errorf("unexpected unknown record identity: %+v", got)
-			}
-			if got.InputTokens != nil || got.OutputTokens != nil || got.CacheReadTokens != nil ||
-				got.CacheWriteTokens != nil || got.TotalTokens != nil || got.CostUSD != nil {
-				t.Errorf("unknown record must not contain zero-valued metrics: %+v", got)
-			}
-			if err := store.NormalizeUsageRecord(&got); err != nil {
-				t.Errorf("unknown record does not normalize: %v", err)
+			if records := parsePiUsage([]byte(stdout), meta); len(records) != 0 {
+				t.Fatalf("Pi usage parser returned %+v, want no records", records)
 			}
 		})
 	}
@@ -152,17 +119,14 @@ func TestParsePiJSONUsageModelOrderAndMetaOverride(t *testing.T) {
 		`{"type":"message_end","message":{"role":"assistant","model":"m2","timestamp":1733234403000,"usage":{"totalTokens":20}}}`,
 		`{"type":"message_end","message":{"role":"assistant","model":"m1","timestamp":1733234404000,"usage":{"totalTokens":30}}}`,
 	}, "\n")
-	collected := CollectAdapterUsage([]string{"pi", "--mode", "json"}, []byte(stdout), "", usageMeta())
-	if len(collected) != 2 {
-		t.Fatalf("got %d records, want 2: %+v", len(collected), collected)
+	records := parsePiUsage([]byte(stdout), usageMeta())
+	if len(records) != 3 {
+		t.Fatalf("got %d records, want 3: %+v", len(records), records)
 	}
-	if collected[0].Model != "m1" || collected[0].TotalTokens == nil || *collected[0].TotalTokens != 40 {
-		t.Errorf("first model aggregate = %+v", collected[0])
+	if records[0].Model != "m1" || records[1].Model != "m2" || records[2].Model != "m1" {
+		t.Errorf("expected per-event model order m1, m2, m1, got %+v", records)
 	}
-	if collected[1].Model != "m2" || collected[1].TotalTokens == nil || *collected[1].TotalTokens != 20 {
-		t.Errorf("second model aggregate = %+v", collected[1])
-	}
-	for _, record := range collected {
+	for _, record := range records {
 		if record.At != usageMeta().At || record.Agent != "agent-2" || record.Turn != 3 {
 			t.Errorf("meta was not stamped: %+v", record)
 		}
@@ -278,7 +242,7 @@ func TestParseUsageFilePreservesValidAtAndDropsInvalid(t *testing.T) {
 	}
 }
 
-func TestCollectAdapterUsageFileProtocolAndPiSelection(t *testing.T) {
+func TestCollectUsageFile(t *testing.T) {
 	meta := usageMeta()
 	usageFile := filepath.Join(t.TempDir(), "usage.jsonl")
 	fileData := strings.Join([]string{
@@ -290,52 +254,22 @@ func TestCollectAdapterUsageFileProtocolAndPiSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A non-Pi adapter (or Pi print mode) reports usage via NEIL_USAGE_FILE.
-	for _, args := range [][]string{
-		{"claude", "--print", "{prompt}"},
-		{"pi", "--print", "--", "{prompt}"},
-		{"pi", "--mode", "text", "--", "{prompt}"},
-	} {
-		records := CollectAdapterUsage(args, nil, usageFile, meta)
-		if len(records) != 2 {
-			t.Fatalf("args %v: got %d records, want 2: %+v", args, len(records), records)
-		}
-		m1 := records[0]
-		if m1.Source != "usage-file" || m1.Model != "m1" ||
-			m1.InputTokens == nil || *m1.InputTokens != 15 ||
-			m1.OutputTokens == nil || *m1.OutputTokens != 3 {
-			t.Errorf("args %v: unexpected m1 aggregate: %+v", args, m1)
-		}
-		// One m1 record omitted costUsd; the aggregate must stay unknown.
-		if m1.CostUSD != nil {
-			t.Errorf("args %v: partially unknown cost became %v", args, *m1.CostUSD)
-		}
-		m2 := records[1]
-		if m2.Model != "m2" || m2.TotalTokens == nil || *m2.TotalTokens != 10 || m2.CostUSD == nil || *m2.CostUSD != 0.1 {
-			t.Errorf("args %v: unexpected m2 aggregate: %+v", args, m2)
-		}
-		for _, record := range records {
-			if err := store.NormalizeUsageRecord(&record); err != nil {
-				t.Errorf("args %v: record does not normalize: %+v (%v)", args, record, err)
-			}
-		}
+	records := collectUsageFile(usageFile, meta)
+	if len(records) != 2 {
+		t.Fatalf("got %d records, want 2: %+v", len(records), records)
+	}
+	m1 := records[0]
+	if m1.Source != "usage-file" || m1.Model != "m1" ||
+		m1.InputTokens == nil || *m1.InputTokens != 15 ||
+		m1.OutputTokens == nil || *m1.OutputTokens != 3 || m1.CostUSD != nil {
+		t.Errorf("unexpected m1 aggregate: %+v", m1)
+	}
+	m2 := records[1]
+	if m2.Model != "m2" || m2.TotalTokens == nil || *m2.TotalTokens != 10 || m2.CostUSD == nil || *m2.CostUSD != 0.1 {
+		t.Errorf("unexpected m2 aggregate: %+v", m2)
 	}
 
-	// Pi JSON mode stdout wins over a usage file so usage is not double-counted.
-	piStdout := []byte(`{"type":"message_end","message":{"role":"assistant","model":"pi-model","usage":{"input":42,"output":8,"totalTokens":50,"cost":{"total":0.5}}}}`)
-	records := CollectAdapterUsage([]string{"pi", "--mode", "json", "--", "{prompt}"}, piStdout, usageFile, meta)
-	if len(records) != 1 || records[0].Model != "pi-model" || records[0].Source != "pi-json" || records[0].TotalTokens == nil || *records[0].TotalTokens != 50 {
-		t.Fatalf("Pi stdout should be preferred, got %+v", records)
-	}
-
-	// If Pi JSON mode emitted no usage, fall back to the usage file.
-	records = CollectAdapterUsage([]string{"pi", "--mode=json", "--", "{prompt}"}, []byte(`{"type":"agent_settled","aborted":true}`), usageFile, meta)
-	if len(records) != 2 || records[0].Model != "m1" || records[0].Source != "usage-file" {
-		t.Fatalf("expected file fallback, got %+v", records)
-	}
-
-	// Missing or unreadable usage stays unknown.
-	records = CollectAdapterUsage([]string{"claude", "--print"}, nil, filepath.Join(t.TempDir(), "absent.jsonl"), meta)
+	records = collectUsageFile(filepath.Join(t.TempDir(), "absent.jsonl"), meta)
 	if len(records) != 1 || records[0].Source != "unknown" || records[0].TotalTokens != nil || records[0].CostUSD != nil {
 		t.Fatalf("missing usage file should be unknown, got %+v", records)
 	}
