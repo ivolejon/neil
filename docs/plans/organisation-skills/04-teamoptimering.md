@@ -48,6 +48,22 @@ I körning `neil-1582029466` auto-rekryterades agent 5–8 för R1–R4. Agent 5
 - Gör det synligt i dashboarden att agenten är en dedikerad reviewer, vilken request den fick, och om den lämnade en review eller om uppdraget redan var löst när turen avslutades.
 - Täck kapplöpningen med ett schemaläggartest: en befintlig agent granskar medan en dedikerad reviewer köas eller arbetar. Mät onödiga turer och kostnad utan att sänka reviewkvaliteten.
 
+### Kvar efter del 7-körningen: auto-reviewers som ändå startar och hoppar över
+
+I del 7-körningen (`neil-2655256854`) blev agent-5, 7, 8 och 9 dedikerade auto-reviewers för R1–R4, men alla fyra slutade som `skipped (resolved)`. En annan agent hade redan godkänt samma head innan reviewern blev klar:
+
+- R1: agent-2 godkände 21:05:15; reviewern agent-5 avslutade 21:08:23.
+- R2: agent-1 godkände 21:04:55; reviewern agent-7 avslutade 21:08:31.
+- R3: agent-3 godkände 21:11:03; reviewern agent-8 avslutade 21:13:06.
+- R4: agent-2 godkände 21:11:58; reviewern agent-9 avslutade 21:13:04.
+
+Det betyder att dedikerade reviewers fortfarande rekryteras och får en tur när vanliga agenter redan är på väg att granska, och att de sedan avslutar med en tom/skippad granskning. Det bör undersökas och förbättras:
+
+- Vänta längre med auto-reviewer-fallbacken när aktiva agenter redan har en review på gång, så att en dedikerad reviewer inte startas i onödan.
+- Om en review-request får ett beslut för samma head medan en dedikerad reviewer väntar eller kör, bör reviewern stoppas/skippas tidigare och helst inte behöva fullfölja en tur för att upptäcka att arbetet är löst.
+- Dashboarden ska inte visa `Working on: Reviewing R1` för en reviewer som är retired/skipped; visa i stället det faktiska utfallet eller utelämna arbetsraden. Sammanfattningen `Reviewer R1: Skipped (resolved)` är korrekt, men arbetsraden blir motsägelsefull.
+- Lägg till ett integrationstest för hela förloppet: review-request → annan agent godkänner → dedikerad reviewer ska inte lämna dubbelgranskning, och dashboarden ska visa rätt utfall.
+
 ## Plan för senare: ökad arbetsdelning mellan agenter
 
 Del 4-körningen (`neil-1912112521`) och auto-reviewer-körningen visade att två agenter ofta delar arbetet i två spår och sedan inte rekryterar fler, trots ledig `maxAgents`-kapacitet. Det behöver inte vara fel, men vi vill kunna förstå och förbättra när arbetet faktiskt kan delas i fler oberoende enheter.
