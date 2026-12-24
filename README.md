@@ -1,6 +1,6 @@
 # neil
 
-**Neil lets a team of agents organize its own work and delivers the result as a local Git branch.**
+**Neil lets a team of agents organize its own work and delivers the result.**
 
 You provide a Git repository and a task. Agents share the same goal, choose what to tackle, and review each other's changes. Neil starts their turns, enforces the merge rules, and publishes what landed for you to review.
 
@@ -25,6 +25,12 @@ flowchart LR
 For example, one agent might claim a new CLI flag while another claims its regression test. They agree on the output format by message, work in their own checkouts, and review each other's branches. Those roles come from the work they claim. An agent who finishes early can review a peer's change or take the next open piece.
 
 Team size is part of that self-organization. The default prompt tells agents to inventory independent work units and check `neil recruit --status` for active agents, free capacity and pending requests. When independent work outnumbers the active agents and the cap allows it, agents claim those units and request additional agents themselves; when work is no longer parallelizable, they stop recruiting. You do not need to add recruitment instructions to `task.md`.
+
+### How work gets sliced
+
+Neil does not pre-split the task into a fixed plan or agent count. Every agent receives the same goal and inventories the repository on its first turn: separate modules, tests, fixes, docs, or other units it can advance independently. It claims an area, then queues a concrete `neil recruit` task when independent work outnumbers the active agents and capacity allows.
+
+Claims, recruitment tasks, Git branches, and peer review are the slicing boundaries. Agents develop on their own branches, review each other's changes, and merge into shared team `main` only after approval and checks pass. Because claims and recruitment text are checked for near-duplicates, two agents do not take the same piece merely because both noticed it; the split grows from what agents find and claim, not from a central planner.
 
 ## Quickstart
 
