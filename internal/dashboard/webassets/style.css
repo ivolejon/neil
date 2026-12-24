@@ -80,6 +80,15 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .interval { position: absolute; top: .69rem; height: .65rem; min-width: .24rem; max-width: 100%; border: 1px solid var(--agent); border-radius: .2rem; background: var(--agent); }
 .interval.open { border-style: dashed; border-color: var(--amber); background: transparent; }
 .interval.failed { border-color: var(--error); background: repeating-linear-gradient(130deg, var(--error) 0 2px, var(--inset) 2px 4px); }
+.test-results { margin-bottom: 1rem; }
+.test-results-list { list-style: none; padding: 0; margin: .75rem 0 0; display: grid; gap: .55rem; }
+.test-result { --agent: var(--accent); padding: .65rem .8rem; border: 1px solid var(--edge); border-left: 3px solid var(--agent); border-radius: .55rem; background: var(--inset); }
+.test-result-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.test-status[data-state="passed"], #test-results-status[data-state="passed"] { border-color: var(--accent); color: var(--accent); }
+.test-status[data-state="failed"], .test-status[data-state="error"], #test-results-status[data-state="failed"] { border-color: var(--error); color: var(--error); }
+.test-status[data-state="skipped"], #test-results-status[data-state="unknown"] { color: var(--muted); }
+.test-result .entry-text { margin-top: .35rem; }
+.test-result-artifact { font-size: .74rem; margin-top: .25rem; overflow-wrap: anywhere; }
 .usage-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .65rem; margin: .75rem 0 1rem; }
 .usage-card { display: grid; padding: .65rem .8rem; background: var(--inset); border: 1px solid var(--edge); border-radius: .55rem; }
 .usage-card strong { font: 650 1.35rem/1.15 var(--mono); }
