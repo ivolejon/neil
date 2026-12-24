@@ -31,6 +31,34 @@ func main() {
 	os.Exit(execute(os.Args[1:]))
 }
 
+// parseDashboardArgs parses "neil dashboard [--show-code] <run-directory>".
+// The flag may appear before or after the run directory, exactly once.
+func parseDashboardArgs(args []string) (dir string, showCode, help, ok bool) {
+	for _, arg := range args {
+		switch arg {
+		case "--help", "-h":
+			if len(args) != 1 {
+				return "", false, false, false
+			}
+			return "", false, true, true
+		case "--show-code":
+			if showCode {
+				return "", false, false, false
+			}
+			showCode = true
+		default:
+			if strings.HasPrefix(arg, "-") || dir != "" {
+				return "", false, false, false
+			}
+			dir = arg
+		}
+	}
+	if dir == "" {
+		return "", false, false, false
+	}
+	return dir, showCode, false, true
+}
+
 func execute(args []string) int {
 	var err error
 	switch {
@@ -94,24 +122,12 @@ func execute(args []string) int {
 		}
 	case len(args) > 0 && args[0] == "dashboard":
 		const usage = "Usage: neil dashboard [--show-code] <run-directory>"
-		var dir string
-		var showCode bool
-		for _, arg := range args[1:] {
-			switch arg {
-			case "--help", "-h":
-				fmt.Println(usage)
-				return 0
-			case "--show-code":
-				showCode = true
-			default:
-				if strings.HasPrefix(arg, "-") || dir != "" {
-					fmt.Fprintln(os.Stderr, usage)
-					return 2
-				}
-				dir = arg
-			}
+		dir, showCode, help, ok := parseDashboardArgs(args[1:])
+		if help {
+			fmt.Println(usage)
+			return 0
 		}
-		if dir == "" {
+		if !ok {
 			fmt.Fprintln(os.Stderr, usage)
 			return 2
 		}

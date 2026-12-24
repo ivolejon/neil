@@ -274,10 +274,12 @@ func safeTeamRepoLayout(team string) bool {
 		}
 	}
 	// Alternates would let Git read objects from outside the run's repository.
-	if _, err := os.Lstat(filepath.Join(team, "objects", "info", "alternates")); err == nil {
-		return false
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false
+	for _, name := range []string{"alternates", "http-alternates"} {
+		if _, err := os.Lstat(filepath.Join(team, "objects", "info", name)); err == nil {
+			return false
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
 	}
 	objects, err := os.ReadDir(filepath.Join(team, "objects"))
 	if err != nil {

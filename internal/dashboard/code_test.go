@@ -288,6 +288,17 @@ func TestCodeViewSymlinkAndPathSafety(t *testing.T) {
 			t.Fatalf("alternates file was accepted: %+v", s.Code)
 		}
 	})
+	t.Run("http-alternates file is rejected", func(t *testing.T) {
+		fixture, _, _ := makeCodeFixture(t)
+		writeTestFile(t, filepath.Join(fixture, "shared", "team.git", "objects", "info", "http-alternates"), "https://example.invalid/objects\n")
+		s, err := runFiles(fixture).snapshotWithOptions(snapshotOptions{ShowCode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Code == nil || s.Code.Available {
+			t.Fatalf("http-alternates file was accepted: %+v", s.Code)
+		}
+	})
 	t.Run("symlinked control file is rejected", func(t *testing.T) {
 		fixture, _, main := makeCodeFixture(t)
 		outside := filepath.Join(t.TempDir(), "head")
@@ -389,5 +400,36 @@ func TestCodeAPIStaticAssetsDoNotContainRunCode(t *testing.T) {
 				t.Errorf("static asset %s leaked run code: %s", path, body)
 			}
 		}
+	}
+}
+
+func TestCodeViewBoundsLargeCommittedDiff(t *testing.T) {
+	dir, _, _ := makeCodeFixture(t)
+	// Add a large committed file to team main in an isolated work clone, then
+	// point the fixture's team main at it. Only committed objects are used.
+	work := t.TempDir()
+	team := filepath.Join(dir, "shared", "team.git")
+	testGit(t, work, "2026-02-01T10:00:01Z", "agent-1", "clone", "--quiet", team, work)
+	testGit(t, work, "2026-02-01T10:00:05Z", "agent-1", "checkout", "-q", "main")
+	writeTestFile(t, filepath.Join(work, "large.txt"), strings.Repeat("PRIVATE_LARGE_DIFF_LINE\n", 20000))
+	testGit(t, work, "2026-02-01T10:00:05Z", "agent-1", "add", "large.txt")
+	testGit(t, work, "2026-02-01T10:00:05Z", "agent-1", "commit", "-qm", "large committed change")
+	testGit(t, work, "2026-02-01T10:00:05Z", "agent-1", "push", "--quiet", "origin", "main:refs/heads/main")
+	s, err := runFiles(dir).snapshotWithOptions(snapshotOptions{ShowCode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Code == nil || !s.Code.Available || !s.Code.Truncated {
+		t.Fatalf("large diff was not truncated: %+v", s.Code)
+	}
+	if len(s.Code.Diff) > maxCodeDiffBytes {
+		t.Errorf("diff bytes = %d, want <= %d", len(s.Code.Diff), maxCodeDiffBytes)
+	}
+	if !strings.Contains(s.Code.Diff, "PRIVATE_LARGE_DIFF_LINE") {
+		t.Errorf("truncated diff missing committed prefix")
+	}
+	body, err := json.Marshal(s)
+	if err != nil || !json.Valid(body) {
+		t.Fatalf("truncated snapshot JSON invalid: %v", err)
 	}
 }

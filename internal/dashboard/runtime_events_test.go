@@ -107,3 +107,24 @@ func TestRuntimeEventsAbsentLeavesLegacySnapshotUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeEventsIgnoreUnknownAndUnboundedTypes(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "run.json", `{"base":"abc123","initialAgents":1,"maxAgents":2,"agentsUsed":1,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:20Z"}`)
+	longType := "skill." + strings.Repeat("a", 70)
+	publish(t, dir, "shared/events.jsonl", `{"seq":1,"at":"2026-02-01T10:00:01.000Z","actor":{"kind":"skill","id":"skill:audit"},"type":"skill.future_event","payload":{"skill":"audit","prompt":"PRIVATE_PROMPT"}}
+{"seq":2,"at":"2026-02-01T10:00:02.000Z","actor":{"kind":"skill","id":"skill:audit"},"type":"`+longType+`","payload":{"skill":"audit"}}
+{"seq":3,"at":"2026-02-01T10:00:03.000Z","actor":{"kind":"skill","id":"skill:audit"},"type":"action.applied","payload":{"action":"board_note"}}
+`)
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Events) != 1 || s.Events[0].Kind != "action" || s.Events[0].Label != "Action applied" {
+		t.Fatalf("unexpected runtime events: %+v", s.Events)
+	}
+	body, _ := json.Marshal(s)
+	if strings.Contains(string(body), "PRIVATE_") || strings.Contains(string(body), "skill.future_event") || strings.Contains(string(body), longType) {
+		t.Errorf("unknown runtime event leaked: %s", body)
+	}
+}

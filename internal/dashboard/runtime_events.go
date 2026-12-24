@@ -21,7 +21,7 @@ type rawEventActor struct {
 }
 
 var (
-	runtimeEventType = regexp.MustCompile(`^(skill|hook|action)\.[a-z][a-z0-9_]*$`)
+	runtimeEventType = regexp.MustCompile(`^(skill|hook|action)\.[a-z][a-z0-9_]{0,59}$`)
 	runtimeActorID   = regexp.MustCompile(`^(agent-[1-9][0-9]*|skill:[a-z0-9][a-z0-9._-]{0,31}|system)$`)
 )
 
@@ -56,7 +56,7 @@ func projectRuntimeEvent(raw rawStoredEvent) (event, bool) {
 		_ = json.Unmarshal(raw.Payload, &payload)
 	}
 	field := func(key string) string { return jsonStringField(payload, key) }
-	label := raw.Type
+	var label string
 	var parts []string
 	switch raw.Type {
 	case "skill.started":
@@ -104,6 +104,9 @@ func projectRuntimeEvent(raw rawStoredEvent) (event, bool) {
 		label = "Action rejected"
 		parts = appendField(parts, "action", field("action"))
 		parts = appendField(parts, "reason", field("reason"))
+	default:
+		// Only the explicit whitelist of known event types is projected.
+		return event{}, false
 	}
 	return event{
 		At: raw.At.UTC(), Slot: actor, Account: actor, Kind: kind, Label: label,
