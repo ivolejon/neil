@@ -71,7 +71,7 @@ Aktuell status per del och uppföljning finns i [STATUS.md](STATUS.md).
 | [6. Hooks](06-hooks.md) | Klar | externt hook-protokoll, JSON-actions, timeout, trust-varning, dokumentation | Del 1 | En trasig hook stoppar inte körningen; actions valideras; inga Pythonkrav |
 | [7. Specialistagenter](07-specialistagenter.md) | Pågår | separata testagenter/judge, testartefakt, resultatrapportering, `skillAgents` | Del 1, 2, 3, 6 | Teamet kan köra utan skill; med skill påverkas inte teamets `maxAgents` |
 | [8. Persistens](08-persistens.md) | Planerad | `--run-dir`, `neil runs`, `neil resume`, arkiv | Del 1 | Avbrott ger tydlig okänd/avbruten status; resume duplicerar inte redan mergade ändringar |
-| [9. Dashboard](09-dashboard.md) | Delvis | budget/skill-events, teststatus, watchdog-åtgärder och opt-in code diff-viewer | Del 1–3 | Read-only; Host/CSP-skydd; ingen filåtkomst utan explicit opt-in |
+| [9. Dashboard](09-dashboard.md) | Klar | budget/usage, meddelandekarta, teststatus, skill-/hook-/watchdog-events och opt-in `--show-code` diff-/Git-vy | Del 1–3 | Read-only; Host/CSP-skydd; ingen filåtkomst utan explicit opt-in |
 | [10. MCP](10-mcp.md) | Planerad | `neil mcp` över stdio som tunn adapter till board, meddelanden och lifecycle | Del 1 | Samma validering och audit-logg som CLI:t; CLI är fortsatt canonical |
 | [Parkerat: sandbox](11-sandbox-senare.md) | Parkerad | Opt-in sandbox och nätverkspolicy | – | Ingår inte i denna plan; tas upp senare |
 

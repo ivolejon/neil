@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/ivolejon/neil/internal/cli"
@@ -28,6 +29,34 @@ var version = "dev"
 
 func main() {
 	os.Exit(execute(os.Args[1:]))
+}
+
+// parseDashboardArgs parses "neil dashboard [--show-code] <run-directory>".
+// The flag may appear before or after the run directory, exactly once.
+func parseDashboardArgs(args []string) (dir string, showCode, help, ok bool) {
+	for _, arg := range args {
+		switch arg {
+		case "--help", "-h":
+			if len(args) != 1 {
+				return "", false, false, false
+			}
+			return "", false, true, true
+		case "--show-code":
+			if showCode {
+				return "", false, false, false
+			}
+			showCode = true
+		default:
+			if strings.HasPrefix(arg, "-") || dir != "" {
+				return "", false, false, false
+			}
+			dir = arg
+		}
+	}
+	if dir == "" {
+		return "", false, false, false
+	}
+	return dir, showCode, false, true
 }
 
 func execute(args []string) int {
@@ -92,18 +121,19 @@ func execute(args []string) int {
 			err = onboarding.Quickstart(ctx, args[1:], os.Stdin, os.Stdout, executable, cwd, os.Getenv)
 		}
 	case len(args) > 0 && args[0] == "dashboard":
-		const usage = "Usage: neil dashboard <run-directory>"
-		switch {
-		case len(args) == 2 && (args[1] == "--help" || args[1] == "-h"):
+		const usage = "Usage: neil dashboard [--show-code] <run-directory>"
+		dir, showCode, help, ok := parseDashboardArgs(args[1:])
+		if help {
 			fmt.Println(usage)
 			return 0
-		case len(args) != 2:
+		}
+		if !ok {
 			fmt.Fprintln(os.Stderr, usage)
 			return 2
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		err = dashboard.Serve(ctx, args[1], os.Stdout, webassets.FS)
+		err = dashboard.ServeWithOptions(ctx, dir, os.Stdout, webassets.FS, dashboard.Options{ShowCode: showCode})
 	default:
 		var cwd string
 		cwd, err = os.Getwd()

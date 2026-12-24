@@ -44,6 +44,7 @@ type snapshot struct {
 	UsageSummary usageSummary        `json:"usageSummary"`
 	Reviewers    []dedicatedReviewer `json:"reviewers,omitempty"`
 	TestResults  []testResult        `json:"testResults,omitempty"`
+	Code         *codeView           `json:"code,omitempty"`
 }
 
 type identity struct {
@@ -347,7 +348,15 @@ func (r runFiles) collectTurns(s *snapshot) error {
 	return nil
 }
 
+type snapshotOptions struct {
+	ShowCode bool
+}
+
 func (r runFiles) snapshot() (snapshot, error) {
+	return r.snapshotWithOptions(snapshotOptions{})
+}
+
+func (r runFiles) snapshotWithOptions(opts snapshotOptions) (snapshot, error) {
 	run, err := r.run()
 	if err != nil {
 		return snapshot{}, err
@@ -398,6 +407,12 @@ func (r runFiles) snapshot() (snapshot, error) {
 	}
 	if err := r.collectTestResults(&s); err != nil {
 		return snapshot{}, err
+	}
+	if err := r.collectRuntimeEvents(&s); err != nil {
+		return snapshot{}, err
+	}
+	if opts.ShowCode {
+		s.Code = collectCodeView(r, run)
 	}
 	s.ObservedAt = time.Now().UTC()
 	// Separate published artifacts are atomic, not a single transaction.

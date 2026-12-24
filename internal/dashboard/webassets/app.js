@@ -9,10 +9,17 @@ const legacyKinds = [
 ];
 const recruitmentKind = ['recruit', 'Recruitment', 'No recruitment activity yet'];
 const reviewerKind = ['reviewer', 'Dedicated reviewers', 'No dedicated reviewer activity yet'];
-const eventKinds = (current = run) => [
-  ...(current.initialAgents ? [...legacyKinds, recruitmentKind] : legacyKinds),
-  ...((current.reviewers || []).length ? [reviewerKind] : []),
-];
+const skillKind = ['skill', 'Skill & hooks', 'No skill or hook activity yet'];
+const actionKind = ['action', 'Watchdog & hook actions', 'No watchdog or hook actions yet'];
+const eventKinds = (current = run) => {
+  const events = current?.events || [];
+  return [
+    ...(current.initialAgents ? [...legacyKinds, recruitmentKind] : legacyKinds),
+    ...((current.reviewers || []).length ? [reviewerKind] : []),
+    ...(events.some(event => event.kind === 'skill') ? [skillKind] : []),
+    ...(events.some(event => event.kind === 'action') ? [actionKind] : []),
+  ];
+};
 const palette = ['#7bdcc9', '#b9afff', '#91baff', '#f9bb80', '#eba8d0', '#bedb8b'];
 const stamp = Date.parse;
 const iso = ms => new Date(ms).toISOString();
@@ -918,6 +925,266 @@ function renderEvents(events) {
   }
 }
 
+function codeTime(value) {
+  return typeof value === 'number' ? value : stamp(value);
+}
+
+// Pure replay helpers for the opt-in snapshot.code projection. They only
+// inspect the snapshot; no repository or working-tree file is read here.
+function codeVisibleCommits(commits, at) {
+  if (!Array.isArray(commits)) return [];
+  return commits.filter(commit => {
+    const time = codeTime(commit?.at);
+    return Number.isFinite(time) && time <= at;
+  });
+}
+
+function codeVisibleBranches(branches, at) {
+  if (!Array.isArray(branches)) return [];
+  const visibleBranches = [];
+  for (const branch of branches) {
+    if (!branch || typeof branch !== 'object') continue;
+    const allCommits = Array.isArray(branch.commits) ? branch.commits : [];
+    const commits = codeVisibleCommits(allCommits, at);
+    if (allCommits.length && !commits.length) continue;
+    const partial = commits.length < allCommits.length;
+    const authors = new Set(commits.map(commit => commit.author).filter(Boolean));
+    const contributors = Array.isArray(branch.contributors)
+      ? (partial && authors.size ? branch.contributors.filter(name => authors.has(name)) : branch.contributors)
+      : [];
+    visibleBranches.push({
+      ...branch,
+      commits,
+      partial,
+      files: partial ? [] : (Array.isArray(branch.files) ? branch.files : []),
+      contributors,
+    });
+  }
+  return visibleBranches;
+}
+
+function codeContributorsFor(contributors, commits, allCommits) {
+  const list = Array.isArray(contributors) ? contributors.filter(item => item && typeof item === 'object') : [];
+  if (!Array.isArray(allCommits) || allCommits.length === commits.length) return list;
+  const authors = new Set(commits.map(commit => commit.author).filter(Boolean));
+  const paths = new Set(commits.flatMap(commit => Array.isArray(commit.files) ? commit.files.map(file => file.path) : []));
+  return list.filter(item => authors.has(item.name)).map(item => ({
+    ...item,
+    files: Array.isArray(item.files) ? item.files.filter(path => paths.has(path)) : [],
+  }));
+}
+
+function codeAt(code, position, finished) {
+  if (!code || typeof code !== 'object') return null;
+  if (code.available !== true) {
+    return { available: false, reason: typeof code.reason === 'string' ? code.reason : '' };
+  }
+  if (Number.isFinite(finished) && position < finished) {
+    return { available: true, cutoff: true, truncated: Boolean(code.truncated) };
+  }
+  const allCommits = Array.isArray(code.commits)
+    ? code.commits.filter(commit => commit && typeof commit === 'object') : [];
+  const commits = codeVisibleCommits(allCommits, position);
+  const allVisible = allCommits.length === 0 || commits.length === allCommits.length;
+  const files = Array.isArray(code.files) ? code.files.filter(file => file && typeof file === 'object') : [];
+  return {
+    available: true,
+    cutoff: false,
+    truncated: Boolean(code.truncated),
+    base: typeof code.base === 'string' ? code.base : '',
+    head: typeof code.head === 'string' ? code.head : '',
+    branch: typeof code.branch === 'string' ? code.branch : '',
+    diff: allVisible && typeof code.diff === 'string' ? code.diff : '',
+    files: allVisible ? files : [],
+    filesOmitted: !allVisible,
+    partial: !allVisible,
+    commits,
+    contributors: codeContributorsFor(code.contributors, commits, allCommits),
+    branches: codeVisibleBranches(code.branches, position),
+  };
+}
+
+function codeShortSha(sha) {
+  return typeof sha === 'string' ? sha.slice(0, 12) : '';
+}
+
+function codeStatusLabel(status) {
+  return ({ A: 'Added', M: 'Modified', D: 'Deleted' })[status] || (status || 'Changed');
+}
+
+function codeDiffLines(diff) {
+  if (typeof diff !== 'string' || !diff) return [];
+  return diff.split('\n').map(line => {
+    let cls = 'diff-context';
+    if (line.startsWith('diff --git') || line.startsWith('index ') ||
+      line.startsWith('--- ') || line.startsWith('+++ ')) cls = 'diff-meta';
+    else if (line.startsWith('@@')) cls = 'diff-hunk';
+    else if (line.startsWith('+')) cls = 'diff-add';
+    else if (line.startsWith('-')) cls = 'diff-del';
+    return { text: line, cls };
+  });
+}
+
+function codeFileList(files) {
+  const list = node('ul', 'code-files');
+  const usable = Array.isArray(files) ? files.filter(file => file && typeof file === 'object') : [];
+  if (!usable.length) {
+    list.append(node('li', 'empty', 'No committed files.'));
+    return list;
+  }
+  for (const file of usable) {
+    const item = node('li', 'code-file');
+    const status = typeof file.status === 'string' ? file.status : '';
+    const badge = node('span', 'chip code-file-status', codeStatusLabel(status));
+    badge.dataset.status = status;
+    item.append(badge, node('span', 'code-path mono', typeof file.path === 'string' ? file.path : ''));
+    const counts = [];
+    if (Number.isFinite(file.additions)) counts.push(`+${file.additions}`);
+    if (Number.isFinite(file.deletions)) counts.push(`-${file.deletions}`);
+    if (file.binary) counts.push('binary');
+    if (counts.length) item.append(node('span', 'code-counts muted mono', counts.join(' ')));
+    list.append(item);
+  }
+  return list;
+}
+
+function codeCommitRow(commit, includeFiles = true) {
+  const item = node('li', 'code-commit');
+  const head = node('div', 'code-commit-head');
+  head.append(node('span', 'code-sha mono', codeShortSha(commit.sha)));
+  head.append(node('strong', '', typeof commit.subject === 'string' ? commit.subject : ''));
+  if (commit.merge) head.append(node('span', 'chip code-merge', 'Merge'));
+  const meta = node('div', 'entry-meta');
+  if (commit.author) meta.append(node('span', '', String(commit.author)));
+  const time = codeTime(commit.at);
+  if (Number.isFinite(time)) {
+    const stampEl = node('time', 'mono', clock(time));
+    stampEl.dateTime = iso(time);
+    meta.append(stampEl);
+  }
+  item.append(head, meta);
+  if (includeFiles && Array.isArray(commit.files) && commit.files.length) item.append(codeFileList(commit.files));
+  return item;
+}
+
+function codeBranchList(branches) {
+  const list = node('ul', 'code-branch-list');
+  for (const branch of branches) {
+    const item = node('li', 'code-branch');
+    const head = node('div', 'code-branch-head');
+    head.append(node('strong', 'mono', typeof branch.name === 'string' ? branch.name : 'branch'));
+    if (branch.head) head.append(node('span', 'muted mono', codeShortSha(branch.head)));
+    if (branch.main) head.append(node('span', 'chip', 'Main'));
+    if (branch.merged) head.append(node('span', 'chip', 'Merged'));
+    if (branch.partial) head.append(node('span', 'chip', 'Partial at selected time'));
+    item.append(head);
+    if (branch.contributors?.length) {
+      item.append(node('p', 'muted code-branch-meta', `Contributors: ${branch.contributors.join(', ')}`));
+    }
+    if (branch.commits?.length) {
+      const commits = node('ul', 'code-commit-list');
+      for (const commit of branch.commits) commits.append(codeCommitRow(commit, false));
+      item.append(commits);
+    }
+    if (branch.files?.length) item.append(codeFileList(branch.files));
+    list.append(item);
+  }
+  if (!branches.length) list.append(node('li', 'empty', 'No committed branches recorded.'));
+  return list;
+}
+
+function renderCode(code, position, finished) {
+  const panel = $('code-panel');
+  if (!panel) return;
+  const view = codeAt(code, position, finished);
+  if (!view) {
+    panel.hidden = true;
+    panel.replaceChildren();
+    return;
+  }
+  panel.hidden = false;
+  const head = node('div', 'panel-head');
+  const titleBox = node('div');
+  const heading = node('h2', '', 'Code & Git review');
+  heading.id = 'code-title';
+  titleBox.append(node('p', 'eyebrow', '07 / CODE & GIT · OPT-IN'), heading);
+  const chip = node('span', 'chip', view.available === false ? 'Unavailable'
+    : view.cutoff ? 'Cut off' : view.truncated ? 'Read-only · truncated' : 'Read-only');
+  head.append(titleBox, chip);
+  if (view.available === false) {
+    panel.replaceChildren(head, node('p', 'muted hint', view.reason || 'Committed code is unavailable for this run.'));
+    return;
+  }
+  if (view.cutoff) {
+    panel.replaceChildren(head, node('p', 'muted hint', 'Committed code stays hidden until the replay reaches the recorded finish.'));
+    return;
+  }
+  const children = [head];
+  const summary = node('div', 'code-summary');
+  const addSummary = (label, value, title) => {
+    const item = node('span', 'code-summary-item');
+    const strong = node('strong', '', value);
+    if (title) strong.title = title;
+    item.append(node('span', 'muted', label), strong);
+    summary.append(item);
+  };
+  addSummary('Result branch', view.branch || 'none recorded');
+  addSummary('Base', view.base ? codeShortSha(view.base) : 'unknown', view.base);
+  addSummary('Head', view.head ? codeShortSha(view.head) : 'unknown', view.head);
+  if (view.truncated) summary.append(node('span', 'chip', 'Truncated response'));
+  children.push(summary);
+  if (view.partial) {
+    children.push(node('p', 'muted hint', 'Showing commits up to the selected time. The aggregate diff and file list appear once every committed change is included.'));
+  }
+  children.push(node('p', 'muted hint', 'Read-only view of committed objects from the run base and team main. No working-tree files, prompts, stdout, stderr, symlinks or uncommitted files are read.'));
+  if (view.branches.length) {
+    const section = node('div', 'code-section');
+    section.append(node('h3', '', 'Branches'), codeBranchList(view.branches));
+    children.push(section);
+  }
+  const commitList = node('ul', 'code-commit-list');
+  for (const commit of view.commits) commitList.append(codeCommitRow(commit, true));
+  if (!view.commits.length) commitList.append(node('li', 'empty', 'No committed changes at this point.'));
+  const commitsSection = node('div', 'code-section');
+  commitsSection.append(node('h3', '', 'Committed changes'), commitList);
+  children.push(commitsSection);
+  if (view.contributors.length) {
+    const contributors = node('ul', 'code-contributors');
+    for (const contributor of view.contributors) {
+      const item = node('li', 'code-contributor');
+      const count = Number.isFinite(contributor.commits) ? contributor.commits : 0;
+      item.append(node('strong', '', typeof contributor.name === 'string' ? contributor.name : ''),
+        node('span', 'muted', ` · ${count} ${count === 1 ? 'commit' : 'commits'}`));
+      const files = Array.isArray(contributor.files) ? contributor.files.filter(path => typeof path === 'string') : [];
+      if (files.length) item.append(node('span', 'code-contributor-files mono', files.join(', ')));
+      contributors.append(item);
+    }
+    const section = node('div', 'code-section');
+    section.append(node('h3', '', 'Contributors'), contributors);
+    children.push(section);
+  }
+  if (!view.filesOmitted) {
+    const filesSection = node('div', 'code-section');
+    filesSection.append(node('h3', '', 'Files changed'), codeFileList(view.files));
+    children.push(filesSection);
+    const diffSection = node('div', 'code-section');
+    diffSection.append(node('h3', '', 'Unified diff'));
+    if (view.diff) {
+      const pre = node('pre', 'code-diff');
+      const lines = codeDiffLines(view.diff);
+      lines.forEach((line, index) => {
+        pre.append(node('span', `diff-line ${line.cls}`, line.text));
+        if (index < lines.length - 1) pre.append(document.createTextNode('\n'));
+      });
+      diffSection.append(pre);
+    } else {
+      diffSection.append(node('p', 'empty', 'No committed diff recorded.'));
+    }
+    children.push(diffSection);
+  }
+  panel.replaceChildren(...children);
+}
+
 function runStatusText(run, position) {
   if (position < run.finished) return 'Before recorded finish';
   switch (run.status) {
@@ -978,6 +1245,7 @@ function render() {
   renderTestResults(testResults, position);
   renderUsage(usage, turns, identities);
   renderEvents(coordination);
+  renderCode(run.code, position, finished);
 }
 
 function frame(now) {

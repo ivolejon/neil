@@ -399,3 +399,259 @@ test('test results project metadata, bound replay time and summarize status', ()
   assert.deepEqual(Array.from(legacy.testResults), []);
 });
 
+test('skill and action event kinds appear only when present without changing legacy groups', () => {
+  const kinds = vm.runInContext('eventKinds', context);
+  const names = run => Array.from(kinds(run), ([kind]) => kind);
+  assert.deepEqual(names({ workers: 1 }), ['board', 'message', 'review', 'merge']);
+  assert.deepEqual(names({ workers: 1, events: [] }), ['board', 'message', 'review', 'merge']);
+  assert.deepEqual(names({ workers: 1, events: [{ kind: 'skill' }, { kind: 'action' }] }), ['board', 'message', 'review', 'merge', 'skill', 'action']);
+  assert.deepEqual(names({ initialAgents: 1, events: [{ kind: 'skill' }] }), ['board', 'message', 'review', 'merge', 'recruit', 'skill']);
+  assert.ok(!names({ initialAgents: 1, events: [{ kind: 'skill' }] }).includes('action'));
+  context.snapshot = {
+    startedAt: time(0), observedAt: time(10), finishedAt: time(10), initialAgents: 1, identities: [], turns: [],
+    events: [
+      { at: time(2), slot: 'skill:watchdog', account: 'skill:watchdog', kind: 'skill', label: 'Skill finished', text: 'tester' },
+      { at: time(3), slot: 'agent-1', account: 'agent-1', kind: 'action', label: 'Action applied', text: 'retire agent-2' },
+    ],
+  };
+  const prepared = vm.runInContext('prepare(snapshot)', context);
+  assert.deepEqual(Array.from(prepared.events, e => e.kind), ['skill', 'action']);
+  assert.deepEqual(names(prepared), ['board', 'message', 'review', 'merge', 'recruit', 'skill', 'action']);
+});
+
+test('show-code flag off exposes no code projection or repository content', () => {
+  context.snapshot = {
+    startedAt: time(0), observedAt: time(10), finishedAt: time(10),
+    identities: [], turns: [], events: [],
+  };
+  const prepared = vm.runInContext('prepare(snapshot)', context);
+  assert.equal(Object.hasOwn(prepared, 'code'), false);
+  const codeAt = vm.runInContext('codeAt', context);
+  assert.equal(codeAt(prepared.code, Date.parse(time(10)), prepared.finished), null);
+  const json = JSON.stringify(prepared);
+  assert.ok(!json.includes('"code"'));
+  assert.ok(!json.includes('"diff"'));
+  const source = readFileSync(join(__dirname, 'webassets/app.js'), 'utf8');
+  assert.ok(!source.includes('innerHTML'));
+});
+
+test('unavailable code projection shows only the safe reason', () => {
+  const codeAt = vm.runInContext('codeAt', context);
+  const view = codeAt({
+    available: false, reason: 'No team repository was recorded.',
+    diff: 'DIFF_SECRET', files: [{ path: 'SECRET_PATH' }], branches: [{ name: 'SECRET_BRANCH' }], commits: [{ subject: 'SECRET_COMMIT' }],
+  }, 10, 10);
+  assert.deepEqual({ ...view }, { available: false, reason: 'No team repository was recorded.' });
+  assert.ok(!JSON.stringify(view).includes('SECRET'));
+  assert.equal(codeAt({ available: false }, 10, 10).reason, '');
+});
+
+test('code helpers filter commits, branches, contributors and aggregate diff by replay time', () => {
+  const codeAt = vm.runInContext('codeAt', context);
+  const visibleCommits = vm.runInContext('codeVisibleCommits', context);
+  const visibleBranches = vm.runInContext('codeVisibleBranches', context);
+  const code = {
+    available: true, reason: '', base: 'b'.repeat(40), head: 'h'.repeat(40), branch: 'feat/demo',
+    diff: 'diff --git a/one.txt b/one.txt\n+DIFF_FUTURE\n-DIFF_OLD',
+    files: [
+      { path: 'one.txt', status: 'M', additions: 1, deletions: 1, binary: false },
+      { path: 'two.txt', status: 'A', additions: 2, deletions: 0, binary: false },
+    ],
+    commits: [
+      { sha: '1'.repeat(40), subject: 'first change', author: 'agent-1', at: time(2), merge: false,
+        files: [{ path: 'one.txt', status: 'M', additions: 1, deletions: 1 }] },
+      { sha: '2'.repeat(40), subject: 'second change', author: 'agent-2', at: time(6), merge: true,
+        files: [{ path: 'two.txt', status: 'A', additions: 2, deletions: 0 }] },
+      { sha: '3'.repeat(40), subject: 'future change', author: 'agent-3', at: time(12), merge: false,
+        files: [{ path: 'three.txt', status: 'A', additions: 3, deletions: 0 }] },
+    ],
+    contributors: [
+      { name: 'agent-1', commits: 1, files: ['one.txt'] },
+      { name: 'agent-2', commits: 1, files: ['two.txt'] },
+      { name: 'agent-3', commits: 1, files: ['three.txt'] },
+    ],
+    branches: [
+      { name: 'main', head: '2'.repeat(40), main: true, merged: true,
+        commits: [
+          { sha: '1'.repeat(40), subject: 'first change', author: 'agent-1', at: time(2), merge: false },
+          { sha: '2'.repeat(40), subject: 'second change', author: 'agent-2', at: time(6), merge: true },
+        ],
+        files: [{ path: 'one.txt', status: 'M', additions: 1, deletions: 1 }, { path: 'two.txt', status: 'A', additions: 2, deletions: 0 }],
+        contributors: ['agent-1', 'agent-2'] },
+      { name: 'agent-3/topic', head: '3'.repeat(40), main: false, merged: false,
+        commits: [{ sha: '3'.repeat(40), subject: 'future change', author: 'agent-3', at: time(12), merge: false }],
+        files: [{ path: 'three.txt', status: 'A', additions: 3, deletions: 0 }],
+        contributors: ['agent-3'] },
+    ],
+    truncated: false,
+  };
+  const at = ms => Date.parse(time(ms));
+  assert.deepEqual(Array.from(visibleCommits(code.commits, at(5)), c => c.sha), ['1'.repeat(40)]);
+  assert.deepEqual(Array.from(visibleBranches(code.branches, at(5)), b => b.name), ['main']);
+  const partialBranch = visibleBranches(code.branches, at(5))[0];
+  assert.equal(partialBranch.partial, true);
+  assert.deepEqual(Array.from(partialBranch.commits, c => c.sha), ['1'.repeat(40)]);
+  assert.equal(partialBranch.files.length, 0);
+  assert.deepEqual(Array.from(partialBranch.contributors), ['agent-1']);
+
+  const early = codeAt(code, at(5), at(5));
+  assert.equal(early.cutoff, false);
+  assert.equal(early.partial, true);
+  assert.equal(early.filesOmitted, true);
+  assert.equal(early.diff, '');
+  assert.equal(early.files.length, 0);
+  assert.deepEqual(Array.from(early.commits, c => c.sha), ['1'.repeat(40)]);
+  assert.deepEqual(Array.from(early.contributors, c => c.name), ['agent-1']);
+  assert.ok(!JSON.stringify(early).includes('DIFF_FUTURE'));
+  assert.ok(!JSON.stringify(early).includes('future change'));
+
+  const full = codeAt(code, at(12), at(12));
+  assert.equal(full.partial, false);
+  assert.equal(full.filesOmitted, false);
+  assert.equal(full.commits.length, 3);
+  assert.equal(full.files.length, 2);
+  assert.ok(full.diff.includes('DIFF_FUTURE'));
+  assert.deepEqual(Array.from(full.contributors, c => c.name), ['agent-1', 'agent-2', 'agent-3']);
+  assert.deepEqual(Array.from(full.branches, b => b.name), ['main', 'agent-3/topic']);
+});
+
+test('code view hides all content before recorded finish and cuts off future commit times', () => {
+  const codeAt = vm.runInContext('codeAt', context);
+  const at = ms => Date.parse(time(ms));
+  const code = {
+    available: true, base: 'b', head: 'h', branch: 'feat/x', diff: 'diff --git a/x b/x\n+CODE_SECRET',
+    files: [{ path: 'x', status: 'M', additions: 1, deletions: 0 }],
+    commits: [
+      { sha: 'a'.repeat(40), subject: 'early commit', author: 'agent-1', at: time(2), merge: false,
+        files: [{ path: 'x', status: 'M', additions: 1, deletions: 0 }] },
+      { sha: 'b'.repeat(40), subject: 'later commit', author: 'agent-2', at: time(12), merge: false,
+        files: [{ path: 'y', status: 'A', additions: 1, deletions: 0 }] },
+    ],
+    contributors: [{ name: 'agent-1', commits: 1, files: ['x'] }, { name: 'agent-2', commits: 1, files: ['y'] }],
+    branches: [{ name: 'main', head: 'b'.repeat(40), main: true, merged: true,
+      commits: [
+        { sha: 'a'.repeat(40), subject: 'early commit', author: 'agent-1', at: time(2), merge: false },
+        { sha: 'b'.repeat(40), subject: 'later commit', author: 'agent-2', at: time(12), merge: false },
+      ],
+      files: [{ path: 'x', status: 'M', additions: 1, deletions: 0 }, { path: 'y', status: 'A', additions: 1, deletions: 0 }],
+      contributors: ['agent-1', 'agent-2'] }],
+  };
+  const before = codeAt(code, at(9), at(10));
+  assert.deepEqual({ ...before }, { available: true, cutoff: true, truncated: false });
+  const beforeText = JSON.stringify(before);
+  assert.ok(!beforeText.includes('CODE_SECRET'));
+  assert.ok(!beforeText.includes('early commit'));
+  const cut = codeAt(code, at(10), at(10));
+  assert.equal(cut.cutoff, false);
+  assert.equal(cut.partial, true);
+  assert.equal(cut.diff, '');
+  assert.equal(cut.files.length, 0);
+  assert.deepEqual(Array.from(cut.commits, c => c.subject), ['early commit']);
+  assert.deepEqual(Array.from(cut.contributors, c => c.name), ['agent-1']);
+  assert.ok(!JSON.stringify(cut).includes('CODE_SECRET'));
+  assert.ok(!JSON.stringify(cut).includes('later commit'));
+  assert.ok(!JSON.stringify(cut).includes('"y"'));
+  const empty = codeAt({
+    available: true, diff: 'diff --git a/empty b/empty\n+DIFF_OK',
+    files: [{ path: 'empty', status: 'A', additions: 0, deletions: 0 }], commits: [],
+  }, at(10), at(10));
+  assert.equal(empty.partial, false);
+  assert.equal(empty.diff, 'diff --git a/empty b/empty\n+DIFF_OK');
+  assert.equal(empty.files.length, 1);
+});
+
+test('renderCode hides the panel with flag off and renders safe DOM-only code details', () => {
+  const makeElement = tag => ({
+    tagName: String(tag).toUpperCase(), className: '', id: '', hidden: false,
+    dataset: {}, style: { setProperty: noop }, children: [], textContent: '',
+    attributes: new Map(),
+    append(...children) {
+      for (const child of children) {
+        this.children.push(child);
+        if (child && typeof child === 'object') child.parentNode = this;
+      }
+    },
+    replaceChildren(...children) { this.children = []; this.append(...children); },
+    setAttribute(name, value) { this.attributes.set(name, String(value)); },
+    removeAttribute(name) { this.attributes.delete(name); },
+    addEventListener: noop, toggleAttribute: noop, contains: () => false,
+  });
+  const byId = new Map();
+  const document = {
+    createElement: makeElement,
+    createElementNS: (_ns, tag) => makeElement(tag),
+    createTextNode: text => ({ nodeType: 3, textContent: String(text), children: [] }),
+    getElementById(id) {
+      if (!byId.has(id)) { const el = makeElement('div'); el.id = id; byId.set(id, el); }
+      return byId.get(id);
+    },
+    addEventListener: noop, activeElement: null,
+    documentElement: { clientWidth: 1000, clientHeight: 800 }, querySelectorAll: () => [],
+  };
+  const renderContext = vm.createContext({
+    document, window: { addEventListener: noop }, AbortSignal,
+    fetch: () => new Promise(noop),
+  });
+  vm.runInContext(readFileSync(join(__dirname, 'webassets/app.js'), 'utf8'), renderContext);
+  const renderCode = vm.runInContext('renderCode', renderContext);
+  const panel = document.getElementById('code-panel');
+  assert.ok(panel);
+  const textOf = value => {
+    if (value == null) return '';
+    if (value.nodeType === 3) return value.textContent;
+    return [value.textContent || '', ...(value.children || []).map(textOf)].filter(Boolean).join('\n');
+  };
+  const findTag = (el, tag) => {
+    if (el.tagName === tag) return el;
+    for (const child of el.children || []) {
+      const found = findTag(child, tag);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  renderCode(undefined, 100, 100);
+  assert.equal(panel.hidden, true);
+  assert.equal(panel.children.length, 0);
+  assert.equal(textOf(panel), '');
+
+  renderCode({
+    available: false, reason: 'No team repository recorded.',
+    diff: 'CODE_SECRET', files: [{ path: 'SECRET_PATH' }],
+  }, 100, 100);
+  assert.equal(panel.hidden, false);
+  const unavailable = textOf(panel);
+  assert.ok(unavailable.includes('No team repository recorded.'));
+  assert.ok(!unavailable.includes('CODE_SECRET'));
+  assert.ok(!unavailable.includes('SECRET_PATH'));
+
+  const code = {
+    available: true, base: 'b'.repeat(40), head: 'h'.repeat(40), branch: 'feat/demo', truncated: true,
+    diff: 'diff --git a/one.txt b/one.txt\n@@ -1 +1 @@\n-old\n+DIFF_SECRET',
+    files: [{ path: 'one.txt', status: 'M', additions: 1, deletions: 1, binary: false }],
+    commits: [{ sha: 'c'.repeat(40), subject: 'COMMIT_SECRET', author: 'agent-1', at: time(5), merge: true,
+      files: [{ path: 'one.txt', status: 'M', additions: 1, deletions: 1 }] }],
+    contributors: [{ name: 'agent-1', commits: 1, files: ['one.txt'] }],
+    branches: [{ name: 'main', head: 'c'.repeat(40), main: true, merged: true,
+      commits: [{ sha: 'c'.repeat(40), subject: 'COMMIT_SECRET', author: 'agent-1', at: time(5), merge: true }],
+      files: [{ path: 'one.txt', status: 'M', additions: 1, deletions: 1 }], contributors: ['agent-1'] }],
+  };
+  renderCode(code, Date.parse(time(5)), Date.parse(time(10)));
+  const cutText = textOf(panel);
+  assert.ok(cutText.includes('until the replay reaches the recorded finish'));
+  assert.ok(!cutText.includes('DIFF_SECRET'));
+  assert.ok(!cutText.includes('COMMIT_SECRET'));
+
+  renderCode(code, Date.parse(time(10)), Date.parse(time(10)));
+  const fullText = textOf(panel);
+  for (const expected of ['feat/demo', 'bbbbbbbbbbbb', 'hhhhhhhhhhhh', 'main', 'Main', 'Merged',
+    'COMMIT_SECRET', 'agent-1', 'one.txt', 'Modified', '+1 -1', 'DIFF_SECRET', 'Truncated response']) {
+    assert.ok(fullText.includes(expected), `rendered code panel missing ${expected}`);
+  }
+  const pre = findTag(panel, 'PRE');
+  assert.ok(pre);
+  assert.ok(pre.children.some(child => child.nodeType === 3 && child.textContent === '\n'));
+  assert.ok(pre.children.some(child => child.className?.includes('diff-add')));
+  assert.ok(pre.children.some(child => child.className?.includes('diff-del')));
+});
+
