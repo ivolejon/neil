@@ -260,7 +260,7 @@ Reminders and digests are recorded on the board and visible in the dashboard. Th
 
 ### Usage and budget
 
-Neil records token and cost usage when an adapter reports it. Each turn appends records to `shared/usage.jsonl`, one per agent, turn, and model:
+Neil records reported tokens and cost in `shared/usage.jsonl`. Each record identifies its agent, turn, and model; a turn can produce more than one record for the same model:
 
 ```json
 {"at":"2026-02-01T10:00:08.000Z","agent":"agent-1","slot":"agent-1","account":"agent-1","turn":2,"model":"openai/gpt-5","inputTokens":1200,"outputTokens":350,"cacheReadTokens":800,"cacheWriteTokens":0,"totalTokens":2350,"costUsd":0.031,"source":"pi-json"}
@@ -268,7 +268,7 @@ Neil records token and cost usage when an adapter reports it. Each turn appends 
 
 Numeric fields are omitted when the adapter did not report them. A missing field means `unknown`, never zero; a reported zero stays a known zero. `source` is `pi-json`, `usage-file`, or `unknown`. Old runs without `shared/usage.jsonl` keep working and show usage as `unknown`.
 
-**Pi JSON mode.** When the `agent` command is `pi`, Neil adds `--mode json` unless the config already sets `--mode` (an explicit `--mode text` or other mode is preserved). Neil reads the authoritative assistant `message.usage` from `message_end` events in the turn's JSONL stdout. Streaming `message_update` records are ignored so repeated cumulative usage is not double-counted, and compaction summary usage is included. For example:
+**Pi JSON mode.** When the `agent` command is `pi`, Neil adds `--mode json` unless the config already sets `--mode` (an explicit `--mode text` or other mode is preserved). Neil records the authoritative assistant `message.usage` from each complete `message_end` event in the turn's JSONL stdout. Each record is timestamped when Neil observes the event. The dashboard and budget checks can see it before the turn ends, and it is not counted again at turn exit. Streaming `message_update` records are ignored so repeated cumulative usage is not double-counted, and compaction summary usage is included. For example:
 
 ```json
 {
@@ -298,7 +298,7 @@ Missing fields stay `unknown`, and records default to `source: "usage-file"`. If
 }
 ```
 
-Known usage is summed against both limits. When the configured threshold is reached, Neil posts an `OBSERVED` budget warning to the board with the current token/cost totals and notes unknown usage when present. Warnings have a 60-second cooldown so several turns finishing near the limit do not spam the board. When either limit is reached, Neil stops scheduling new turns and records the budget stop as an explicit run policy in `run.json`, not as an agent failure. A pure budget stop keeps `status: "completed"` and no `error`; `run.json` records `stopReason` with the exhausted limit plus `usage` and `budget` summaries. Normal patch and result-branch publication rules still apply. `runTimeoutSeconds` remains a separate wall-clock safeguard. Unknown usage is shown as `unknown` and is never counted as zero spend.
+Known usage is summed against both limits. When the configured threshold is reached, Neil posts an `OBSERVED` budget warning to the board with the current token/cost totals and notes unknown usage when present. Warnings have a 60-second cooldown so several turns finishing near the limit do not spam the board. When either limit is reached, Neil stops starting new turns, lets turns already in progress finish, and records the budget stop as an explicit run policy in `run.json`, not as an agent failure. A pure budget stop keeps `status: "completed"` and no `error`; `run.json` records `stopReason` with the exhausted limit plus `usage` and `budget` summaries. Normal patch and result-branch publication rules still apply. `runTimeoutSeconds` remains a separate wall-clock safeguard. Unknown usage is shown as `unknown` and is never counted as zero spend.
 
 ## Inspect the result
 
@@ -351,7 +351,7 @@ Open the printed run directory for `run.json` and the logs. `run.json` includes 
     reviews.jsonl            Requests, decisions, and merge events
     recruit-requests.jsonl   Tasks queued for recruitment
     recruit-decisions.jsonl  Recruitment outcomes and any rejection reasons
-    usage.jsonl              Per-turn token and cost usage by agent, turn, and model
+    usage.jsonl              Reported tokens and cost by agent, turn, and model
     team.git/                Local team repository
   turns/agent-1/t1/          Prompt, stdout, stderr, and turn metadata
 ```

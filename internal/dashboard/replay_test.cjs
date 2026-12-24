@@ -229,3 +229,28 @@ test('prepare preserves absent usage as unknown and includes usage times in the 
   assert.equal(prepared.usage[1].totalTokens, 0);
   assert.equal(prepared.usage[1].costUsd, 0);
 });
+
+test('replay accumulates Pi events in the same model and turn before turn completion', () => {
+  const prepare = vm.runInContext('prepare', context);
+  const series = vm.runInContext('usageSeries', context);
+  const snapshot = {
+    startedAt: time(0), observedAt: time(8),
+    identities: [], events: [],
+    turns: [{ account: 'agent-1', turn: 1, startedAt: time(1), status: 'running' }],
+    usage: [
+      { at: time(3), agent: 'agent-1', turn: 1, model: 'p/m', totalTokens: 10, costUsd: 0.125, source: 'pi-json' },
+      { at: time(7), agent: 'agent-1', turn: 1, model: 'p/m', totalTokens: 20, costUsd: 0.25, source: 'pi-json' },
+    ],
+  };
+  const live = prepare(snapshot);
+  assert.equal(live.turns[0].status, 'running');
+  const points = series(live.usage, live.turns);
+  assert.deepEqual(Array.from(points, ({ time }) => time), [1, 3, 7].map(s => Date.parse(time(s))));
+  assert.equal(points[0].summary.unknownTokenTurns, 1);
+  assert.equal(points[0].summary.unknownCostTurns, 1);
+  assert.equal(points[1].summary.totalTokens, 10);
+  assert.equal(points[1].summary.costUsd, 0.125);
+  assert.equal(points[2].summary.records, 2);
+  assert.equal(points[2].summary.totalTokens, 30);
+  assert.equal(points[2].summary.costUsd, 0.375);
+});
