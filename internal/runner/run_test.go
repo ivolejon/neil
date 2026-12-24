@@ -888,6 +888,8 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 		"Publish that work inventory on the shared board",
 		"neil board write INVENTORY",
 		"Re-evaluate and update your work inventory after each completed unit or merge",
+		"Before starting, confirm the request is still open for that exact head",
+		"do not duplicate the review",
 	)
 }
 

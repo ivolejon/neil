@@ -104,6 +104,30 @@ func TestClaimRejectsDuplicateAndAllowsDistinctSimilarAreas(t *testing.T) {
 	}
 }
 
+func TestRecruitStatusShowsActiveClaimsAndWorkInventories(t *testing.T) {
+	dir := setupTeamRun(t)
+	if out, err := invokeAs(dir, "agent-1", "board", "write", "INVENTORY", "parser: fix errors; tests: add cases; blocked on: schema"); err != nil {
+		t.Fatalf("inventory write failed: %q %v", out, err)
+	}
+	if out, err := invokeAs(dir, "agent-1", "claim", "Fix parser crash on empty input", "--delegation", "parser"); err != nil {
+		t.Fatalf("claim failed: %q %v", out, err)
+	}
+	status, err := invokeAs(dir, "agent-2", "recruit", "--status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Active claims: 1",
+		"agent-1: Fix parser crash on empty input",
+		"Work inventories:",
+		"agent-1: parser: fix errors; tests: add cases; blocked on: schema",
+	} {
+		if !strings.Contains(status, want) {
+			t.Errorf("status missing %q:\n%s", want, status)
+		}
+	}
+}
+
 func TestRecruitStatusShowsDuplicatesAndRecommendations(t *testing.T) {
 	dir := setupTeamRun(t)
 	if out, err := invokeAs(dir, "agent-1", "claim", "Fix parser crash on empty input", "--delegation", "parser"); err != nil {

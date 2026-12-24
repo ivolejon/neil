@@ -556,6 +556,14 @@ func (w session) recruit(args recruitArgs, config runConfig) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		claims, err := store.ActiveClaimNotes(w.runDir, now)
+		if err != nil {
+			return "", err
+		}
+		inventories, err := store.ActiveWorkInventories(w.runDir)
+		if err != nil {
+			return "", err
+		}
 		duplicateRequests := make(map[string]store.DuplicateConflict, len(report.Requests))
 		for _, duplicate := range report.Requests {
 			duplicateRequests[duplicate.Request.ID] = duplicate.Conflict
@@ -586,6 +594,22 @@ func (w session) recruit(args recruitArgs, config runConfig) (string, error) {
 					status += " [duplicate of " + conflict.Target() + "]"
 				}
 				lines = append(lines, fmt.Sprintf("[%s %s] %s — %q", request.ID, request.Requester, status, request.Task))
+			}
+		}
+		if len(claims) == 0 {
+			lines = append(lines, "Active claims: none")
+		} else {
+			lines = append(lines, fmt.Sprintf("Active claims: %d", len(claims)))
+			for _, claim := range claims {
+				lines = append(lines, fmt.Sprintf("- %s %s: %s", claim.Label, claim.Account, claim.Text))
+			}
+		}
+		if len(inventories) == 0 {
+			lines = append(lines, "Work inventories: none")
+		} else {
+			lines = append(lines, "Work inventories:")
+			for _, inventory := range inventories {
+				lines = append(lines, fmt.Sprintf("- %s %s: %s", inventory.Label, inventory.Account, inventory.Text))
 			}
 		}
 		var duplicateLines []string
