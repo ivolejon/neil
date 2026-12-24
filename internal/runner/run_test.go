@@ -881,6 +881,39 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 		"neil recruit --status",
 		"free capacity",
 		"Keep the team right-sized as work changes",
+		"Claim only the work you will do yourself",
+		"do not create a claim for a unit you delegate",
+		"self-contained recruit request",
+		"the recruited agent owns its own claim",
+	)
+}
+
+func TestRecruitedAgentIsToldToOwnItsClaim(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(`
+case "$NEIL_AGENT" in
+  agent-1)
+    neil recruit "Verify greeting behavior; files=greeting.txt; expected=passes; check=$(cat greeting.txt)" > "$NEIL_RUN/queue-reply"
+    neil retire --reason "delegated"
+    ;;
+  agent-2)
+    cat > "$NEIL_RUN/recruit-prompt"
+    neil retire --reason "prompt checked"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{"peerReview": false, "maxAgents": 2})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	parentPrompt := read(t, dir, "turns/agent-1/t1/prompt.md")
+	contains(t, parentPrompt, "Claim only the work you will do yourself", "do not create a claim for a unit you delegate", "self-contained recruit request")
+	recruitPrompt := read(t, dir, "turns/agent-2/t1/prompt.md")
+	contains(t, recruitPrompt,
+		"Delegated task from agent-1",
+		"Verify greeting behavior; files=greeting.txt",
+		"This delegated task is yours to own",
+		"publish your own claim on the shared board",
+		"Do not wait for the requester to answer",
 	)
 }
 

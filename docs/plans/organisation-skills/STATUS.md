@@ -33,7 +33,7 @@ Senast uppdaterad: 2026-12-24.
 | Överflödiga auto-reviewers och synliga reviewer-utfall | Klar | PR #14 + uppföljning i 04 (aktiva peers prioriteras, reviewer avbryts vid resolved/superseded, rätt Working on-rad) | – |
 | Teamstorlek: förstå och jämföra 4 vs 7 agenter | Planerad | [04-teamoptimering.md](04-teamoptimering.md) | Mätningar och beslutslogg |
 | Ökad arbetsdelning inspirerad av Agensh | Planerad | [04-teamoptimering.md](04-teamoptimering.md) avsnitt 1–4 | Promptdelning, work items, semantisk claim-kontroll m.m. |
-| Rekryterade agenters claims och beroenden | Planerad | [04-teamoptimering.md](04-teamoptimering.md) avsnitt 5 | Självständiga uppdrag, utföraren äger claim, färre väntetider/dubbelgranskning |
+| Rekryterade agenters claims och beroenden | Delvis | [04-teamoptimering.md](04-teamoptimering.md) avsnitt 5 | Klart: självständiga uppdrag och utföraren äger claim i prompten. Kvar: mät väntetider/beroenden och undvik dubbelgranskning av vanliga rekryterade granskare |
 
 ## Rutin
 
