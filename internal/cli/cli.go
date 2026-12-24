@@ -56,7 +56,11 @@ Peer review and merge:
   neil review show <id>
   neil review approve <id> [--note <text>]
   neil review changes <id> --note <text>
-  neil merge <branch>`
+  neil merge <branch>
+
+Specialist test reporting:
+  neil test report --suite <name> --status <passed|failed|error|skipped> [--summary <text>] [--artifact <path>]
+  neil test list`
 
 const RecruitUsage = `Usage: neil recruit <task>
        neil recruit --status
@@ -203,6 +207,8 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		return "retired " + w.account, nil
 	case "review":
 		return w.review(args)
+	case "test":
+		return w.test(args)
 	case "merge":
 		if err := w.assertActive(); err != nil {
 			return "", err
