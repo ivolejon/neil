@@ -254,7 +254,7 @@ Liveness skills are off by default. To enable one, add a named entry to `skills`
 | `silence_watchdog` | A running turn with no recent output or agent activity. | 5 s | 120 s silent | 3 per agent |
 | `progress_digest` | A summary of claims, merges, active agents, and risks. It does not wake agents or alter scheduling. | 60 s | — | 20 per run |
 
-`intervalSeconds` and `thresholdSeconds` accept fractional seconds down to 0.001 for periodic skills; set `thresholdSeconds` only for `deadline` and the watchdogs. `publish_nudge` is event-driven and does not take a positive interval. `cooldownSeconds` defaults to 60 seconds and, like the other liveness durations, can be at most 86400 seconds. `maxActions` (1–1000000) is a per-skill cap in addition to the global action budget; agent-specific skills track it independently for each agent. Cooldowns also apply independently to each agent and skill.
+Liveness skills have fixed triggers; per-skill `events` filters are not supported. `intervalSeconds` and `thresholdSeconds` accept fractional seconds down to 0.001 for periodic skills; set `thresholdSeconds` only for `deadline` and the watchdogs. `publish_nudge` runs on turn completion and does not take a positive interval. `cooldownSeconds` defaults to 60 seconds and, like the other liveness durations, can be at most 86400 seconds. `maxActions` (1–1000000) is a per-skill cap in addition to the global action budget; agent-specific skills track it independently for each agent. Cooldowns also apply independently to each agent and skill.
 
 Reminders and digests are recorded on the board and visible in the dashboard. The idle reminder uses normal review/wake scheduling for the addressed agent; it does not bypass eligibility, turn limits, or agent permissions.
 

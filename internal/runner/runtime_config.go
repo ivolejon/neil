@@ -283,6 +283,9 @@ func parseSkillTiming(obj map[string]any, path string, entry *skillConfig) error
 	prefix := path + "."
 	minInterval, maxInterval := 0.0, 86400.0
 	if isLiveness {
+		if obj["events"] != nil {
+			return fmt.Errorf("%sevents cannot override liveness skill triggers", prefix)
+		}
 		if defaults.interval > 0 {
 			minInterval = 0.001
 		} else {

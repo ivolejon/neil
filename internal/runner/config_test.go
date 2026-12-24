@@ -256,6 +256,7 @@ func TestRuntimeConfigValidation(t *testing.T) {
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","events":["nope"]}]}`, "invalid event kind"},
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","intervalSeconds":-1}]}`, "intervalSeconds must be a number"},
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"deadline"},{"name":"b","builtin":"deadline"}]}`, "builtin \"deadline\" is duplicated"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"publish_nudge","events":["turn"]}]}`, "events cannot override liveness skill triggers"},
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"progress_digest","intervalSeconds":0}]}`, "intervalSeconds must be a number"},
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"publish_nudge","intervalSeconds":1}]}`, "intervalSeconds must be a number"},
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"idle_watchdog","thresholdSeconds":0}]}`, "thresholdSeconds must be a number"},
