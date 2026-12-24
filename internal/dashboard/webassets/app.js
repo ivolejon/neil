@@ -262,6 +262,25 @@ function syncChildren(parent, children) {
   }
 }
 
+function workingOnText(events, reviewer) {
+  let claim = '';
+  let claimTime = -Infinity;
+  for (const event of events) {
+    if (event.kind !== 'board' || event.label !== 'CLAIM' || !event.text) continue;
+    const time = Number.isFinite(event.time) ? event.time : -Infinity;
+    if (time >= claimTime) {
+      claimTime = time;
+      claim = event.text.replace(/^CLAIM(?:\s+|:\s*)/i, '').trim();
+    }
+  }
+  if (claim) {
+    const chars = Array.from(claim);
+    return chars.length > 120 ? `${chars.slice(0, 119).join('')}…` : claim;
+  }
+  if (reviewer) return `Reviewing ${reviewer.requestId}`;
+  return 'no claim recorded';
+}
+
 function makeLane(slot) {
   const row = node('div', 'lane');
   row.style.setProperty('--agent', agentColor(slot));
@@ -331,7 +350,9 @@ function renderLanes(identities, turns, events) {
     ].filter(Boolean);
     if (reviewer) summaryParts.push(`Reviewer ${reviewer.requestId}: ${reviewerOutcomeText(reviewer)}`);
     const summary = summaryParts.join(' · ');
-    desc.replaceChildren(title, node('span', 'lane-summary', summary));
+    const working = node('span', 'lane-working', `Working on: ${workingOnText(lane.events, reviewer)}`);
+    working.title = working.textContent;
+    desc.replaceChildren(title, working, node('span', 'lane-summary', summary));
     const bars = [];
     const entries = [];
     list.setAttribute('aria-label', `${label} turn intervals`);
