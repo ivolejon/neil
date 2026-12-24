@@ -47,3 +47,38 @@ I körning `neil-1582029466` auto-rekryterades agent 5–8 för R1–R4. Agent 5
 - Undersök när Neil bör ge befintliga agenter företräde, och kontrollera att uppdraget fortfarande är relevant innan en dedikerad reviewer startar. Utvärdera om pågående granskning av ett redan mergat eller ersatt head kan avslutas utan att förlora värdefull extra granskning av en ännu öppen ändring.
 - Gör det synligt i dashboarden att agenten är en dedikerad reviewer, vilken request den fick, och om den lämnade en review eller om uppdraget redan var löst när turen avslutades.
 - Täck kapplöpningen med ett schemaläggartest: en befintlig agent granskar medan en dedikerad reviewer köas eller arbetar. Mät onödiga turer och kostnad utan att sänka reviewkvaliteten.
+
+## Plan för senare: ökad arbetsdelning mellan agenter
+
+Del 4-körningen (`neil-1912112521`) och auto-reviewer-körningen visade att två agenter ofta delar arbetet i två spår och sedan inte rekryterar fler, trots ledig `maxAgents`-kapacitet. Det behöver inte vara fel, men vi vill kunna förstå och förbättra när arbetet faktiskt kan delas i fler oberoende enheter.
+
+### 1. Skärp prompten och beslutsloggen
+
+- Låt varje agent först skriva en **work inventory** på boarden: möjliga delar, berörda filer/moduler, beroenden och vad som kan göras parallellt.
+- Kräv att en agent som inte rekryterar uttryckligen motiverar varför, till exempel "inga oberoende enheter kvar; allt annat blockerar på X".
+- Förtydliga att mindre oberoende spår kan delegeras: tester för en separat modul, dokumentation, migrationssteg, undersökning av en bugg eller review av en annan branch.
+- Låt agenterna omvärdera efter varje avslutad enhet, inte bara på första turen, så att nya parallella spår upptäcks när koden har kartlagts.
+
+### 2. Strukturera arbetet på boarden
+
+- Inför en enkel work item-modell med id, område/filer, beroenden, ägare och status.
+- Låt `neil recruit --status` visa obemannade arbetsenheter och vilka som är blockerade av andra.
+- Låt en ledig agent plocka nästa oberoende enhet direkt och upptäck överlapp mot faktiska filer/moduler, inte bara mot liknande fritext.
+- Behåll principen att agenterna äger uppdelningen; Neil ska inte hitta på en central plan.
+
+### 3. Mät nyttan innan fler agenter blir standard
+
+- Jämför samma uppgift med olika teamstorlek och samma modell/checks.
+- Mät väggtid, väntetid på review, tokens/kostnad, konflikter/omarbete och antal onödiga reviews.
+- Skilj på arbete som var genuint oberoende och arbete som bara såg parallellt ut men blockerades av gränssnitt eller filer.
+
+### 4. Inspiration från Agensh att utvärdera
+
+Agensh löser delvis samma problem med en fast worker-pool och en återkommande claim-/issue-loop. Deras principer är värda att jämföra med Neils rekryteringsmodell innan vi bygger vidare:
+
+- **Dela prompten i generisk roll och uppgiftsspecifika delar.** Agensh har en gemensam samarbetsroll (lika agenter, board, meddelanden, Git/PR) och injicerar uppgiftens brief, krav, arbetscykel och leveransregler som separata delar; skills kan lägga till egna briefs. Neils nuvarande prompt är en stor text – överväg samma uppdelning så varje uppgift kan beskriva sin egen nedbrytningsloop.
+- **Gör arbetscykeln explicit och repeterad.** Agensh workers läser uppgiften/boarden/main, publicerar en `CLAIM`, implementerar, verifierar, pushar/öppnar PR och mergers, publicerar `PATCH_SUMMARY` och börjar om. En motsvarande tydlig loop i Neils prompt kan göra att agenter fortsätter leta nästa oberoende enhet i stället för att stanna efter första spåret.
+- **Låt claims referera till konkreta arbetsenheter.** I Agenshs projektexempel är Gitea issues backloggen: en worker öppnar ett issue om området saknas, claimar det som `#<n>`, och claims synkas till issue-assignees. För Neil kan det motsvara work items på boarden med id, filer/område, beroenden och status, så att `recruit --status` kan visa obemannade enheter i stället för bara fritext.
+- **Semantisk claim-kontroll.** Agenshs valfria `adaptive_n_agent` låter en one-shot checker-agent jämföra en ny claim mot tidigare accepterade claims med verdict `none`/`marginal`/`large`/`complete`; vid stor överlapp avslutas den nya workern utan ersättare, medan den gamla claimen fortsätter gälla även om dess författare lämnat. Neil har i dag textlikhet; en opt-in semantisk kontroll kan komplettera den, men får inte stoppa legitima kompletterande undersökningar.
+- **Skilj på teamstorlek och arbetsfördelning.** Agensh väljer workerantal i körningskonfigurationen och håller alla sysselsatta med en ständigt tillgänglig backlogg/claim-loop; `adaptive_n_agent` kan krympa teamet men rekryterar inte fler. Neil rekryterar i stället på begäran. Utvärdera båda modellerna: fast team med arbetskö kan vara enklare för stora uppgifter, medan Neils dynamiska rekrytering kan vara bättre när arbetet växer under körningen.
+- **Idle- och koordinationssignaler.** Agensh skickar direkta meddelanden och board-inlägg mitt i en pågående tur för snabba kollisioner, och en idle watchdog påminner worker om att läsa om kraven och leta gap i `main`. Se om Neils wake-, meddelande- och liveness-signaler kan återanvändas för samma syfte.
