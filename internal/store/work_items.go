@@ -29,6 +29,8 @@ type WorkItem struct {
 	CreatedBy string   `json:"createdBy"`
 	CreatedAt string   `json:"createdAt"`
 	UpdatedAt string   `json:"updatedAt"`
+	ClaimedAt string   `json:"claimedAt,omitempty"`
+	DoneAt    string   `json:"doneAt,omitempty"`
 }
 
 func readWorkItemRecords(dir string) ([]WorkItem, error) {
@@ -270,7 +272,8 @@ func ClaimWorkItem(dir string, actor Actor, id string) (WorkItem, error) {
 				}
 			}
 			claimed = item
-			claimed.Owner, claimed.Status, claimed.UpdatedAt = actor.ID, WorkItemClaimed, timestamp(time.Now())
+			now := timestamp(time.Now())
+			claimed.Owner, claimed.Status, claimed.UpdatedAt, claimed.ClaimedAt = actor.ID, WorkItemClaimed, now, now
 			return appendWorkItem(dir, claimed)
 		})
 	})
@@ -306,7 +309,8 @@ func CompleteWorkItem(dir string, actor Actor, id string) (WorkItem, error) {
 					return fmt.Errorf("work item %s is not claimed by %s", id, actor.ID)
 				}
 				done = item
-				done.Status, done.UpdatedAt = WorkItemDone, timestamp(time.Now())
+				now := timestamp(time.Now())
+				done.Status, done.UpdatedAt, done.DoneAt = WorkItemDone, now, now
 				return appendWorkItem(dir, done)
 			}
 			return fmt.Errorf("unknown work item %q", id)
