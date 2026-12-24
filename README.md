@@ -155,7 +155,7 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | `checks` | Shell command run against the proposed merge in the integration checkout. |
 | `agent` | Command and arguments for the agent CLI. Neil substitutes an argument that is exactly `{prompt}`, or sends the prompt on stdin if no such argument exists. |
 | `output` | Optional branch and patch settings. Omit for a local `chore/{runId}` branch and no patch. |
-| `skills` | Optional list of Go-loop skills: `name`, one of `command` or `builtin: "log"`, optional `events`, `intervalSeconds`, `timeoutSeconds`, `maxOutputBytes`. Absent or empty disables the skill loop. |
+| `skills` | Optional list of Go-loop skills: `name` and one of `command` or `builtin`. Supports [opt-in liveness skills](#liveness-and-progress). If both `skills` and `hooks` are absent or empty, the skill loop stays disabled. |
 | `hooks` | Optional list of external hooks: `name`, `command`, optional `events`, `timeoutSeconds`, `maxOutputBytes`. Each hook receives event JSON on stdin and returns JSON Lines actions on stdout. |
 | `budget` | Optional skill-loop limits (`maxSkillCycles`, `maxHookRuns`, `maxActions`, `maxOutputBytes`, `timeoutSeconds`) and usage limits (`maxTokens`, `maxCostUsd`, `warnAtPercent`). |
 | `wake` | Optional skill-loop wake settings: `tickerSeconds` and event namespace/type filters in `events`. |
@@ -202,12 +202,12 @@ The skill loop is strictly opt-in and starts only when `skills` or `hooks` is no
 }
 ```
 
-- `skills[]`: `name` is required and unique; each entry sets exactly one of `command` (nonempty string array) or `builtin: "log"`. Optional `events` filters by event kind (`run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`; empty means all), `intervalSeconds` adds a periodic tick (default 0, disabled), and `timeoutSeconds`/`maxOutputBytes` override the budget defaults.
+- `skills[]`: `name` is required and unique; each entry sets exactly one of `command` (nonempty string array) or `builtin` (`log` or one of the liveness names below). Optional `events` filters by event kind (`run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`; empty means all), `intervalSeconds` adds a periodic tick (default 0 for `command` and `log`), and `timeoutSeconds`/`maxOutputBytes` override the budget defaults for commands.
 - `hooks[]`: `name` is required and unique, `command` is required, and `events`, `timeoutSeconds`, `maxOutputBytes` are optional. Hooks and skills run as `skill:<name>` actors; the runner owns applying their returned actions, so a hook cannot write the shared logs directly.
 - `budget`: bounds skill-loop cycles, hook executions, applied actions, hook output bytes, and default hook/skill timeouts. Exhausting a skill-loop budget logs the refusal and continues the run. The same block also accepts run usage limits `maxTokens`, `maxCostUsd`, and `warnAtPercent`; see [Usage and budget](#usage-and-budget).
 - `wake`: `tickerSeconds` controls how often the loop scans for new events (default 0.25); `events` restricts which event kinds wake it (empty means all).
 
-When a hook or skill fires, it receives one JSON object on stdin. `tick` is true for periodic/interval runs and false for event-driven wake-ups; `events` contains the new matching records:
+When a hook or command-based skill fires, it receives one JSON object on stdin. `tick` is true for periodic/interval runs and false for event-driven wake-ups; `events` contains the new matching records:
 
 ```json
 {"hook":"audit","actor":{"kind":"skill","id":"skill:audit"},"tick":false,"events":[{"seq":5,"at":"2026-02-01T10:00:06.000Z","actor":{"kind":"agent","id":"agent-1"},"type":"board.note","payload":{"label":"G3","noteType":"FACT"}}]}
@@ -230,6 +230,33 @@ Example action output from a hook that wants to add a board note and report a di
 {"action":"board_note","noteType":"OBSERVED","text":"hook checked the board"}
 {"action":"log","level":"info","message":"audit hook completed"}
 ```
+
+### Liveness and progress
+
+Liveness skills are off by default. To enable one, add a named entry to `skills`; to disable it for a run, omit that entry. Each liveness builtin may appear once per run. For example:
+
+```json
+{
+  "agent": ["pi", "--print", "--no-session", "--no-approve", "--", "{prompt}"],
+  "skills": [
+    { "name": "deadline", "builtin": "deadline" },
+    { "name": "quiet", "builtin": "silence_watchdog", "thresholdSeconds": 90, "cooldownSeconds": 120, "maxActions": 2 },
+    { "name": "progress", "builtin": "progress_digest", "intervalSeconds": 120 }
+  ]
+}
+```
+
+| Builtin | What it reports | Default interval | Default threshold | Default action cap |
+| --- | --- | --- | --- | --- |
+| `deadline` | One board reminder before the run timeout. | 1 s | 60 s remaining | 1 per run |
+| `publish_nudge` | A completed turn without a board note from its agent. | On turn completion | — | 3 per agent |
+| `idle_watchdog` | An idle agent that still has an unresolved claim or an eligible review. | 5 s | 120 s idle | 3 per agent |
+| `silence_watchdog` | A running turn with no recent output or agent activity. | 5 s | 120 s silent | 3 per agent |
+| `progress_digest` | A summary of claims, merges, active agents, and risks. It does not wake agents or alter scheduling. | 60 s | — | 20 per run |
+
+Liveness skills have fixed triggers: they ignore `wake.events` and do not accept per-skill `events` filters. `intervalSeconds` and `thresholdSeconds` accept fractional seconds down to 0.001 for periodic skills; set `thresholdSeconds` only for `deadline` and the watchdogs. `publish_nudge` runs on turn completion and does not take a positive interval. `cooldownSeconds` defaults to 60 seconds and, like the other liveness durations, can be at most 86400 seconds. `maxActions` (1–1000000) is a per-skill cap in addition to the global action budget; agent-specific skills track it independently for each agent. Cooldowns also apply independently to each agent and skill.
+
+Reminders and digests are recorded on the board and visible in the dashboard. The idle reminder uses normal review/wake scheduling for the addressed agent; it does not bypass eligibility, turn limits, or agent permissions.
 
 ### Usage and budget
 
