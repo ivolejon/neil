@@ -33,10 +33,17 @@ type skillConfig struct {
 	Command        []string
 	Builtin        string
 	Timeout        time.Duration
+	TimeoutSet     bool
 	MaxOutputBytes int
 	Threshold      time.Duration
 	Cooldown       time.Duration
 	MaxActions     int
+	// Tester builtin options. MaxTurns/JudgeTurns bound each specialist
+	// agent's own turn budget; TurnTimeout bounds one specialist turn.
+	MaxTurns    int
+	Judge       bool
+	JudgeTurns  int
+	TurnTimeout time.Duration
 }
 
 type livenessDefaults struct {
@@ -188,6 +195,7 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 
 	seen := make(map[string]bool)
 	seenLiveness := make(map[string]bool)
+	seenTester := false
 	if v, present := fields["skills"]; present && v != nil {
 		entries, ok := v.([]any)
 		if !ok {
@@ -202,7 +210,8 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 			for key := range obj {
 				switch key {
 				case "name", "events", "intervalSeconds", "command", "builtin", "timeoutSeconds", "maxOutputBytes",
-					"thresholdSeconds", "cooldownSeconds", "maxActions":
+					"thresholdSeconds", "cooldownSeconds", "maxActions",
+					"maxTurns", "judge", "judgeTurns", "turnTimeoutSeconds":
 				default:
 					return skills, hooks, budget, wake, fmt.Errorf("unsupported field %s.%s", path, key)
 				}
@@ -216,6 +225,12 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 					return skills, hooks, budget, wake, fmt.Errorf("%s.builtin %q is duplicated", path, entry.Builtin)
 				}
 				seenLiveness[entry.Builtin] = true
+			}
+			if entry.Builtin == "tester" {
+				if seenTester {
+					return skills, hooks, budget, wake, fmt.Errorf("%s.builtin %q is duplicated", path, entry.Builtin)
+				}
+				seenTester = true
 			}
 			skills.Entries = append(skills.Entries, entry)
 		}
@@ -288,8 +303,8 @@ func parseSkillEntry(obj map[string]any, path string, budget budgetConfig, seen 
 		}
 	case hasBuiltin:
 		entry.Builtin, _ = obj["builtin"].(string)
-		if _, isLiveness := livenessBuiltins[entry.Builtin]; !isLiveness && entry.Builtin != "log" {
-			return entry, fmt.Errorf("%s.builtin must be log, deadline, publish_nudge, idle_watchdog, silence_watchdog, or progress_digest", path)
+		if _, isLiveness := livenessBuiltins[entry.Builtin]; !isLiveness && entry.Builtin != "log" && entry.Builtin != "tester" {
+			return entry, fmt.Errorf("%s.builtin must be log, tester, deadline, publish_nudge, idle_watchdog, silence_watchdog, or progress_digest", path)
 		}
 	default:
 		return entry, fmt.Errorf("%s requires command or builtin", path)
@@ -297,8 +312,44 @@ func parseSkillEntry(obj map[string]any, path string, budget budgetConfig, seen 
 	if err := parseSkillTiming(obj, path, &entry); err != nil {
 		return entry, err
 	}
+	entry.TimeoutSet = obj["timeoutSeconds"] != nil
 	if entry.Timeout, err = runtimeSeconds(obj, "timeoutSeconds", entry.Timeout, 0.01, 3600, path+"."); err != nil {
 		return entry, err
+	}
+	if entry.Builtin == "tester" {
+		if entry.MaxTurns, err = runtimeInteger(obj, "maxTurns", 1, 1, 100, path+"."); err != nil {
+			return entry, err
+		}
+		if v := obj["judge"]; v != nil {
+			b, ok := v.(bool)
+			if !ok {
+				return entry, fmt.Errorf("%sjudge must be a boolean", path+".")
+			}
+			entry.Judge = b
+		}
+		entry.JudgeTurns = entry.MaxTurns
+		if obj["judgeTurns"] != nil {
+			if !entry.Judge {
+				return entry, fmt.Errorf("%sjudgeTurns requires judge: true", path+".")
+			}
+			if entry.JudgeTurns, err = runtimeInteger(obj, "judgeTurns", entry.JudgeTurns, 1, 100, path+"."); err != nil {
+				return entry, err
+			}
+		}
+		if entry.TurnTimeout, err = runtimeSeconds(obj, "turnTimeoutSeconds", 0, 0.01, 86400, path+"."); err != nil {
+			return entry, err
+		}
+		// A tester with neither an interval nor explicit events checks once at
+		// run start instead of silently never firing.
+		if entry.Interval == 0 && len(entry.Events) == 0 {
+			entry.Events = []string{"run.started"}
+		}
+	} else {
+		for _, key := range []string{"maxTurns", "judge", "judgeTurns", "turnTimeoutSeconds"} {
+			if obj[key] != nil {
+				return entry, fmt.Errorf("%s%s is only supported for the tester builtin", path+".", key)
+			}
+		}
 	}
 	if entry.MaxOutputBytes, err = runtimeInteger(obj, "maxOutputBytes", entry.MaxOutputBytes, 256, 16<<20, path+"."); err != nil {
 		return entry, err

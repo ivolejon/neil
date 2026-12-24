@@ -35,29 +35,33 @@ func (p *progress) log(format string, args ...any) {
 }
 
 type runRecord struct {
-	Repo           string              `json:"repo"`
-	Base           string              `json:"base"`
-	InitialAgents  int                 `json:"initialAgents"`
-	MaxAgents      int                 `json:"maxAgents"`
-	AgentLimitMode string              `json:"agentLimitMode"`
-	PeerReview     bool                `json:"peerReview"`
-	Checks         string              `json:"checks"`
-	ClaimTTL       int                 `json:"claimTtlSeconds"`
-	Status         string              `json:"status"`
-	StartedAt      string              `json:"startedAt"`
-	Main           string              `json:"main,omitempty"`
-	OutputVersion  int                 `json:"outputVersion"`
-	ResultBranch   string              `json:"resultBranch,omitempty"`
-	PatchPath      string              `json:"patchPath,omitempty"`
-	PullRequestURL string              `json:"pullRequestUrl,omitempty"`
-	AgentsUsed     int                 `json:"agentsUsed"`
-	Turns          int                 `json:"turns"`
-	TurnsByAgent   map[string]int      `json:"turnsByAgent"`
-	StopReason     string              `json:"stopReason,omitempty"`
-	Usage          *store.UsageSummary `json:"usage,omitempty"`
-	Budget         *budgetRunSummary   `json:"budget,omitempty"`
-	Error          string              `json:"error,omitempty"`
-	FinishedAt     string              `json:"finishedAt,omitempty"`
+	Repo              string              `json:"repo"`
+	Base              string              `json:"base"`
+	InitialAgents     int                 `json:"initialAgents"`
+	MaxAgents         int                 `json:"maxAgents"`
+	AgentLimitMode    string              `json:"agentLimitMode"`
+	PeerReview        bool                `json:"peerReview"`
+	Checks            string              `json:"checks"`
+	ClaimTTL          int                 `json:"claimTtlSeconds"`
+	Status            string              `json:"status"`
+	StartedAt         string              `json:"startedAt"`
+	Main              string              `json:"main,omitempty"`
+	OutputVersion     int                 `json:"outputVersion"`
+	ResultBranch      string              `json:"resultBranch,omitempty"`
+	PatchPath         string              `json:"patchPath,omitempty"`
+	PullRequestURL    string              `json:"pullRequestUrl,omitempty"`
+	AgentsUsed        int                 `json:"agentsUsed"`
+	Turns             int                 `json:"turns"`
+	TurnsByAgent      map[string]int      `json:"turnsByAgent"`
+	SkillAgents       int                 `json:"skillAgents,omitempty"`
+	SkillAgentsUsed   int                 `json:"skillAgentsUsed,omitempty"`
+	SkillTurns        int                 `json:"skillTurns,omitempty"`
+	SkillTurnsByAgent map[string]int      `json:"skillTurnsByAgent,omitempty"`
+	StopReason        string              `json:"stopReason,omitempty"`
+	Usage             *store.UsageSummary `json:"usage,omitempty"`
+	Budget            *budgetRunSummary   `json:"budget,omitempty"`
+	Error             string              `json:"error,omitempty"`
+	FinishedAt        string              `json:"finishedAt,omitempty"`
 }
 
 type budgetRunSummary struct {
@@ -128,6 +132,7 @@ type roster struct {
 	requestsHandled      int
 	turns                *turnRegistry
 	budget               *budgetPolicy
+	ids                  *agentAllocator
 	reviewDispatched     map[string]bool
 	autoReviewerBranches map[string]bool
 	reviewPendingSince   map[string]time.Time
@@ -157,7 +162,12 @@ func (r *roster) onboard(ctx context.Context, dir, team string, request *store.R
 }
 
 func (r *roster) onboardWithOptions(ctx context.Context, dir, team string, request *store.RecruitRequest, opts store.OnboardOptions) (*agentState, error) {
-	id := fmt.Sprintf("agent-%d", len(r.agents)+1)
+	id := ""
+	if r.ids != nil {
+		id = r.ids.nextID()
+	} else {
+		id = fmt.Sprintf("agent-%d", len(r.agents)+1)
+	}
 	cwd := filepath.Join(dir, "agents", id, "checkout")
 	if err := os.MkdirAll(filepath.Dir(cwd), 0700); err != nil {
 		return nil, err
@@ -1104,6 +1114,12 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 		PeerReview: c.PeerReview, Checks: c.Checks, ClaimTTL: c.ClaimTTL,
 		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int), OutputVersion: 1,
 	}
+	for _, entry := range c.Skills.Entries {
+		if entry.Builtin == "tester" {
+			record.SkillAgents = c.SkillAgents
+			break
+		}
+	}
 	if err := writeJSON(runFile, record); err != nil {
 		return err
 	}
@@ -1150,7 +1166,8 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 		return err
 	}
 	limits := store.BudgetLimits{MaxTokens: c.Budget.MaxTokens, MaxCostUSD: c.Budget.MaxCostUSD, WarnAtPercent: c.Budget.WarnAtPercent}
-	team := roster{turns: newTurnRegistry(), budget: newBudgetPolicy(limits)}
+	ids := newAgentAllocator()
+	team := roster{turns: newTurnRegistry(), budget: newBudgetPolicy(limits), ids: ids}
 	var runErr error
 	for range c.InitialAgents {
 		if _, runErr = team.onboard(ctx, dir, paths.TeamGit, nil); runErr != nil {
@@ -1163,7 +1180,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if runErr == nil && c.skillsEnabled() {
 		skillCtx, cancel := context.WithCancel(ctx)
 		skillCancel = cancel
-		rt = newSkillRuntime(c, dir, repo, &p, team.turns)
+		rt = newSkillRuntime(ctx, c, dir, repo, task, paths.TeamGit, paths.Bin, &p, team.turns, team.budget, ids)
 		rt.deadline, _ = ctx.Deadline()
 		skillWG.Add(1)
 		go func() {
@@ -1177,10 +1194,26 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if skillCancel != nil {
 		skillCancel()
 		skillWG.Wait()
-		// The loop goroutine has stopped; drain pending event-driven hooks
-		// synchronously so end-of-round events are not lost.
-		rt.finalDrain(ctx)
-		rt.flushPublication()
+		if rt != nil {
+			if runErr != nil || ctx.Err() != nil {
+				rt.cancelSpecialists()
+			}
+			rt.waitSpecialists(ctx)
+			rt.cancelSpecialists()
+			// The loop goroutine has stopped and in-flight specialists have
+			// finished; drain pending event-driven hooks synchronously so
+			// end-of-round events are not lost.
+			rt.finalDrain(ctx)
+			rt.flushPublication()
+		}
+	}
+	if rt != nil {
+		if used, turns, byAgent := rt.specialistStats(); used > 0 || turns > 0 {
+			record.SkillAgents = c.SkillAgents
+			record.SkillAgentsUsed = used
+			record.SkillTurns = turns
+			record.SkillTurnsByAgent = byAgent
+		}
 	}
 	if runErr == nil {
 		runErr = context.Cause(ctx)
