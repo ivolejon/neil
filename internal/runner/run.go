@@ -119,6 +119,7 @@ type agentState struct {
 	running    bool
 	request    *store.RecruitRequest
 	review     *reviewAssignment
+	notice     *reviewAssignment
 	reviewOnly bool
 }
 
@@ -295,6 +296,11 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 // recorded successfully. An exhausted turn budget or a completed dedicated
 // review assignment is retired immediately so capacity is freed safely.
 func finishTurn(p *progress, c config, a *agentState, dir string) error {
+	if a.reviewOnly && a.review != nil {
+		if err := ensureReviewerFinalOutcome(p, dir, a); err != nil {
+			return err
+		}
+	}
 	identity, err := store.GetIdentity(dir, a.id)
 	if err != nil {
 		return fmt.Errorf("read identity for %s: %w", a.id, err)
@@ -345,10 +351,15 @@ const (
 	autoReviewerBusyGrace = time.Second
 )
 
+type reviewerSkip struct {
+	reason string
+}
+
 type turnOutcome struct {
 	agent    *agentState
 	turn     int
 	executed bool
+	skipped  *reviewerSkip
 	err      error
 }
 
@@ -376,6 +387,126 @@ func (r *roster) eligibleIdleReviewer(req integration.OpenRequest) *agentState {
 		}
 		return agent
 	}
+	return nil
+}
+
+func sameReviewAssignment(a *reviewAssignment, req integration.OpenRequest) bool {
+	return a != nil && a.RequestID == req.ID && a.Branch == req.Branch && a.Head == req.Head
+}
+
+// handlingReviewer reports whether an active agent is already working on this
+// exact request/head: either a scheduled notice dispatched to an ordinary
+// agent or a dedicated reviewer currently running its assigned turn.
+func (r *roster) handlingReviewer(req integration.OpenRequest) *agentState {
+	for _, agent := range r.agents {
+		if agent.retired || !agent.running {
+			continue
+		}
+		if agent.reviewOnly {
+			if sameReviewAssignment(agent.review, req) {
+				return agent
+			}
+			continue
+		}
+		if agent.id == req.AuthorAccount || (req.AuthorSlot != "" && agent.id == req.AuthorSlot) {
+			continue
+		}
+		if sameReviewAssignment(agent.notice, req) {
+			return agent
+		}
+	}
+	return nil
+}
+
+func reviewSkipText(reason string) string {
+	switch reason {
+	case "resolved":
+		return "review request is already resolved"
+	case "superseded":
+		return "review request was superseded by a newer head"
+	case "unavailable":
+		return "review request is unavailable"
+	default:
+		return "review request is no longer actionable"
+	}
+}
+
+func recordReviewerOutcome(p *progress, dir string, a *agentState, outcome, decision, reason string) error {
+	if a.review == nil {
+		return fmt.Errorf("auto-reviewer %s has no assigned review request", a.id)
+	}
+	existing, err := store.ReviewerOutcomeFor(dir, a.id)
+	if err != nil {
+		return fmt.Errorf("read reviewer outcome for %s: %w", a.id, err)
+	}
+	if existing != nil {
+		return nil
+	}
+	record := store.ReviewerOutcome{
+		Agent: a.id, RequestID: a.review.RequestID, Branch: a.review.Branch, Head: a.review.Head,
+		Outcome: outcome, Decision: decision, Reason: reason,
+	}
+	if err := store.AppendReviewerOutcome(dir, record); err != nil {
+		return fmt.Errorf("record reviewer outcome for %s: %w", a.id, err)
+	}
+	payload := map[string]any{
+		"agent": a.id, "requestId": a.review.RequestID, "branch": a.review.Branch,
+		"head": a.review.Head, "outcome": outcome,
+	}
+	if decision != "" {
+		payload["decision"] = decision
+	}
+	if reason != "" {
+		payload["reason"] = reason
+	}
+	if _, err := store.AppendEvent(dir, store.SystemActor(), "review.auto_outcome", payload); err != nil {
+		return fmt.Errorf("record reviewer outcome event for %s: %w", a.id, err)
+	}
+	if outcome == "skipped" {
+		p.log("Auto-reviewer %s skipped %s branch=%s head=%s: %s\n", a.id, a.review.RequestID, a.review.Branch, a.review.Head, reviewSkipText(reason))
+	} else {
+		p.log("Auto-reviewer %s submitted %s for %s branch=%s head=%s\n", a.id, decision, a.review.RequestID, a.review.Branch, a.review.Head)
+	}
+	return nil
+}
+
+func ensureReviewerFinalOutcome(p *progress, dir string, a *agentState) error {
+	existing, err := store.ReviewerOutcomeFor(dir, a.id)
+	if err != nil {
+		return fmt.Errorf("read reviewer outcome for %s: %w", a.id, err)
+	}
+	if existing != nil {
+		return nil
+	}
+	actionable, reason, err := integration.RequestActionable(dir, a.cwd, a.review.RequestID, a.review.Branch, a.review.Head)
+	if err != nil {
+		return fmt.Errorf("check assignment for dedicated reviewer %s: %w", a.id, err)
+	}
+	if actionable {
+		reason = "unavailable"
+	}
+	return recordReviewerOutcome(p, dir, a, "skipped", "", reason)
+}
+
+// retireSkippedReviewer records why a dedicated reviewer never started its
+// turn and retires its identity without running an adapter or touching code.
+func (r *roster) retireSkippedReviewer(p *progress, dir string, a *agentState, reason string) error {
+	if a.review == nil {
+		return fmt.Errorf("auto-reviewer %s has no assigned review request", a.id)
+	}
+	if err := recordReviewerOutcome(p, dir, a, "skipped", "", reason); err != nil {
+		return err
+	}
+	identity, err := store.GetIdentity(dir, a.id)
+	if err != nil {
+		return fmt.Errorf("read identity for %s: %w", a.id, err)
+	}
+	if identity != nil && identity.Status == "active" {
+		if _, _, err := store.RetireIdentity(dir, a.id, a.id, "Skipped dedicated review assignment: "+reviewSkipText(reason)); err != nil {
+			return fmt.Errorf("retire skipped dedicated reviewer %s: %w", a.id, err)
+		}
+	}
+	a.retired = true
 	return nil
 }
 
@@ -472,11 +603,13 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 
 	startTurn := func(agent *agentState, notice *reviewAssignment) {
 		agent.running = true
+		agent.notice = notice
 		running++
 		turn := agent.turns + 1
 		request := agent.request
 		review := agent.review
 		id, cwd := agent.id, agent.cwd
+		reviewOnly := agent.reviewOnly
 		delay := time.Duration(0)
 		now := time.Now()
 		if now.Before(nextLaunch) {
@@ -486,6 +619,18 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		go func() {
 			executed := false
 			err := wait(ctx, delay)
+			if err == nil && reviewOnly && review != nil {
+				// Re-check right before a dedicated reviewer starts its turn; a
+				// peer may have resolved or superseded the request while it was
+				// queued or staggered. Skip without running an adapter.
+				actionable, reason, checkErr := integration.RequestActionable(dir, cwd, review.RequestID, review.Branch, review.Head)
+				if checkErr != nil {
+					err = fmt.Errorf("check auto-reviewer assignment for %s: %w", id, checkErr)
+				} else if !actionable {
+					outcomes <- turnOutcome{agent: agent, turn: turn, skipped: &reviewerSkip{reason: reason}}
+					return
+				}
+			}
 			if err == nil {
 				executed, err = executeTurn(ctx, p, c, id, cwd, turn, request, review, notice, dir, team, bin, task, r.turns, r.budget)
 			}
@@ -544,6 +689,10 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				if r.reviewDispatched[key] {
 					continue
 				}
+				if handler := r.handlingReviewer(req); handler != nil {
+					delete(r.reviewPendingSince, key)
+					continue
+				}
 				if idle := r.eligibleIdleReviewer(req); idle != nil {
 					delete(r.reviewPendingSince, key)
 					if c.wakeIdleEnabled() {
@@ -567,6 +716,24 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 					}
 					if ready {
 						delete(r.reviewPendingSince, key)
+						actionable, reason, checkErr := integration.RequestState(dir, req.ID, req.Branch, req.Head)
+						if checkErr != nil {
+							failureErr = errors.Join(failureErr, fmt.Errorf("check review request %s: %w", req.ID, checkErr))
+							continue
+						}
+						if actionable {
+							head, headErr := integration.LocalHead(team, req.Branch)
+							if headErr != nil {
+								actionable, reason = false, "unavailable"
+							} else if head != req.Head {
+								actionable, reason = false, "superseded"
+							}
+						}
+						if !actionable {
+							r.reviewDispatched[key] = true
+							p.log("Review scheduler: %s branch=%s head=%s no longer actionable (%s); not recruiting\n", req.ID, req.Branch, req.Head, reason)
+							continue
+						}
 						r.autoReviewerBranches[req.Branch] = true
 						r.reviewDispatched[key] = true
 						if err := r.recruitAutoReviewer(ctx, p, c, dir, team, req, func(agent *agentState) {
@@ -630,10 +797,15 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		case out := <-outcomes:
 			running--
 			out.agent.running = false
+			out.agent.notice = nil
 			if out.executed {
 				out.agent.turns = out.turn
 			}
-			if out.err == nil {
+			if out.skipped != nil {
+				if err := r.retireSkippedReviewer(p, dir, out.agent, out.skipped.reason); err != nil {
+					failureErr = errors.Join(failureErr, err)
+				}
+			} else if out.err == nil {
 				if err := finishTurn(p, c, out.agent, dir); err != nil {
 					failureErr = errors.Join(failureErr, err)
 				}

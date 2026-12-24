@@ -236,6 +236,14 @@ func TestAutoReviewerMayOnlyAnswerAssignedRequestAndHead(t *testing.T) {
 	// The assignment allows exactly this request at this head.
 	result, err = Respond(runDir, worker, "agent-9", "agent-9", "R1", "approve", "verified assigned head")
 	containsResult(t, result, err, "approved R1")
+	outcomes, err := store.ReadReviewerOutcomes(runDir)
+	if err != nil || len(outcomes) != 1 || outcomes[0].Agent != "agent-9" || outcomes[0].RequestID != "R1" ||
+		outcomes[0].Outcome != "submitted" || outcomes[0].Decision != "approve" || outcomes[0].Reason != "" {
+		t.Fatalf("auto reviewer outcome = %+v, %v", outcomes, err)
+	}
+	// A dedicated reviewer records one terminal outcome per assignment.
+	_, err = Respond(runDir, worker, "agent-9", "agent-9", "R1", "approve", "second decision")
+	containsError(t, err, "already recorded an outcome")
 
 	// A second branch/request cannot be reviewed by that dedicated reviewer.
 	head2 := commitFile(t, worker, "second.txt", "second\n")
@@ -246,6 +254,83 @@ func TestAutoReviewerMayOnlyAnswerAssignedRequestAndHead(t *testing.T) {
 	// The earlier head is superseded and can no longer be approved.
 	_, err = Respond(runDir, worker, "agent-9", "agent-9", "R1", "approve", "stale head")
 	containsError(t, err, "superseded")
+}
+
+func TestDedicatedReviewerCannotDuplicateDecisionForResolvedHead(t *testing.T) {
+	runDir, _, worker, _ := fixture(t)
+	result, err := Request(runDir, worker, "worker1", "worker1-g1", branch, "review")
+	containsResult(t, result, err, "requested R1")
+	req, ok := lookup(mustReadEvents(t, runDir), "request", "R1")
+	if !ok {
+		t.Fatal("R1 not found")
+	}
+	if err := store.AppendAutoReviewer(runDir, store.AutoReviewer{
+		Agent: "agent-9", RequestID: "R1", Branch: req.Branch, Head: req.Head,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err = Respond(runDir, worker, "worker2", "worker2-g1", "R1", "approve", "peer approved first")
+	containsResult(t, result, err, "approved R1")
+	_, err = Respond(runDir, worker, "agent-9", "agent-9", "R1", "approve", "duplicate policy")
+	containsError(t, err, "already resolved by worker2-g1")
+	events := mustReadEvents(t, runDir)
+	decisions := 0
+	for _, e := range events {
+		if e.Kind == "review" && e.RequestID == "R1" {
+			decisions++
+		}
+	}
+	if decisions != 1 {
+		t.Fatalf("dedicated reviewer added a duplicate decision: %+v", events)
+	}
+	if outcomes, err := store.ReadReviewerOutcomes(runDir); err != nil || len(outcomes) != 0 {
+		t.Fatalf("dedicated reviewer recorded an outcome after rejection: %+v, %v", outcomes, err)
+	}
+}
+
+func TestRequestActionabilityStates(t *testing.T) {
+	runDir, _, worker, _ := fixture(t)
+	result, err := Request(runDir, worker, "worker1", "worker1-g1", branch, "review me")
+	containsResult(t, result, err, "requested R1")
+	req, ok := lookup(mustReadEvents(t, runDir), "request", "R1")
+	if !ok {
+		t.Fatal("R1 not found")
+	}
+	if actionable, reason, err := RequestState(runDir, "R1", branch, req.Head); err != nil || !actionable || reason != "" {
+		t.Fatalf("open request state = %t %q %v", actionable, reason, err)
+	}
+	if actionable, reason, err := RequestActionable(runDir, worker, "R1", branch, req.Head); err != nil || !actionable || reason != "" {
+		t.Fatalf("open request with remote = %t %q %v", actionable, reason, err)
+	}
+	if actionable, reason, err := RequestActionable(runDir, worker, "R1", branch, "wrong-head"); err != nil || actionable || reason != "unavailable" {
+		t.Fatalf("mismatched assignment = %t %q %v", actionable, reason, err)
+	}
+
+	// A moved remote head without a new request supersedes the assignment.
+	moved := commitFile(t, worker, "moved.txt", "new head\n")
+	if actionable, reason, err := RequestActionable(runDir, worker, "R1", branch, req.Head); err != nil || actionable || reason != "superseded" {
+		t.Fatalf("moved head = %t %q %v (head %s)", actionable, reason, err, moved)
+	}
+	if actionable, reason, err := RequestState(runDir, "R1", branch, req.Head); err != nil || !actionable {
+		t.Fatalf("event-only state before new request = %t %q %v", actionable, reason, err)
+	}
+	result, err = Request(runDir, worker, "worker1", "worker1-g1", branch, "new head")
+	containsResult(t, result, err, "requested R2")
+	if actionable, reason, err := RequestState(runDir, "R1", branch, req.Head); err != nil || actionable || reason != "superseded" {
+		t.Fatalf("superseded request = %t %q %v", actionable, reason, err)
+	}
+	result, err = Respond(runDir, worker, "worker2", "worker2-g1", "R2", "approve", "ok")
+	containsResult(t, result, err, "approved R2")
+	req2, ok := lookup(mustReadEvents(t, runDir), "request", "R2")
+	if !ok {
+		t.Fatal("R2 not found")
+	}
+	if actionable, reason, err := RequestState(runDir, "R2", branch, req2.Head); err != nil || actionable || reason != "resolved" {
+		t.Fatalf("approved request = %t %q %v", actionable, reason, err)
+	}
+	if actionable, reason, err := RequestState(runDir, "R99", branch, req2.Head); err != nil || actionable || reason != "unavailable" {
+		t.Fatalf("unknown request = %t %q %v", actionable, reason, err)
+	}
 }
 
 func mustReadEvents(t *testing.T, runDir string) []event {

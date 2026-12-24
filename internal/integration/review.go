@@ -127,6 +127,7 @@ func Respond(runDir, cwd, slot, account, id, decision, note string) (string, err
 		return "", fmt.Errorf("requesting changes requires --note")
 	}
 	var req event
+	var dedicated *store.AutoReviewer
 	if err := store.WithLock(runDir, "reviews", func() error {
 		events, err := readEvents(runDir)
 		if err != nil {
@@ -146,6 +147,7 @@ func Respond(runDir, cwd, slot, account, id, decision, note string) (string, err
 		if reviewer, err := store.AutoReviewerFor(runDir, account); err != nil {
 			return err
 		} else if reviewer != nil {
+			dedicated = reviewer
 			if reviewer.RequestID != req.ID || reviewer.Branch != req.Branch || reviewer.Head != req.Head {
 				return fmt.Errorf("auto-recruited reviewer may only review assigned request %s for branch %s at head %s", reviewer.RequestID, reviewer.Branch, reviewer.Head)
 			}
@@ -153,6 +155,19 @@ func Respond(runDir, cwd, slot, account, id, decision, note string) (string, err
 				if later.Kind == "request" && later.Branch == req.Branch && later.Seq > req.Seq && later.Head != req.Head {
 					return fmt.Errorf("review request %s was superseded by %s", req.ID, later.ID)
 				}
+			}
+			for _, prior := range events {
+				if prior.Kind == "review" && prior.RequestID == req.ID && prior.Head == req.Head &&
+					(prior.Decision == "approve" || prior.Decision == "changes") && prior.ReviewerAccount != account {
+					return fmt.Errorf("review request %s at head %s is already resolved by %s", req.ID, req.Head, prior.ReviewerAccount)
+				}
+			}
+			existing, err := store.ReviewerOutcomeFor(runDir, account)
+			if err != nil {
+				return err
+			}
+			if existing != nil {
+				return fmt.Errorf("dedicated reviewer %s already recorded an outcome for %s", account, reviewer.RequestID)
 			}
 		}
 		head, err := remoteHead(cwd, req.Branch)
@@ -173,6 +188,20 @@ func Respond(runDir, cwd, slot, account, id, decision, note string) (string, err
 		return nil
 	}); err != nil {
 		return "", err
+	}
+	if dedicated != nil {
+		if err := store.AppendReviewerOutcome(runDir, store.ReviewerOutcome{
+			Agent: dedicated.Agent, RequestID: dedicated.RequestID, Branch: dedicated.Branch, Head: dedicated.Head,
+			Outcome: "submitted", Decision: decision,
+		}); err != nil {
+			return "", fmt.Errorf("record auto-reviewer outcome for %s: %w", dedicated.Agent, err)
+		}
+		if _, err := store.AppendEvent(runDir, store.SystemActor(), "review.auto_outcome", map[string]any{
+			"agent": dedicated.Agent, "requestId": dedicated.RequestID, "branch": dedicated.Branch,
+			"head": dedicated.Head, "outcome": "submitted", "decision": decision,
+		}); err != nil {
+			return "", fmt.Errorf("record auto-reviewer outcome event for %s: %w", dedicated.Agent, err)
+		}
 	}
 	prefix, result := "Changes requested", "changes requested "
 	if decision == "approve" {
@@ -276,6 +305,94 @@ func OpenRequests(runDir string) ([]OpenRequest, error) {
 		return nil, err
 	}
 	return open, nil
+}
+
+// RequestState checks the durable review log for one exact dedicated-reviewer
+// assignment. It returns an empty reason when the assignment is still
+// actionable, otherwise one of resolved, superseded or unavailable.
+func RequestState(runDir, requestID, branch, head string) (bool, string, error) {
+	var actionable bool
+	var reason string
+	err := store.WithLock(runDir, "reviews", func() error {
+		events, err := readEvents(runDir)
+		if err != nil {
+			return err
+		}
+		actionable, reason = requestState(events, requestID, branch, head)
+		return nil
+	})
+	return actionable, reason, err
+}
+
+func requestState(events []event, id, branch, head string) (bool, string) {
+	req, ok := lookup(events, "request", id)
+	if !ok || req.Branch != branch || req.Head != head {
+		return false, "unavailable"
+	}
+	latest := req
+	for _, e := range events {
+		if e.Kind == "request" && e.Branch == req.Branch && e.Seq > latest.Seq {
+			latest = e
+		}
+	}
+	for _, e := range events {
+		if e.Kind == "merged" && (e.RequestID == id || (e.Branch == branch && e.Head == head)) {
+			return false, "resolved"
+		}
+	}
+	for _, e := range events {
+		if e.Kind == "review" && e.Head == head && (e.Decision == "approve" || e.Decision == "changes") {
+			if e.RequestID == id || (latest.ID != req.ID && e.RequestID == latest.ID) {
+				return false, "resolved"
+			}
+		}
+	}
+	if latest.Seq > req.Seq && latest.Head != req.Head {
+		return false, "superseded"
+	}
+	return true, ""
+}
+
+// LocalHead reads a branch head from the local team repository without
+// modifying it. It lets the scheduler avoid recruiting when a branch moved
+// before its review request was recorded or processed.
+func LocalHead(cwd, branch string) (string, error) {
+	if branch == "" || strings.HasPrefix(branch, "-") {
+		return "", fmt.Errorf("branch name is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ref := "refs/heads/" + branch
+	if _, err := gitutil.Run(ctx, cwd, "check-ref-format", ref); err != nil {
+		return "", fmt.Errorf("invalid branch name %q: %w", branch, err)
+	}
+	output, err := gitutil.Run(ctx, cwd, "rev-parse", "--verify", ref)
+	if err != nil {
+		return "", fmt.Errorf("cannot read branch %s: %w", branch, err)
+	}
+	return strings.TrimSpace(output), nil
+}
+
+// RequestActionable combines the durable review log with the current remote
+// branch head. A branch that moved without a new request is superseded; a
+// missing branch or assignment is unavailable. Invalid local metadata returns
+// an error rather than silently retiring a reviewer.
+func RequestActionable(runDir, cwd, requestID, branch, head string) (bool, string, error) {
+	actionable, reason, err := RequestState(runDir, requestID, branch, head)
+	if err != nil || !actionable {
+		return actionable, reason, err
+	}
+	if cwd == "" {
+		return true, "", nil
+	}
+	remote, err := remoteHead(cwd, branch)
+	if err != nil {
+		return false, "unavailable", nil
+	}
+	if remote != head {
+		return false, "superseded", nil
+	}
+	return true, "", nil
 }
 
 func detectOpenRequests(events []event) []OpenRequest {

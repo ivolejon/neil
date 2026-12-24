@@ -387,3 +387,174 @@ func TestRecordedMessageDeliveriesAndAcksProjectExactTimes(t *testing.T) {
 		t.Errorf("receipt fields missing: %s (%v)", b, err)
 	}
 }
+
+func TestDedicatedReviewerSnapshotProjection(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "run.json", `{"base":"abc123","initialAgents":2,"maxAgents":8,"agentsUsed":7,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:20Z"}`)
+	publish(t, dir, "shared/identities.jsonl", `{"slot":"agent-1","account":"agent-1","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+{"slot":"agent-2","account":"agent-2","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+{"slot":"agent-3","account":"agent-3","createdAt":"2026-02-01T10:00:05Z","reviewOnly":true,"reviewRequestId":"R1","reviewBranch":"feat/a","reviewHead":"head-a","status":"retired","retiredAt":"2026-02-01T10:00:10Z"}
+{"slot":"agent-4","account":"agent-4","createdAt":"2026-02-01T10:00:06Z","reviewOnly":true,"status":"active"}
+{"slot":"agent-5","account":"agent-5","createdAt":"2026-02-01T10:00:07Z","reviewOnly":true,"status":"active"}
+{"slot":"agent-6","account":"agent-6","createdAt":"2026-02-01T10:00:08Z","reviewOnly":true,"status":"active"}
+{"slot":"agent-7","account":"agent-7","createdAt":"2026-02-01T10:00:09Z","reviewOnly":true,"status":"active"}
+`)
+	publish(t, dir, "shared/auto-reviewers.jsonl", `{"seq":1,"agent":"agent-3","requestId":"R1","branch":"feat/a","head":"head-a","createdAt":"2026-02-01T10:00:05Z"}
+{"seq":2,"agent":"agent-4","requestId":"R2","branch":"feat/b","head":"head-b","createdAt":"2026-02-01T10:00:06Z"}
+{"seq":3,"agent":"agent-5","requestId":"R3","branch":"feat/c","head":"head-c","createdAt":"2026-02-01T10:00:07Z"}
+{"seq":4,"agent":"agent-6","requestId":"R4","branch":"feat/d","head":"head-d","createdAt":"2026-02-01T10:00:08Z"}
+{"seq":5,"agent":"agent-7","requestId":"R5","branch":"feat/e","head":"head-e","createdAt":"2026-02-01T10:00:09Z"}
+`)
+	publish(t, dir, "shared/auto-reviewer-outcomes.jsonl", `{"seq":1,"agent":"agent-3","requestId":"R1","branch":"feat/a","head":"head-a","outcome":"submitted","decision":"approve","createdAt":"2026-02-01T10:00:10Z"}
+{"seq":2,"agent":"agent-4","requestId":"R2","branch":"feat/b","head":"head-b","outcome":"submitted","decision":"changes","createdAt":"2026-02-01T10:00:11Z"}
+{"seq":3,"agent":"agent-5","requestId":"R3","branch":"feat/c","head":"head-c","outcome":"skipped","reason":"resolved","createdAt":"2026-02-01T10:00:12Z"}
+{"seq":4,"agent":"agent-6","requestId":"R4","branch":"feat/d","head":"head-d","outcome":"skipped","reason":"superseded","createdAt":"2026-02-01T10:00:13Z"}
+{"seq":5,"agent":"agent-7","requestId":"R5","branch":"feat/e","head":"head-e","outcome":"skipped","reason":"unavailable","createdAt":"2026-02-01T10:00:14Z"}
+`)
+	publish(t, dir, "turns/agent-3/t1/prompt.md", "PRIVATE_REVIEWER_PROMPT")
+	publish(t, dir, "turns/agent-3/t1/stdout.txt", "PRIVATE_REVIEWER_STDOUT")
+	publish(t, dir, "shared/other-private.jsonl", `{"text":"PRIVATE_UNREAD_FILE"}`)
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Reviewers) != 5 {
+		t.Fatalf("reviewers: %+v", s.Reviewers)
+	}
+	want := []struct {
+		agent, request, branch, head, outcome, decision, reason string
+	}{
+		{"agent-3", "R1", "feat/a", "head-a", "submitted", "approve", ""},
+		{"agent-4", "R2", "feat/b", "head-b", "submitted", "changes", ""},
+		{"agent-5", "R3", "feat/c", "head-c", "skipped", "", "resolved"},
+		{"agent-6", "R4", "feat/d", "head-d", "skipped", "", "superseded"},
+		{"agent-7", "R5", "feat/e", "head-e", "skipped", "", "unavailable"},
+	}
+	for i, w := range want {
+		got := s.Reviewers[i]
+		if got.Agent != w.agent || got.RequestID != w.request || got.Branch != w.branch || got.Head != w.head ||
+			got.Outcome != w.outcome || got.Decision != w.decision || got.Reason != w.reason || got.RecordedAt == nil || got.AssignedAt.IsZero() {
+			t.Errorf("reviewer %d = %+v, want %+v", i, got, w)
+		}
+	}
+	var labels []string
+	for _, e := range s.Events {
+		if e.Kind != "reviewer" {
+			continue
+		}
+		labels = append(labels, e.Label)
+		if e.Slot != e.Account || e.Account == "" || !strings.Contains(e.Text, " · ") {
+			t.Errorf("unexpected reviewer event: %+v", e)
+		}
+	}
+	for _, label := range []string{
+		"Dedicated reviewer assigned", "Dedicated reviewer approved", "Dedicated reviewer requested changes",
+		"Dedicated reviewer skipped (resolved)", "Dedicated reviewer skipped (superseded)",
+		"Dedicated reviewer skipped (unavailable)",
+	} {
+		found := false
+		for _, got := range labels {
+			if got == label {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing reviewer event label %q in %v", label, labels)
+		}
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	for _, wantJSON := range []string{
+		`"reviewers":[`, `"agent":"agent-3"`, `"requestId":"R1"`, `"branch":"feat/a"`, `"head":"head-a"`,
+		`"outcome":"submitted"`, `"decision":"approve"`, `"reason":"resolved"`, `"reason":"superseded"`, `"reason":"unavailable"`,
+	} {
+		if !strings.Contains(text, wantJSON) {
+			t.Errorf("missing %s in %s", wantJSON, text)
+		}
+	}
+	if strings.Contains(text, "PRIVATE_") {
+		t.Errorf("dashboard snapshot exposed private artifact text: %s", text)
+	}
+}
+
+func TestDedicatedReviewerOutcomeDerivedFromReviewAndLegacyRuns(t *testing.T) {
+	t.Run("legacy run without reviewer metadata", func(t *testing.T) {
+		dir := t.TempDir()
+		publish(t, dir, "run.json", `{"base":"abc","workers":1,"finishedAt":"2026-02-01T11:00:00+01:00"}`)
+		s, err := runFiles(dir).snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Reviewers) != 0 {
+			t.Fatalf("legacy run got reviewers: %+v", s.Reviewers)
+		}
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), `"reviewers"`) {
+			t.Errorf("legacy snapshot unexpectedly includes reviewers: %s", b)
+		}
+	})
+	t.Run("review decision fills outcome for older auto-reviewer records", func(t *testing.T) {
+		dir := t.TempDir()
+		publish(t, dir, "run.json", `{"base":"abc","initialAgents":2,"maxAgents":4,"agentsUsed":4,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:20Z"}`)
+		publish(t, dir, "shared/identities.jsonl", `{"slot":"agent-1","account":"agent-1","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+{"slot":"agent-2","account":"agent-2","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+{"slot":"agent-3","account":"agent-3","createdAt":"2026-02-01T10:00:05Z","reviewOnly":true,"status":"retired","retiredAt":"2026-02-01T10:00:12Z"}
+{"slot":"agent-4","account":"agent-4","createdAt":"2026-02-01T10:00:06Z","reviewOnly":true,"status":"retired","retiredAt":"2026-02-01T10:00:13Z"}
+`)
+		publish(t, dir, "shared/auto-reviewers.jsonl", `{"seq":1,"agent":"agent-3","requestId":"R1","branch":"feat/a","head":"head-a","createdAt":"2026-02-01T10:00:05Z"}
+{"seq":2,"agent":"agent-4","requestId":"R2","branch":"feat/b","head":"head-b","createdAt":"2026-02-01T10:00:06Z"}
+`)
+		publish(t, dir, "shared/reviews.jsonl", `{"kind":"review","requestId":"R1","branch":"feat/a","head":"head-a","reviewerSlot":"agent-3","reviewerAccount":"agent-3","decision":"approve","note":"ok","createdAt":"2026-02-01T10:00:09Z"}
+{"kind":"review","requestId":"R2","branch":"feat/b","head":"other-head","reviewerSlot":"agent-4","reviewerAccount":"agent-4","decision":"approve","note":"wrong head","createdAt":"2026-02-01T10:00:10Z"}
+`)
+		s, err := runFiles(dir).snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Reviewers) != 2 {
+			t.Fatalf("reviewers: %+v", s.Reviewers)
+		}
+		first, second := s.Reviewers[0], s.Reviewers[1]
+		if first.Outcome != "submitted" || first.Decision != "approve" || first.RecordedAt == nil || first.RecordedAt.Format(time.RFC3339) != "2026-02-01T10:00:09Z" {
+			t.Errorf("derived outcome = %+v", first)
+		}
+		if second.Outcome != "" || second.Decision != "" || second.RecordedAt != nil {
+			t.Errorf("mismatched head should not count as outcome: %+v", second)
+		}
+	})
+}
+
+func TestDedicatedReviewerMetadataIgnoresSymlinks(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	publish(t, dir, "run.json", `{"base":"abc","initialAgents":1,"maxAgents":2,"agentsUsed":1,"status":"completed","startedAt":"2026-02-01T10:00:00Z"}`)
+	publish(t, dir, "shared/identities.jsonl", `{"slot":"agent-1","account":"agent-1","createdAt":"2026-02-01T10:00:00Z","status":"active"}`)
+	if err := os.MkdirAll(filepath.Join(other, "shared"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, other, "shared/auto-reviewers.jsonl", `{"seq":1,"agent":"agent-9","requestId":"R1","branch":"feat/x","head":"head-x","createdAt":"2026-02-01T10:00:05Z"}`)
+	publish(t, dir, "shared/auto-reviewers.jsonl", "PRIVATE_TARGET")
+	if err := os.Remove(filepath.Join(dir, "shared/auto-reviewers.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "shared", "auto-reviewers.jsonl"), filepath.Join(dir, "shared", "auto-reviewers.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Reviewers) != 0 {
+		t.Fatalf("snapshot followed symlinked reviewer metadata: %+v", s.Reviewers)
+	}
+	b, err := json.Marshal(s)
+	if err != nil || strings.Contains(string(b), "PRIVATE_") || strings.Contains(string(b), "agent-9") {
+		t.Errorf("unexpected JSON: %s (%v)", b, err)
+	}
+}
