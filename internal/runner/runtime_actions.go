@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/ivolejon/neil/internal/store"
 )
@@ -14,7 +15,9 @@ import (
 var errTurnStopped = errors.New("turn stopped")
 
 type runningTurn struct {
-	cancel context.CancelCauseFunc
+	cancel  context.CancelCauseFunc
+	started time.Time
+	logDir  string
 }
 
 // turnRegistry tracks the currently running turn per agent so a skill action
@@ -28,11 +31,11 @@ func newTurnRegistry() *turnRegistry {
 	return &turnRegistry{turns: make(map[string]*runningTurn)}
 }
 
-func (r *turnRegistry) register(agent string, cancel context.CancelCauseFunc) func() {
+func (r *turnRegistry) register(agent string, cancel context.CancelCauseFunc, started time.Time, logDir string) func() {
 	if r == nil {
 		return func() {}
 	}
-	turn := &runningTurn{cancel: cancel}
+	turn := &runningTurn{cancel: cancel, started: started, logDir: logDir}
 	r.mu.Lock()
 	r.turns[agent] = turn
 	r.mu.Unlock()
@@ -45,13 +48,17 @@ func (r *turnRegistry) register(agent string, cancel context.CancelCauseFunc) fu
 	}
 }
 
-func (r *turnRegistry) stop(agent string) bool {
+func (r *turnRegistry) current(agent string) *runningTurn {
 	if r == nil {
-		return false
+		return nil
 	}
 	r.mu.Lock()
-	turn := r.turns[agent]
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	return r.turns[agent]
+}
+
+func (r *turnRegistry) stop(agent string) bool {
+	turn := r.current(agent)
 	if turn == nil {
 		return false
 	}
@@ -63,6 +70,11 @@ func (r *turnRegistry) stop(agent string) bool {
 // The runner is the only writer: skills and hooks never touch the logs
 // directly. Rejections are recorded as events and never stop the run.
 func (rt *skillRuntime) applyAction(principal store.Principal, raw store.Action) bool {
+	return rt.applyActionWithWake(principal, raw, "")
+}
+
+// wakeTarget is runner-owned metadata, not part of the public action schema.
+func (rt *skillRuntime) applyActionWithWake(principal store.Principal, raw store.Action, wakeTarget string) bool {
 	normalized, err := principal.ValidateAction(raw)
 	if err != nil {
 		rt.rejectAction(principal, raw.Action, err)
@@ -73,7 +85,7 @@ func (rt *skillRuntime) applyAction(principal store.Principal, raw store.Action)
 		rt.rejectAction(principal, normalized.Action, errors.New("action budget exhausted"))
 		return false
 	}
-	target, err := rt.applyNormalized(principal, normalized)
+	target, err := rt.applyNormalized(principal, normalized, wakeTarget)
 	if err != nil {
 		rt.rejectAction(principal, normalized.Action, err)
 		return false
@@ -89,13 +101,13 @@ func (rt *skillRuntime) applyAction(principal store.Principal, raw store.Action)
 	return true
 }
 
-func (rt *skillRuntime) applyNormalized(principal store.Principal, a store.Action) (string, error) {
+func (rt *skillRuntime) applyNormalized(principal store.Principal, a store.Action, wakeTarget string) (string, error) {
 	actor := principal.Actor
 	switch a.Action {
 	case "board_note":
 		note, err := store.AppendNote(rt.dir, store.Note{
 			Type: a.NoteType, Text: a.Text, Detail: a.Detail, DelegationID: a.Delegation,
-			Slot: actor.ID, Account: actor.ID,
+			Slot: actor.ID, Account: actor.ID, WakeTarget: wakeTarget,
 		})
 		return note.Label, err
 	case "message":
