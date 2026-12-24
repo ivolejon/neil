@@ -30,7 +30,7 @@ Senast uppdaterad: 2026-12-24.
 | Live tokens/kostnad under pågående turer | Klar | PR #9 | – |
 | ”Over time” som realtidsuppdaterad tidsserie | Klar | PR #13 | – |
 | `neil recruit --help` ska inte starta agent | Klar | PR #11 | – |
-| Överflödiga auto-reviewers och synliga reviewer-utfall | Delvis | PR #14 | Kvar: auto-reviewers som ändå startar/skippar när en annan agent redan godkänt; rätt ”Working on” för retired/skippade reviewers (se 04-teamoptimering.md) |
+| Överflödiga auto-reviewers och synliga reviewer-utfall | Klar | PR #14 + uppföljning i 04 (aktiva peers prioriteras, reviewer avbryts vid resolved/superseded, rätt Working on-rad) | – |
 | Teamstorlek: förstå och jämföra 4 vs 7 agenter | Planerad | [04-teamoptimering.md](04-teamoptimering.md) | Mätningar och beslutslogg |
 | Ökad arbetsdelning inspirerad av Agensh | Planerad | [04-teamoptimering.md](04-teamoptimering.md) avsnitt 1–4 | Promptdelning, work items, semantisk claim-kontroll m.m. |
 | Rekryterade agenters claims och beroenden | Planerad | [04-teamoptimering.md](04-teamoptimering.md) avsnitt 5 | Självständiga uppdrag, utföraren äger claim, färre väntetider/dubbelgranskning |

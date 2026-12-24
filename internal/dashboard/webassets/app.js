@@ -232,6 +232,12 @@ function workingOnText(events, reviewer) {
   return 'no claim recorded';
 }
 
+function workingOnLabel(events, reviewer, retired) {
+  if (reviewer && (retired || reviewer.outcome)) return '';
+  const text = workingOnText(events, reviewer);
+  return `${retired ? 'Worked on' : 'Working on'}: ${text}`;
+}
+
 function makeLane(slot) {
   const row = node('div', 'lane');
   row.style.setProperty('--agent', agentColor(slot));
@@ -298,9 +304,10 @@ function renderLanes(identities, turns, events) {
     ].filter(Boolean);
     if (reviewer) summaryParts.push(`Reviewer ${reviewer.requestId}: ${reviewerOutcomeText(reviewer)}`);
     const summary = summaryParts.join(' · ');
-    const working = node('span', 'lane-working', `Working on: ${workingOnText(lane.events, reviewer)}`);
-    working.title = working.textContent;
-    desc.replaceChildren(title, working, node('span', 'lane-summary', summary));
+    const workingText = workingOnLabel(lane.events, reviewer, retired);
+    const working = workingText ? node('span', 'lane-working', workingText) : null;
+    if (working) working.title = working.textContent;
+    desc.replaceChildren(title, ...(working ? [working] : []), node('span', 'lane-summary', summary));
     const bars = [];
     const entries = [];
     list.setAttribute('aria-label', `${label} turn intervals`);

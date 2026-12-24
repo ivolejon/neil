@@ -451,79 +451,6 @@ esac`, map[string]any{
 	}
 }
 
-func TestDedicatedReviewerSkipsResolvedRequestBeforeTurn(t *testing.T) {
-	f := setup(t)
-	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
-case "$NEIL_AGENT" in
-  agent-1)
-    make_branch agent-1/work agent-1.txt
-    neil review request agent-1/work --note "race with existing reviewer"
-    touch "$NEIL_RUN/request-created"
-    wait_for_file outcome-recorded
-    neil retire --reason "review handled by peer"
-    ;;
-  agent-2)
-    wait_for_file request-created
-    # Wait until the scheduler has accepted a fallback dedicated reviewer for
-    # this still-open request, then resolve the request before its turn starts.
-    i=0
-    while [ ! -d "$NEIL_RUN/agents/agent-3" ]; do
-      sleep 0.02
-      i=$((i+1))
-      if [ "$i" -gt 500 ]; then echo "no dedicated reviewer queued" >&2; exit 20; fi
-    done
-    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
-    test -n "$id"
-    neil review approve "$id" --note "existing peer resolved first"
-    touch "$NEIL_RUN/outcome-recorded"
-    neil retire --reason "resolved before dedicated turn"
-    ;;
-  *) echo "dedicated reviewer ran despite resolved request" >&2; exit 12 ;;
-esac`, map[string]any{
-		"peerReview": true, "maxAgents": 4, "maxTurnsPerAgent": 4,
-		"wakeStaggerSeconds": 1.0, "timeoutSeconds": 15, "runTimeoutSeconds": 25,
-		"output": legacyPatchOnly,
-	})
-	if err != nil {
-		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
-	}
-	requests, err := store.ReadRecruitRequests(dir)
-	if err != nil || len(requests) != 1 || requests[0].Requester != "system" {
-		t.Fatalf("expected one dedicated recruit request, got %+v, %v", requests, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "turns", "agent-3", "t1", "turn.json")); !os.IsNotExist(err) {
-		t.Fatalf("dedicated reviewer started a turn for a resolved request: %v", err)
-	}
-	outcomes, err := store.ReadReviewerOutcomes(dir)
-	if err != nil || len(outcomes) != 1 || outcomes[0].Agent != "agent-3" ||
-		outcomes[0].Outcome != "skipped" || outcomes[0].Reason != "resolved" || outcomes[0].Decision != "" {
-		t.Fatalf("skipped reviewer outcome = %+v, %v", outcomes, err)
-	}
-	identity, err := store.GetIdentity(dir, "agent-3")
-	if err != nil || identity == nil || identity.Status != "retired" {
-		t.Fatalf("skipped dedicated reviewer was not retired: %+v, %v", identity, err)
-	}
-	events, err := store.ReadEvents(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, event := range events {
-		if event.Type == "review.auto_outcome" {
-			payload := map[string]any{}
-			if err := json.Unmarshal(event.Payload, &payload); err != nil {
-				t.Fatal(err)
-			}
-			if payload["agent"] == "agent-3" && payload["outcome"] == "skipped" && payload["reason"] == "resolved" {
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.Fatal("machine-readable review.auto_outcome skipped event missing")
-	}
-}
-
 func TestDedicatedReviewerSkipsSupersededRequestBeforeTurn(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
@@ -583,6 +510,119 @@ esac`, map[string]any{
 	}
 	if events, err := readEventsByType(dir, "review.responded"); err != nil || len(events) != 0 {
 		t.Fatalf("unexpected duplicate review response: %+v, %v", events, err)
+	}
+}
+
+func TestBusyActivePeerPreventsDedicatedReviewer(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    wait_for_file peer-busy
+    make_branch agent-1/work agent-1.txt
+    neil review request agent-1/work --note "busy peer should get priority"
+    touch "$NEIL_RUN/request-created"
+    sleep 1.2
+    test ! -e "$NEIL_RUN/agents/agent-3" || { echo "dedicated reviewer started while peer was active" >&2; exit 31; }
+    wait_for_file reviewed-by-peer
+    neil merge agent-1/work
+    neil retire --reason "reviewed by active peer"
+    ;;
+  agent-2)
+    touch "$NEIL_RUN/peer-busy"
+    wait_for_file request-created
+    sleep 1.5
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "busy peer reviewed"
+    touch "$NEIL_RUN/reviewed-by-peer"
+    neil retire --reason "review complete"
+    ;;
+  *) echo "dedicated reviewer should not have been recruited" >&2; exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "maxAgents": 3, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agents", "agent-3")); !os.IsNotExist(err) {
+		t.Fatalf("dedicated reviewer was recruited while an active peer still existed: %v", err)
+	}
+	if requests, err := store.ReadRecruitRequests(dir); err != nil || len(requests) != 0 {
+		t.Fatalf("unexpected recruit requests: %+v, %v", requests, err)
+	}
+	if m := readMetrics(t, dir); m.Status != "completed" || m.AgentsUsed != 2 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+}
+
+func TestDedicatedReviewerStopsWhenRequestResolvedMidTurn(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    make_branch agent-1/work agent-1.txt
+    neil review request agent-1/work --note "resolve while dedicated reviewer runs"
+    touch "$NEIL_RUN/request-created"
+    wait_for_file peer-retired
+    wait_for_file agent-3-started
+    neil recruit "Review and approve the open R1 request for agent-1/work"
+    wait_for_file reviewed-by-peer
+    neil merge agent-1/work
+    neil retire --reason "resolved while dedicated reviewer ran"
+    ;;
+  agent-2)
+    touch "$NEIL_RUN/peer-retired"
+    neil retire --reason "no peer available"
+    ;;
+  agent-3)
+    touch "$NEIL_RUN/agent-3-started"
+    sleep 8
+    ;;
+  agent-4)
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "peer resolved mid-turn"
+    touch "$NEIL_RUN/reviewed-by-peer"
+    neil retire --reason "review complete"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "maxAgents": 4, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 12, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	outcomes, err := store.ReadReviewerOutcomes(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, outcome := range outcomes {
+		if outcome.Agent == "agent-3" {
+			found = true
+			if outcome.Outcome != "skipped" || outcome.Reason != "resolved" {
+				t.Fatalf("unexpected dedicated reviewer outcome: %+v", outcome)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing dedicated reviewer outcome: %+v", outcomes)
+	}
+	var turn struct {
+		Status     string `json:"status"`
+		DurationMs int64  `json:"durationMs"`
+	}
+	if err := json.Unmarshal([]byte(read(t, dir, "turns/agent-3/t1/turn.json")), &turn); err != nil {
+		t.Fatal(err)
+	}
+	if turn.Status != "stopped" || turn.DurationMs >= 5000 {
+		t.Fatalf("dedicated reviewer was not stopped promptly: %+v", turn)
+	}
+	if m := readMetrics(t, dir); m.Status != "completed" {
+		t.Fatalf("unexpected metrics: %+v", m)
 	}
 }
 
