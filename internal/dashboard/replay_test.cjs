@@ -359,3 +359,44 @@ test('reviewer event kind appears only when reviewer metadata is present', () =>
   // Legacy worker runs keep their original event groups even if extra fields exist.
   assert.deepEqual([...names({ workers: 1 })], ['board', 'message', 'review', 'merge']);
 });
+
+test('test results project metadata, bound replay time and summarize status', () => {
+  context.snapshot = {
+    startedAt: time(0), observedAt: time(10), finishedAt: time(10),
+    identities: [], turns: [], events: [],
+    testResults: [
+      { id: 'T1', at: time(2), agent: 'agent-3', skill: 'tester', role: 'tester', suite: 'unit', status: 'passed', summary: '12 passed', artifact: 'reports/unit.txt', head: 'abc123' },
+      { id: 'T2', at: time(8), agent: 'agent-3', skill: 'tester', role: 'judge', suite: 'judge', status: 'failed', summary: 'regression' },
+      { id: 'T3', at: time(9), agent: 'agent-3', skill: 'tester', role: 'tester', suite: 'lint', status: 'skipped' },
+    ],
+  };
+  const prepared = vm.runInContext('prepare(snapshot)', context);
+  assert.equal(prepared.end, Date.parse(time(10)));
+  assert.equal(prepared.testResults.length, 3);
+  assert.equal(prepared.testResults[0].time, Date.parse(time(2)));
+  assert.equal(prepared.testResults[0].slot, 'agent-3');
+  const upTo = vm.runInContext('testResultsUpTo', context);
+  assert.deepEqual(Array.from(upTo(prepared.testResults, Date.parse(time(5))), r => r.id), ['T1']);
+  assert.deepEqual(Array.from(upTo(prepared.testResults, Date.parse(time(9))), r => r.id), ['T1', 'T2', 'T3']);
+  const summary = vm.runInContext('testResultSummary', context);
+  assert.deepEqual({ ...summary(upTo(prepared.testResults, Date.parse(time(5)))) }, {
+    total: 1, passed: 1, failed: 0, error: 0, skipped: 0, state: 'passed', text: '1 result · 1 passed',
+  });
+  assert.deepEqual({ ...summary(prepared.testResults) }, {
+    total: 3, passed: 1, failed: 1, error: 0, skipped: 1, state: 'failed', text: '3 results · 1 failed · 1 passed · 1 skipped',
+  });
+  const statusText = vm.runInContext('testResultStatusText', context);
+  assert.equal(statusText('passed'), 'Passed');
+  assert.equal(statusText('failed'), 'Failed');
+  assert.equal(statusText('error'), 'Error');
+  assert.equal(statusText('skipped'), 'Skipped');
+  assert.equal(statusText('weird'), 'Unknown');
+  assert.deepEqual({ ...summary([]) }, {
+    total: 0, passed: 0, failed: 0, error: 0, skipped: 0, state: 'unknown', text: 'No results yet',
+  });
+  // Legacy snapshots without testResults stay valid.
+  context.snapshot = { startedAt: time(0), observedAt: time(5), finishedAt: time(5), identities: [], turns: [], events: [] };
+  const legacy = vm.runInContext('prepare(snapshot)', context);
+  assert.deepEqual(Array.from(legacy.testResults), []);
+});
+
