@@ -48,6 +48,11 @@ type budgetConfig struct {
 	MaxActions     int
 	MaxOutputBytes int
 	Timeout        time.Duration
+	// Token and cost limits are an explicit run policy. Zero disables the
+	// corresponding limit; missing usage is unknown and never counted as zero.
+	MaxTokens     int64
+	MaxCostUSD    float64
+	WarnAtPercent float64
 }
 
 type wakeConfig struct {
@@ -56,7 +61,7 @@ type wakeConfig struct {
 }
 
 func defaultBudgetConfig() budgetConfig {
-	return budgetConfig{MaxCycles: 10000, MaxHookRuns: 200, MaxActions: 1000, MaxOutputBytes: 65536, Timeout: 5 * time.Second}
+	return budgetConfig{MaxCycles: 10000, MaxHookRuns: 200, MaxActions: 1000, MaxOutputBytes: 65536, Timeout: 5 * time.Second, WarnAtPercent: 80}
 }
 
 func defaultWakeConfig() wakeConfig {
@@ -82,7 +87,8 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 		}
 		for key := range obj {
 			switch key {
-			case "maxSkillCycles", "maxHookRuns", "maxActions", "maxOutputBytes", "timeoutSeconds":
+			case "maxSkillCycles", "maxHookRuns", "maxActions", "maxOutputBytes", "timeoutSeconds",
+				"maxTokens", "maxCostUsd", "warnAtPercent":
 			default:
 				return skills, hooks, budget, wake, fmt.Errorf("unsupported budget field %q", key)
 			}
@@ -101,6 +107,15 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 			return skills, hooks, budget, wake, err
 		}
 		if budget.Timeout, err = runtimeSeconds(obj, "timeoutSeconds", budget.Timeout, 0.01, 3600, "budget."); err != nil {
+			return skills, hooks, budget, wake, err
+		}
+		if budget.MaxTokens, err = runtimeInt64(obj, "maxTokens", budget.MaxTokens, 0, 1_000_000_000_000, "budget."); err != nil {
+			return skills, hooks, budget, wake, err
+		}
+		if budget.MaxCostUSD, err = runtimeNumber(obj, "maxCostUsd", budget.MaxCostUSD, 0, 1_000_000_000, "budget."); err != nil {
+			return skills, hooks, budget, wake, err
+		}
+		if budget.WarnAtPercent, err = runtimeNumber(obj, "warnAtPercent", budget.WarnAtPercent, 0, 100, "budget."); err != nil {
 			return skills, hooks, budget, wake, err
 		}
 	}
@@ -335,6 +350,30 @@ func runtimeInteger(obj map[string]any, name string, fallback, min, max int, pre
 		return 0, fmt.Errorf("%s%s must be an integer from %d to %d", prefix, name, min, max)
 	}
 	return int(n), nil
+}
+
+func runtimeInt64(obj map[string]any, name string, fallback int64, min, max int64, prefix string) (int64, error) {
+	v, present := obj[name]
+	if !present || v == nil {
+		return fallback, nil
+	}
+	n, ok := v.(float64)
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) || n < float64(min) || n > float64(max) {
+		return 0, fmt.Errorf("%s%s must be an integer from %d to %d", prefix, name, min, max)
+	}
+	return int64(n), nil
+}
+
+func runtimeNumber(obj map[string]any, name string, fallback, min, max float64, prefix string) (float64, error) {
+	v, present := obj[name]
+	if !present || v == nil {
+		return fallback, nil
+	}
+	n, ok := v.(float64)
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n < min || n > max {
+		return 0, fmt.Errorf("%s%s must be a number from %g to %g", prefix, name, min, max)
+	}
+	return n, nil
 }
 
 func runtimeSeconds(obj map[string]any, name string, fallback time.Duration, min, max float64, prefix string) (time.Duration, error) {

@@ -86,7 +86,8 @@ func runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, 
 		}
 		cmd.Env = append(cmd.Env, entry)
 	}
-	cmd.Env = append(cmd.Env, "PWD="+cwd, "NEIL_RUN="+runDir, "NEIL_AGENT="+agent, "PATH="+path)
+	usageFile := filepath.Join(logDir, "usage-report.json")
+	cmd.Env = append(cmd.Env, "PWD="+cwd, "NEIL_RUN="+runDir, "NEIL_AGENT="+agent, "PATH="+path, "NEIL_USAGE_FILE="+usageFile)
 	if err := cmd.Start(); err != nil {
 		return failure(err)
 	}

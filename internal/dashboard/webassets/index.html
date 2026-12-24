@@ -52,6 +52,28 @@
       <p class="muted hint">Team counts cover all recorded agents. Active means not yet retired at the selected time, even if idle or the run has since ended.</p>
       <section class="metrics" aria-label="Counts at replay position" id="metrics"></section>
 
+      <section class="panel usage" aria-labelledby="usage-title">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">03 / USAGE &amp; COST</p>
+            <h2 id="usage-title">Usage &amp; cost</h2>
+          </div>
+          <span class="chip" id="usage-coverage" data-state="unknown">Usage unknown</span>
+        </div>
+        <p class="muted hint">Reported tokens and cost from shared/usage.jsonl. Missing values are shown as unknown, never zero. Replay cuts usage off at the selected time.</p>
+        <div class="usage-cards" id="usage-summary"></div>
+        <div class="usage-grid">
+          <div>
+            <h3>Per agent</h3>
+            <div class="usage-agents" id="usage-agents"></div>
+          </div>
+          <div>
+            <h3>Over time</h3>
+            <div class="usage-series" id="usage-series"></div>
+          </div>
+        </div>
+      </section>
+
       <section class="panel timeline" aria-labelledby="timeline-title">
         <div class="panel-head">
           <div>
@@ -70,7 +92,7 @@
 
       <section aria-labelledby="coord-title" class="coordination">
         <div class="section-head">
-          <p class="eyebrow">03 / RECORDED ACTIVITY</p>
+          <p class="eyebrow">04 / RECORDED ACTIVITY</p>
           <h2 id="coord-title">Coordination &amp; repository</h2>
           <p class="muted hint">Newest first at the selected time. A claim here is a recorded board entry, not proof it is still active.</p>
         </div>
