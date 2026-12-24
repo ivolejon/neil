@@ -109,10 +109,15 @@ func TestLiveBudgetStopsPreparingTurnWithoutCancelingActiveTurn(t *testing.T) {
 	// has selected it but before it starts. Only release it once usage is live.
 	f.write(filepath.Join(f.dir, "git"), `#!/bin/sh
 set -eu
-if [ "$*" = "-c core.hooksPath=/dev/null rev-parse refs/heads/main" ]; then
+if [ "${3-}" = rev-parse ] && [ "${4-}" = refs/heads/main ]; then
   if ! mkdir "$NEIL_TEST_GATE/first-preparation" 2>/dev/null; then
     touch "$NEIL_TEST_GATE/preparing"
-    while [ ! -f "$NEIL_TEST_GATE/release" ]; do sleep 0.02; done
+    n=0
+    while [ ! -f "$NEIL_TEST_GATE/release" ]; do
+      n=$((n + 1))
+      if [ "$n" -ge 400 ]; then echo 'timed out waiting for budget test gate' >&2; exit 1; fi
+      sleep 0.02
+    done
   fi
 fi
 exec "$NEIL_TEST_GIT" "$@"
