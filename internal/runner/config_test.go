@@ -402,3 +402,30 @@ func TestPiAgentDefaultsInheritSessionModel(t *testing.T) {
 		t.Fatalf("full model ID was modified or misplaced: %q", got)
 	}
 }
+
+func TestRuntimeEventFiltersAcceptNamespacesAndExactTypes(t *testing.T) {
+	c, err := parseConfig([]byte(`{"agent":["test"],"wake":{"events":["turn.finished","board"]},"hooks":[{"name":"h","command":["x"],"events":["retire.recorded","review"]}],"skills":[{"name":"s","builtin":"log","events":["message.sent"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Wake.Events) != 2 || c.Wake.Events[0] != "turn.finished" || c.Wake.Events[1] != "board" {
+		t.Fatalf("wake.events = %+v", c.Wake.Events)
+	}
+	if len(c.Hooks) != 1 || len(c.Hooks[0].Events) != 2 || c.Hooks[0].Events[0] != "retire.recorded" {
+		t.Fatalf("hook events = %+v", c.Hooks)
+	}
+	if len(c.Skills.Entries) != 1 || len(c.Skills.Entries[0].Events) != 1 || c.Skills.Entries[0].Events[0] != "message.sent" {
+		t.Fatalf("skill events = %+v", c.Skills.Entries)
+	}
+	for _, bad := range []string{
+		`{"agent":["test"],"hooks":[{"name":"h","command":["x"],"events":["action.applied"]}]}`,
+		`{"agent":["test"],"hooks":[{"name":"h","command":["x"],"events":["hook.completed"]}]}`,
+		`{"agent":["test"],"hooks":[{"name":"h","command":["x"],"events":["skill.foo"]}]}`,
+		`{"agent":["test"],"hooks":[{"name":"h","command":["x"],"events":["nope"]}]}`,
+		`{"agent":["test"],"wake":{"events":["run.finished.extra"]}}`,
+	} {
+		if _, err := parseConfig([]byte(bad)); err == nil || !strings.Contains(err.Error(), "invalid event kind") {
+			t.Fatalf("parseConfig(%s) = %v, want invalid event kind", bad, err)
+		}
+	}
+}
