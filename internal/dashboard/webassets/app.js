@@ -32,12 +32,6 @@ let lastFrame = 0;
 let animation;
 const panels = new Map();
 let laneViews = new Map();
-let openMarker;
-const eventPopover = node('div', 'event-popover');
-eventPopover.id = 'timeline-event';
-eventPopover.tabIndex = 0;
-eventPopover.setAttribute('role', 'region');
-eventPopover.setAttribute('aria-labelledby', 'timeline-event-title');
 
 function node(tag, className = '', text) {
   const el = document.createElement(tag);
@@ -189,85 +183,15 @@ const eventActor = e => e.account || e.slot || 'Run';
 const eventTitle = e => `${e.kind} · ${e.label}`;
 const eventTime = e => `${iso(e.time).slice(0, 10)} ${clock(e.time)}`;
 
-function positionEventPopover() {
-  if (!openMarker) return;
-  const rect = openMarker.button.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const root = document.documentElement;
-  const x = viewport?.offsetLeft || 0;
-  const y = viewport?.offsetTop || 0;
-  const width = Math.min(viewport?.width ?? root.clientWidth, root.clientWidth);
-  const height = Math.min(viewport?.height ?? root.clientHeight, root.clientHeight);
-  const gap = 8;
-  const below = y + height - rect.bottom - 2 * gap;
-  const above = rect.top - y - 2 * gap;
-  eventPopover.style.maxWidth = `${Math.max(0, width - 2 * gap)}px`;
-  eventPopover.style.maxHeight = `${Math.max(0, Math.min(height - 2 * gap, Math.max(above, below, 128)))}px`;
-  const box = eventPopover.getBoundingClientRect();
-  const left = rect.left + (rect.width - box.width) / 2;
-  const top = box.height <= below || below >= above ? rect.bottom + gap : rect.top - gap - box.height;
-  eventPopover.style.left = `${Math.max(x + gap, Math.min(left, x + width - gap - box.width))}px`;
-  eventPopover.style.top = `${Math.max(y + gap, Math.min(top, y + height - gap - box.height))}px`;
-}
-
-function fillEventPopover(event) {
-  const title = node('strong', '', eventTitle(event));
-  title.id = 'timeline-event-title';
-  const time = node('time', 'mono', eventTime(event));
-  time.dateTime = event.at;
-  const meta = node('div', 'entry-meta');
-  meta.append(node('span', '', eventActor(event)), time);
-  eventPopover.replaceChildren(title, meta, node('p', 'entry-text', event.text || 'No recorded text.'));
-}
-
-function closeEventPopover(restoreFocus = true) {
-  if (!openMarker) return;
-  const { button } = openMarker;
-  openMarker = null;
-  button.setAttribute('aria-expanded', 'false');
-  button.removeAttribute('aria-controls');
-  if (restoreFocus && eventPopover.contains(document.activeElement)) button.focus({ preventScroll: true });
-  eventPopover.remove();
-}
-
 function makeMarker(event) {
   const anchor = node('div', 'event-anchor');
-  const button = node('button', 'event-dot');
-  button.type = 'button';
-  button.setAttribute('aria-label', `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}`);
-  button.setAttribute('aria-expanded', 'false');
-  anchor.append(button);
-  const marker = { anchor, button, event };
-  button.addEventListener('click', () => {
-    if (openMarker === marker) {
-      closeEventPopover();
-      return;
-    }
-    closeEventPopover(false);
-    openMarker = marker;
-    button.setAttribute('aria-expanded', 'true');
-    button.setAttribute('aria-controls', eventPopover.id);
-    fillEventPopover(marker.event);
-    anchor.append(eventPopover);
-    eventPopover.scrollTop = 0;
-    positionEventPopover();
-  });
-  return marker;
+  const dot = node('span', 'event-dot');
+  dot.setAttribute('role', 'img');
+  dot.setAttribute('aria-label', `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}`);
+  dot.title = `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}\n${event.text || ''}`.trim();
+  anchor.append(dot);
+  return { anchor, event };
 }
-
-document.addEventListener('click', event => {
-  if (openMarker && !openMarker.anchor.contains(event.target)) closeEventPopover();
-});
-document.addEventListener('keydown', event => {
-  if (openMarker && event.key === 'Escape' && !event.defaultPrevented) {
-    event.preventDefault();
-    closeEventPopover();
-  }
-});
-window.addEventListener('resize', positionEventPopover);
-window.addEventListener('scroll', positionEventPopover, { passive: true });
-window.visualViewport?.addEventListener('resize', positionEventPopover);
-window.visualViewport?.addEventListener('scroll', positionEventPopover);
 
 // Keep existing children in place on polling and replay, including the native
 // button between keydown and keyup. Only insert, remove or move changed nodes.
@@ -392,9 +316,11 @@ function renderLanes(identities, turns, events) {
     list.hidden = !entries.length;
     view.markers = new Map(lane.events.map(e => {
       const marker = markers.get(e.markerKey) || makeMarker(e);
-      if (marker === openMarker && marker.event.text !== e.text) fillEventPopover(e);
       marker.event = e;
       marker.anchor.style.left = pct(e.time);
+      const dot = marker.anchor.firstChild;
+      dot.setAttribute('aria-label', `${eventTitle(e)} · ${eventActor(e)} · ${eventTime(e)}`);
+      dot.title = `${eventTitle(e)} · ${eventActor(e)} · ${eventTime(e)}\n${e.text || ''}`.trim();
       return [e.markerKey, marker];
     }));
     syncChildren(markerLayer, [...view.markers.values()].map(marker => marker.anchor));
@@ -402,11 +328,9 @@ function renderLanes(identities, turns, events) {
   });
   laneViews = nextViews;
   syncChildren(container, rows.length ? rows : [empty('No agent activity at this point for this selection.')]);
-  if (openMarker && !openMarker.button.isConnected) closeEventPopover(false);
   if (hadTimelineFocus && document.activeElement !== active) {
     (active.isConnected ? active : $('timeline-title')).focus({ preventScroll: true });
   }
-  positionEventPopover();
 }
 
 function testResultStatusText(status) {

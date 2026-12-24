@@ -125,10 +125,9 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .usage-chart-caption { margin: .35rem 0 0; color: var(--muted); font-size: .74rem; line-height: 1.4; }
 .event-anchor { position: absolute; top: 1.79rem; }
 .event-dot { position: absolute; top: -.75rem; left: -.75rem; width: 1.5rem; height: 1.5rem; min-height: 0; padding: 0; border: 0; background: transparent; }
-/* Keep each visible diamond clickable above nearby transparent hit areas. */
+/* Keep each visible diamond above nearby transparent hit areas. */
 .event-dot::before { content: ''; position: absolute; z-index: 1; top: 50%; left: 50%; width: .28rem; height: .28rem; background: var(--agent); transform: translate(-50%, -50%) rotate(45deg); }
-.event-dot:hover::before, .event-dot[aria-expanded="true"]::before { box-shadow: 0 0 0 1px var(--fg); }
-.event-popover { position: fixed; z-index: 2; width: 24rem; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding: .65rem .8rem; color: var(--fg); background: var(--inset); border: 1px solid var(--agent); border-radius: .5rem; box-shadow: 0 .4rem 1.2rem #0009; }
+.event-dot:hover::before { box-shadow: 0 0 0 1px var(--fg); }
 .section-head { margin: 1.25rem 0 .7rem; }
 .event-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
 .event-grid h3 { display: flex; align-items: baseline; gap: .45rem; }
