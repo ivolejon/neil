@@ -36,8 +36,18 @@ func (w session) test(argv []string) (string, error) {
 		if strings.TrimSpace(flags["status"]) == "" {
 			return "", errors.New("test report requires --status")
 		}
+		skill := flags["skill"]
+		if strings.TrimSpace(skill) == "" {
+			identity, err := store.GetIdentity(w.runDir, w.slot)
+			if err != nil {
+				return "", err
+			}
+			if identity != nil {
+				skill = identity.SkillName
+			}
+		}
 		result, err := store.PublishTestResult(w.runDir, store.TestResult{
-			Agent: w.account, Skill: flags["skill"], Role: flags["role"],
+			Agent: w.account, Skill: skill, Role: flags["role"],
 			Suite: flags["suite"], Status: flags["status"], Summary: flags["summary"],
 			Artifact: flags["artifact"], Head: flags["head"],
 		})

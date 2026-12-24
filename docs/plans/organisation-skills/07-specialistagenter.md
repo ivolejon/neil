@@ -50,7 +50,10 @@ helt opt-in och en körning utan `tester`-skillen beter sig som tidigare.
   passed|failed|error|skipped [--summary ...] [--artifact ...] [--skill ...]
   [--role tester|judge] [--head ...]` skriver en avgränsad rad till
   `shared/test-results.jsonl` (`id`, `at`, `agent`, `skill`, `role`, `suite`,
-  `status`, `summary`, `artifact`, `head`) och publicerar via den kanoniska
+  `status`, `summary`, `artifact`, `head`). Utelämnad `--skill` ärver den
+  aktiva specialistidentitetens `skillName`; en uttrycklig flagga överstyr.
+  `--role` anges fortsatt explicit av specialistprompten. Resultatet
+  publicerar via den kanoniska
   actionvägen en `TEST_RESULT`-boardanteckning
   (`test suite=... status=... | evidence=...`), ett teammeddelande med
   resultat-ID, suite, status, agent, summary och artefaktväg samt eventet

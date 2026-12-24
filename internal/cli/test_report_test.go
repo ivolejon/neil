@@ -54,3 +54,49 @@ func TestTestReportCLI(t *testing.T) {
 		t.Fatalf("retired agent report error = %v", err)
 	}
 }
+
+func TestTestReportDefaultsSkillFromIdentity(t *testing.T) {
+	dir := t.TempDir()
+	if err := store.AtomicWrite(filepath.Join(dir, "run.json"), []byte(`{"initialAgents":2,"maxAgents":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.OnboardAgent(dir, "agent-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.OnboardAgentWithOptions(dir, "agent-2", store.OnboardOptions{SkillName: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(agent string, args ...string) (string, error) {
+		env := map[string]string{"NEIL_RUN": dir, "NEIL_AGENT": agent}
+		return cli.Main(args, func(key string) string { return env[key] }, dir)
+	}
+	// A specialist that omits --skill inherits its active identity skillName.
+	if out, err := invoke("agent-2", "test", "report", "--suite", "unit", "--status", "passed", "--role", "tester"); err != nil {
+		t.Fatalf("specialist report = %q, %v", out, err)
+	}
+	// An explicit --skill flag still overrides the identity default.
+	if out, err := invoke("agent-2", "test", "report", "--suite", "override", "--status", "failed", "--skill", "custom-skill", "--role", "judge"); err != nil {
+		t.Fatalf("explicit skill report = %q, %v", out, err)
+	}
+	// An ordinary agent without skillName records an empty skill.
+	if out, err := invoke("agent-1", "test", "report", "--suite", "plain", "--status", "skipped"); err != nil {
+		t.Fatalf("ordinary report = %q, %v", out, err)
+	}
+	results, err := store.ReadTestResults(dir)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("results = %+v, %v", results, err)
+	}
+	bySuite := map[string]store.TestResult{}
+	for _, r := range results {
+		bySuite[r.Suite] = r
+	}
+	if bySuite["unit"].Agent != "agent-2" || bySuite["unit"].Skill != "tester" || bySuite["unit"].Role != "tester" {
+		t.Errorf("default skill result = %+v", bySuite["unit"])
+	}
+	if bySuite["override"].Agent != "agent-2" || bySuite["override"].Skill != "custom-skill" || bySuite["override"].Role != "judge" {
+		t.Errorf("explicit skill result = %+v", bySuite["override"])
+	}
+	if bySuite["plain"].Agent != "agent-1" || bySuite["plain"].Skill != "" {
+		t.Errorf("ordinary result = %+v", bySuite["plain"])
+	}
+}
