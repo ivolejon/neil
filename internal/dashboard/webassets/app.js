@@ -465,22 +465,123 @@ function usageCoverageNote(summary, metric) {
 }
 
 // Cumulative known usage over time. Unknown turns and records stay explicit
-// at each point instead of being counted as zero.
-function usageSeries(records, turns = []) {
+// at each point instead of being counted as zero. `at` is the replay cutoff;
+// live mode passes no cutoff (Infinity) so freshly recorded rows appear.
+function usageSeries(records, turns = [], at = Infinity) {
+  const visibleRecords = records.filter(r => Number.isFinite(r.time) && r.time <= at);
+  const visibleTurns = turns.filter(t => Number.isFinite(t.at) && t.at <= at);
   const times = new Map();
-  for (const r of records) if (Number.isFinite(r.time)) times.set(r.time, r.at);
-  for (const t of turns) if (Number.isFinite(t.at)) times.set(t.at, t.startedAt || iso(t.at));
-  const sorted = [...records].filter(r => Number.isFinite(r.time)).sort((a, b) => a.time - b.time);
+  for (const r of visibleRecords) times.set(r.time, r.at);
+  for (const t of visibleTurns) times.set(t.at, t.startedAt || iso(t.at));
+  const sorted = [...visibleRecords].sort((a, b) => a.time - b.time);
   const series = [];
   for (const time of [...times.keys()].sort((a, b) => a - b)) {
     const upToRecords = sorted.filter(r => r.time <= time);
-    const upToTurns = turns.filter(t => Number.isFinite(t.at) && t.at <= time);
+    const upToTurns = visibleTurns.filter(t => t.at <= time);
     series.push({
       time, at: times.get(time),
       summary: summarizeUsageCoverage(upToRecords, upToTurns),
     });
   }
   return series;
+}
+
+function formatCompactTokens(value) {
+  const number = Number(value);
+  if (number >= 1e9) return `${(number / 1e9).toFixed(1)}B`;
+  if (number >= 1e6) return `${(number / 1e6).toFixed(1)}M`;
+  if (number >= 1e3) return `${(number / 1e3).toFixed(1)}k`;
+  return formatCount(Math.round(number));
+}
+
+function usageChartBounds(series) {
+  let maxTokens = 0;
+  let maxCost = 0;
+  for (const point of series) {
+    maxTokens = Math.max(maxTokens, point.summary.totalTokens);
+    maxCost = Math.max(maxCost, point.summary.costUsd);
+  }
+  return { maxTokens, maxCost };
+}
+
+function usageGapPoints(series) {
+  const gaps = [];
+  let previous = null;
+  for (const point of series) {
+    const unknown = point.summary.unknownTokenRecords + point.summary.unknownCostRecords +
+      point.summary.unknownTokenTurns + point.summary.unknownCostTurns;
+    const priorUnknown = previous
+      ? previous.summary.unknownTokenRecords + previous.summary.unknownCostRecords +
+        previous.summary.unknownTokenTurns + previous.summary.unknownCostTurns
+      : 0;
+    if (unknown > priorUnknown) gaps.push(point);
+    previous = point;
+  }
+  return gaps;
+}
+
+function usageChart(series) {
+  const width = 640, height = 260, left = 58, right = 58, top = 18, bottom = 36;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const minTime = series[0].time;
+  const maxTime = series[series.length - 1].time;
+  const span = Math.max(1, maxTime - minTime);
+  const xOf = time => left + (maxTime === minTime ? plotWidth / 2 : (time - minTime) / span * plotWidth);
+  const yOf = (value, max) => top + plotHeight - (max > 0 ? value / max * plotHeight : 0);
+  const { maxTokens, maxCost } = usageChartBounds(series);
+  const svg = svgNode('svg', {
+    class: 'usage-chart', viewBox: `0 0 ${width} ${height}`, role: 'img',
+    'aria-label': `Cumulative usage over time: ${series.length} points. Latest: ${formatUsageTokens(series[series.length - 1].summary)} tokens, ${formatUsageCost(series[series.length - 1].summary)}.`,
+  });
+
+  const grid = svgNode('g', { class: 'usage-chart-grid', 'aria-hidden': 'true' });
+  for (let i = 0; i <= 4; i++) {
+    const fraction = 1 - i / 4;
+    const y = top + plotHeight * (1 - fraction);
+    grid.append(svgNode('line', { class: 'usage-gridline', x1: left, x2: left + plotWidth, y1: y, y2: y }));
+    grid.append(svgNode('text', { class: 'usage-axis tokens', x: left - 8, y, 'text-anchor': 'end' }, formatCompactTokens(maxTokens * fraction)));
+    grid.append(svgNode('text', { class: 'usage-axis cost', x: left + plotWidth + 8, y, 'text-anchor': 'start' }, formatUsageUsd(maxCost * fraction)));
+  }
+  const xTickCount = maxTime === minTime ? 1 : 4;
+  for (let i = 0; i < xTickCount; i++) {
+    const fraction = xTickCount === 1 ? 0.5 : i / (xTickCount - 1);
+    const time = minTime + span * fraction;
+    const x = left + plotWidth * fraction;
+    grid.append(svgNode('line', { class: 'usage-gridline vertical', x1: x, x2: x, y1: top, y2: top + plotHeight }));
+    grid.append(svgNode('text', { class: 'usage-axis time', x, y: height - 12, 'text-anchor': i === 0 && xTickCount > 1 ? 'start' : i === xTickCount - 1 && xTickCount > 1 ? 'end' : 'middle' }, iso(time).slice(11, 19)));
+  }
+  svg.append(grid);
+
+  const pathFor = (metric, max) => {
+    const known = metric === 'tokens' ? 'knownTokenRecords' : 'knownCostRecords';
+    const value = metric === 'tokens' ? 'totalTokens' : 'costUsd';
+    const points = series.filter(point => point.summary[known] > 0);
+    if (!points.length) return '';
+    return points.map((point, index) => `${index ? 'L' : 'M'}${xOf(point.time).toFixed(1)},${yOf(point.summary[value], max).toFixed(1)}`).join(' ');
+  };
+  const tokenPath = pathFor('tokens', maxTokens);
+  const costPath = pathFor('cost', maxCost);
+  if (tokenPath) svg.append(svgNode('path', { class: 'usage-line tokens', d: tokenPath }));
+  if (costPath) svg.append(svgNode('path', { class: 'usage-line cost', d: costPath }));
+
+  const latest = series[series.length - 1];
+  if (tokenPath) {
+    const dot = svgNode('circle', { class: 'usage-latest tokens', cx: xOf(latest.time), cy: yOf(latest.summary.totalTokens, maxTokens), r: 3 });
+    dot.append(svgNode('title', {}, `Tokens at ${clock(latest.time)}: ${formatUsageTokens(latest.summary)}`));
+    svg.append(dot);
+  }
+  if (costPath) {
+    const dot = svgNode('circle', { class: 'usage-latest cost', cx: xOf(latest.time), cy: yOf(latest.summary.costUsd, maxCost), r: 3 });
+    dot.append(svgNode('title', {}, `Cost at ${clock(latest.time)}: ${formatUsageCost(latest.summary)}`));
+    svg.append(dot);
+  }
+  for (const gap of usageGapPoints(series)) {
+    const marker = svgNode('circle', { class: 'usage-gap', cx: xOf(gap.time), cy: top + plotHeight + 8, r: 3 });
+    marker.append(svgNode('title', {}, `Unknown usage or turn coverage recorded by ${clock(gap.time)}`));
+    svg.append(marker);
+  }
+  return svg;
 }
 
 function inUsageFocus(record) {
@@ -550,34 +651,10 @@ function renderUsage(records, turns, identities) {
     seriesEl.replaceChildren(empty('No usage recorded for this selection at this point; usage is unknown.'));
     return;
   }
-  let maxTokens = 0;
-  let maxCost = 0;
-  for (const point of series) {
-    maxTokens = Math.max(maxTokens, point.summary.totalTokens);
-    maxCost = Math.max(maxCost, point.summary.costUsd);
-  }
-  const list = node('ol', 'usage-series-list');
-  for (const point of series) {
-    const item = node('li', 'usage-point');
-    const time = node('time', 'mono', clock(point.time));
-    time.dateTime = iso(point.time);
-    const bars = node('div', 'usage-bars');
-    const tokenBar = node('span', 'usage-bar tokens');
-    const tokenFill = node('span', 'usage-fill');
-    tokenFill.style.width = `${maxTokens > 0 ? 100 * point.summary.totalTokens / maxTokens : 0}%`;
-    tokenBar.append(tokenFill);
-    const costBar = node('span', 'usage-bar cost');
-    const costFill = node('span', 'usage-fill');
-    costFill.style.width = `${maxCost > 0 ? 100 * point.summary.costUsd / maxCost : 0}%`;
-    costBar.append(costFill);
-    bars.append(tokenBar, costBar);
-    const label = node('span', 'usage-point-label mono', `${formatUsageTokens(point.summary)} tok · ${formatUsageCost(point.summary)}`);
-    const state = usageMetricState(point.summary, 'tokens') === 'known' && usageMetricState(point.summary, 'cost') === 'known' ? 'known' : 'partial';
-    item.dataset.state = state;
-    item.append(time, bars, label);
-    list.append(item);
-  }
-  seriesEl.replaceChildren(list);
+  const legend = node('div', 'usage-chart-legend');
+  legend.append(node('span', 'usage-key tokens', 'Tokens (left)'), node('span', 'usage-key cost', 'Cost (right)'), node('span', 'usage-key gap', 'Coverage gap'));
+  const caption = node('p', 'usage-chart-caption', 'Cumulative reported usage at the selected time. Each new record adds to the lines; the chart updates live while a turn is running and is cut off at replay time. Unknown records or turns are excluded from known totals and marked below the axis.');
+  seriesEl.replaceChildren(legend, usageChart(series), caption);
 }
 
 function ackSummary(event, at) {

@@ -212,6 +212,39 @@ test('usage series accumulates known usage over time and marks unknown coverage'
   assert.ok(fmt(20));
 });
 
+test('usage series updates live and replay excludes usage after the cutoff', () => {
+  const series = vm.runInContext('usageSeries', context);
+  const record = (ms, totalTokens, costUsd) => ({
+    time: Date.parse(time(ms)), at: time(ms), agent: 'agent-1', turn: 1,
+    totalTokens, costUsd, source: 'pi-json',
+  });
+  const first = record(2, 100, 0.5);
+  const second = record(12, 250, 1.25);
+  const live = series([first, second], [], Date.parse(time(20)));
+  assert.deepEqual(Array.from(live, p => p.summary.totalTokens), [100, 350]);
+  assert.deepEqual(Array.from(live, p => p.summary.costUsd), [0.5, 1.75]);
+  const replay = series([first, second], [], Date.parse(time(5)));
+  assert.equal(replay.length, 1);
+  assert.equal(replay[0].summary.totalTokens, 100);
+  assert.equal(replay[0].summary.costUsd, 0.5);
+  const beforeFirst = series([first, second], [], Date.parse(time(1)));
+  assert.equal(beforeFirst.length, 0);
+});
+
+test('usage chart bounds and gap markers stay derived from visible series', () => {
+  const series = vm.runInContext('usageSeries', context);
+  const bounds = vm.runInContext('usageChartBounds', context);
+  const gaps = vm.runInContext('usageGapPoints', context);
+  const records = [
+    { time: Date.parse(time(1)), at: time(1), agent: 'agent-1', turn: 1, source: 'unknown' },
+    { time: Date.parse(time(2)), at: time(2), agent: 'agent-1', turn: 1, totalTokens: 100, costUsd: 0.5, source: 'pi-json' },
+  ];
+  const points = series(records, []);
+  assert.deepEqual({ ...bounds(points) }, { maxTokens: 100, maxCost: 0.5 });
+  assert.deepEqual(Array.from(gaps(points), p => p.time), [Date.parse(time(1))]);
+  assert.deepEqual({ ...bounds(series(records, [], Date.parse(time(1)))) }, { maxTokens: 0, maxCost: 0 });
+});
+
 test('prepare preserves absent usage as unknown and includes usage times in the replay', () => {
   context.snapshot = {
     startedAt: time(0), observedAt: time(10), finishedAt: time(10),
