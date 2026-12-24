@@ -486,7 +486,7 @@ case "$NEIL_AGENT" in
     fi
     ;;
   *) exit 12 ;;
-esac`, map[string]any{"maxAgents": 3})
+esac`, map[string]any{"maxAgents": 3, "review": map[string]any{"wakeIdle": false}})
 	if err != nil {
 		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
 	}

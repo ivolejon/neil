@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ivolejon/neil/internal/gitutil"
+	"github.com/ivolejon/neil/internal/integration"
 	"github.com/ivolejon/neil/internal/store"
 )
 
@@ -56,17 +57,29 @@ type runRecord struct {
 	FinishedAt     string         `json:"finishedAt,omitempty"`
 }
 
+type reviewAssignment struct {
+	RequestID string
+	Branch    string
+	Head      string
+}
+
 type agentState struct {
-	id, cwd string
-	turns   int
-	retired bool
-	request *store.RecruitRequest
+	id, cwd    string
+	turns      int
+	retired    bool
+	running    bool
+	request    *store.RecruitRequest
+	review     *reviewAssignment
+	reviewOnly bool
 }
 
 type roster struct {
-	agents          []*agentState
-	requestsHandled int
-	turns           *turnRegistry
+	agents               []*agentState
+	requestsHandled      int
+	turns                *turnRegistry
+	reviewDispatched     map[string]bool
+	autoReviewerBranches map[string]bool
+	reviewPendingSince   map[string]time.Time
 }
 
 func writeJSON(path string, value any) error {
@@ -89,6 +102,10 @@ func setupTeam(ctx context.Context, dir, team, repo, base string) error {
 }
 
 func (r *roster) onboard(ctx context.Context, dir, team string, request *store.RecruitRequest) (*agentState, error) {
+	return r.onboardWithOptions(ctx, dir, team, request, store.OnboardOptions{})
+}
+
+func (r *roster) onboardWithOptions(ctx context.Context, dir, team string, request *store.RecruitRequest, opts store.OnboardOptions) (*agentState, error) {
 	id := fmt.Sprintf("agent-%d", len(r.agents)+1)
 	cwd := filepath.Join(dir, "agents", id, "checkout")
 	if err := os.MkdirAll(filepath.Dir(cwd), 0700); err != nil {
@@ -102,10 +119,19 @@ func (r *roster) onboard(ctx context.Context, dir, team string, request *store.R
 			return nil, err
 		}
 	}
-	if err := store.OnboardAgent(dir, id); err != nil {
+	if opts.ReviewOnly {
+		// A dedicated reviewer may fetch/test the branch but cannot push code.
+		if _, err := gitutil.Run(ctx, cwd, "config", "remote.origin.pushurl", "file:///nonexistent/neil-review-readonly"); err != nil {
+			return nil, err
+		}
+	}
+	if err := store.OnboardAgentWithOptions(dir, id, opts); err != nil {
 		return nil, err
 	}
-	agent := &agentState{id: id, cwd: cwd, request: request}
+	agent := &agentState{id: id, cwd: cwd, request: request, reviewOnly: opts.ReviewOnly}
+	if opts.ReviewOnly {
+		agent.review = &reviewAssignment{RequestID: opts.ReviewRequestID, Branch: opts.ReviewBranch, Head: opts.ReviewHead}
+	}
 	r.agents = append(r.agents, agent)
 	return agent, nil
 }
@@ -115,26 +141,25 @@ func mainHead(ctx context.Context, team string) (string, error) {
 	return strings.TrimSpace(head), err
 }
 
-func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir, team, bin, task string, turns *turnRegistry) error {
-	turn := a.turns + 1
-	turnDir := filepath.Join(dir, "turns", a.id, fmt.Sprintf("t%d", turn))
+func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, turns *turnRegistry) (bool, error) {
+	turnDir := filepath.Join(dir, "turns", id, fmt.Sprintf("t%d", turn))
 	if err := os.MkdirAll(turnDir, 0700); err != nil {
-		return err
+		return false, err
 	}
-	snapshot, err := store.SnapshotForSlot(dir, a.id, a.id, turn == 1)
+	snapshot, err := store.SnapshotForSlot(dir, id, id, turn == 1)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := store.WriteCursor(dir, a.id, snapshot.NextCursor); err != nil {
-		return err
+	if err := store.WriteCursor(dir, id, snapshot.NextCursor); err != nil {
+		return false, err
 	}
 	head, err := mainHead(ctx, team)
 	if err != nil {
-		return err
+		return false, err
 	}
-	prompt := agentPrompt(task, dir, head, c, a, snapshot)
-	if err := store.RecordMessageDeliveries(dir, a.id, snapshot.Messages); err != nil {
-		return fmt.Errorf("record message deliveries for %s: %w", a.id, err)
+	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, snapshot)
+	if err := store.RecordMessageDeliveries(dir, id, snapshot.Messages); err != nil {
+		return false, fmt.Errorf("record message deliveries for %s: %w", id, err)
 	}
 	startedAt := time.Now()
 	turnFile := filepath.Join(turnDir, "turn.json")
@@ -147,26 +172,25 @@ func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir,
 		StartedAt  string  `json:"startedAt"`
 		DurationMs int64   `json:"durationMs"`
 		MainHead   string  `json:"mainHead"`
-	}{Slot: a.id, Account: a.id, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), MainHead: head}
+	}{Slot: id, Account: id, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), MainHead: head}
 	if err := writeJSON(turnFile, record); err != nil {
-		return err
+		return false, err
 	}
 	turnCtx, cancelTurn := context.WithCancelCause(ctx)
 	defer cancelTurn(nil)
-	unregister := turns.register(a.id, cancelTurn)
+	unregister := turns.register(id, cancelTurn)
 	defer unregister()
 	emit := func(typ string, payload any) error {
-		if _, err := store.AppendEvent(dir, store.AgentActor(a.id), typ, payload); err != nil {
-			return fmt.Errorf("record %s event for %s: %w", typ, a.id, err)
+		if _, err := store.AppendEvent(dir, store.AgentActor(id), typ, payload); err != nil {
+			return fmt.Errorf("record %s event for %s: %w", typ, id, err)
 		}
 		return nil
 	}
 	if err := emit("turn.started", map[string]any{"turn": turn}); err != nil {
-		return err
+		return false, err
 	}
-	p.log("Starting %s turn %d\n", a.id, turn)
-	failure := runAdapter(turnCtx, c.Agent, c.Timeout, a.cwd, dir, bin, a.id, prompt, turnDir)
-	a.turns = turn
+	p.log("Starting %s turn %d\n", id, turn)
+	failure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
 	record.Status, record.DurationMs = "completed", time.Since(startedAt).Milliseconds()
 	if failure != nil && (errors.Is(failure, errTurnStopped) || errors.Is(context.Cause(turnCtx), errTurnStopped)) {
 		// A stop_turn action ended this turn early. It is a graceful stop,
@@ -178,11 +202,12 @@ func executeTurn(ctx context.Context, p *progress, c config, a *agentState, dir,
 		record.Status, record.Error = "failed", &message
 	}
 	eventErr := emit("turn.finished", map[string]any{"turn": turn, "status": record.Status, "durationMs": record.DurationMs})
-	return errors.Join(failure, eventErr, writeJSON(turnFile, record))
+	return true, errors.Join(failure, eventErr, writeJSON(turnFile, record))
 }
 
-// finishTurn runs only after the round has drained and the turn was recorded
-// successfully. An exhausted turn budget is not itself a turn failure.
+// finishTurn runs only after the agent's turn has actually ended and was
+// recorded successfully. An exhausted turn budget or a completed dedicated
+// review assignment is retired immediately so capacity is freed safely.
 func finishTurn(p *progress, c config, a *agentState, dir string) error {
 	identity, err := store.GetIdentity(dir, a.id)
 	if err != nil {
@@ -195,7 +220,12 @@ func finishTurn(p *progress, c config, a *agentState, dir string) error {
 	case "retired":
 		a.retired = true
 	case "active":
-		if a.turns >= c.MaxTurnsPerAgent {
+		if a.reviewOnly {
+			if _, _, err := store.RetireIdentity(dir, a.id, a.id, "Completed dedicated review assignment"); err != nil {
+				return fmt.Errorf("retire dedicated reviewer %s: %w", a.id, err)
+			}
+			a.retired = true
+		} else if a.turns >= c.MaxTurnsPerAgent {
 			reason := fmt.Sprintf("Reached maxTurnsPerAgent (%d)", c.MaxTurnsPerAgent)
 			if _, _, err := store.RetireIdentity(dir, a.id, a.id, reason); err != nil {
 				return fmt.Errorf("retire %s after its final turn: %w", a.id, err)
@@ -222,11 +252,18 @@ func wait(ctx context.Context, delay time.Duration) error {
 	return context.Cause(ctx)
 }
 
-const recruitmentPollInterval = 100 * time.Millisecond
+const (
+	recruitmentPollInterval = 100 * time.Millisecond
+	// A busy peer briefly gets the chance to finish and pick up an open review
+	// before Neil falls back to recruiting a dedicated reviewer.
+	autoReviewerBusyGrace = time.Second
+)
 
 type turnOutcome struct {
-	agent *agentState
-	err   error
+	agent    *agentState
+	turn     int
+	executed bool
+	err      error
 }
 
 func (r *roster) activeCount() int {
@@ -239,104 +276,264 @@ func (r *roster) activeCount() int {
 	return active
 }
 
+func reviewDispatchKey(branch, head string) string {
+	return branch + "\x00" + head
+}
+
+func (r *roster) eligibleIdleReviewer(req integration.OpenRequest) *agentState {
+	for _, agent := range r.agents {
+		if agent.retired || agent.running || agent.reviewOnly {
+			continue
+		}
+		if agent.id == req.AuthorAccount || (req.AuthorSlot != "" && agent.id == req.AuthorSlot) {
+			continue
+		}
+		return agent
+	}
+	return nil
+}
+
+// hasOtherActiveReviewer reports whether any non-author ordinary agent is
+// still active, even if busy. Busy peers get their chance to pick up the open
+// request when their turn ends; fallback recruitment is only for the case
+// where no other ordinary agent exists at all.
+func (r *roster) hasOtherActiveReviewer(req integration.OpenRequest) bool {
+	for _, agent := range r.agents {
+		if agent.retired || agent.reviewOnly {
+			continue
+		}
+		if agent.id == req.AuthorAccount || (req.AuthorSlot != "" && agent.id == req.AuthorSlot) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func autoReviewerTask(req integration.OpenRequest) string {
+	return fmt.Sprintf(
+		"Review branch %s at exact head %s (review request %s). Fetch the branch, inspect the diff, and run relevant tests. Then approve with 'neil review approve %s --note \"...\"' or request changes with 'neil review changes %s --note \"...\"'. Do not modify repository code, do not edit, do not commit, do not push, do not claim work, and do not merge. If the branch head moved or the request was superseded, do not approve it. Retire with 'neil retire --reason \"...\"' after reporting your decision.",
+		req.Branch, req.Head, req.ID, req.ID, req.ID,
+	)
+}
+
+// recruitAutoReviewer queues and accepts one dedicated, read-only reviewer for
+// an open request. Callers deduplicate per branch/head before invoking it.
+func (r *roster) recruitAutoReviewer(ctx context.Context, p *progress, c config, dir, team string, req integration.OpenRequest, launch func(*agentState)) error {
+	request, err := store.AppendRecruitRequestFrom(dir, store.SystemActor(), autoReviewerTask(req))
+	if err != nil {
+		return fmt.Errorf("queue auto-reviewer for %s: %w", req.ID, err)
+	}
+	decision := store.RecruitDecision{RequestID: request.ID, Status: "rejected"}
+	agent, err := r.onboardWithOptions(ctx, dir, team, &request, store.OnboardOptions{
+		ReviewOnly: true, ReviewRequestID: req.ID, ReviewBranch: req.Branch, ReviewHead: req.Head,
+	})
+	if err != nil {
+		decision.Reason = "unable to prepare an agent: " + err.Error()
+		r.requestsHandled++
+		if appendErr := store.AppendRecruitDecision(dir, decision); appendErr != nil {
+			return errors.Join(fmt.Errorf("auto-reviewer for %s: %w", req.ID, err), fmt.Errorf("record recruit decision %s: %w", request.ID, appendErr))
+		}
+		p.log("Auto-reviewer for %s rejected: %s\n", req.ID, decision.Reason)
+		return fmt.Errorf("auto-reviewer for %s: %w", req.ID, err)
+	}
+	decision.Status, decision.Agent = "accepted", agent.id
+	if err := store.AppendRecruitDecision(dir, decision); err != nil {
+		return fmt.Errorf("record recruit decision %s: %w", request.ID, err)
+	}
+	if err := store.AppendAutoReviewer(dir, store.AutoReviewer{
+		Agent: agent.id, RequestID: req.ID, Branch: req.Branch, Head: req.Head,
+	}); err != nil {
+		return fmt.Errorf("record auto-reviewer %s: %w", agent.id, err)
+	}
+	r.requestsHandled++
+	if _, err := store.AppendEvent(dir, store.SystemActor(), "review.auto_recruited", map[string]any{
+		"agent": agent.id, "requestId": req.ID, "branch": req.Branch, "head": req.Head,
+	}); err != nil {
+		return fmt.Errorf("record auto-reviewer event for %s: %w", agent.id, err)
+	}
+	p.log("Auto-reviewer %s recruited for %s branch=%s head=%s (recruit request %s)\n", agent.id, req.ID, req.Branch, req.Head, request.ID)
+	launch(agent)
+	return nil
+}
+
 func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team, bin, task string) error {
-	var recruitErr error
+	if r.reviewDispatched == nil {
+		r.reviewDispatched = make(map[string]bool)
+	}
+	if r.autoReviewerBranches == nil {
+		r.autoReviewerBranches = make(map[string]bool)
+	}
+	if r.reviewPendingSince == nil {
+		r.reviewPendingSince = make(map[string]time.Time)
+	}
+	outcomes := make(chan turnOutcome)
+	poll := time.NewTicker(recruitmentPollInterval)
+	defer poll.Stop()
+	var failureErr error
+	running := 0
+	var nextLaunch time.Time
+	ctxDone := ctx.Done()
+	reviewReadLogged := false
+
+	startTurn := func(agent *agentState, notice *reviewAssignment) {
+		agent.running = true
+		running++
+		turn := agent.turns + 1
+		request := agent.request
+		review := agent.review
+		id, cwd := agent.id, agent.cwd
+		delay := time.Duration(0)
+		now := time.Now()
+		if now.Before(nextLaunch) {
+			delay = nextLaunch.Sub(now)
+		}
+		nextLaunch = now.Add(delay).Add(c.WakeStagger)
+		go func() {
+			executed := false
+			err := wait(ctx, delay)
+			if err == nil {
+				executed, err = executeTurn(ctx, p, c, id, cwd, turn, request, review, notice, dir, team, bin, task, r.turns)
+			}
+			outcomes <- turnOutcome{agent: agent, turn: turn, executed: executed, err: err}
+		}()
+	}
+
 	for {
-		if err := context.Cause(ctx); err != nil {
-			return errors.Join(recruitErr, err)
-		}
-		var runnable []*agentState
-		for _, agent := range r.agents {
-			if agent.retired {
-				continue
-			}
-			// Every newly onboarded identity gets a first turn even in the
-			// absence of unread notes or any other runnable agents.
-			if agent.turns == 0 {
-				runnable = append(runnable, agent)
-				continue
-			}
-			// If processing a later request failed, drain the first turns
-			// already promised before failing the run.
-			if recruitErr != nil {
-				continue
-			}
-			wake, err := store.HasUnread(dir, agent.id, agent.id)
-			if err != nil {
-				return err
-			}
-			if wake {
-				runnable = append(runnable, agent)
+		wakeAtBoundary := running == 0
+		if failureErr == nil {
+			if cause := context.Cause(ctx); cause != nil {
+				failureErr = cause
 			}
 		}
-		if len(runnable) == 0 {
-			if recruitErr != nil {
-				return recruitErr
+		if failureErr == nil {
+			if err := r.processAvailableRecruitments(ctx, p, c.MaxAgents, dir, team, func(agent *agentState) {
+				startTurn(agent, nil)
+			}); err != nil {
+				failureErr = errors.Join(failureErr, err)
+			}
+		}
+
+		if failureErr == nil {
+			var open []integration.OpenRequest
+			if c.wakeIdleEnabled() || c.autoReviewerEnabled() {
+				requests, err := integration.OpenRequests(dir)
+				if err != nil {
+					if !reviewReadLogged {
+						reviewReadLogged = true
+						p.log("Review scheduler: read open review requests: %v\n", err)
+					}
+				} else {
+					open = requests
+				}
+			}
+			for _, req := range open {
+				if failureErr != nil {
+					break
+				}
+				key := reviewDispatchKey(req.Branch, req.Head)
+				if r.reviewDispatched[key] {
+					continue
+				}
+				if idle := r.eligibleIdleReviewer(req); idle != nil {
+					delete(r.reviewPendingSince, key)
+					if c.wakeIdleEnabled() {
+						r.reviewDispatched[key] = true
+						startTurn(idle, &reviewAssignment{RequestID: req.ID, Branch: req.Branch, Head: req.Head})
+					}
+					continue
+				}
+				// No idle eligible agent exists. Recruit a dedicated reviewer as
+				// fallback when capacity allows; at the cap the request stays
+				// available for active agents without spawning another one.
+				if c.autoReviewerEnabled() && !r.autoReviewerBranches[req.Branch] && r.activeCount() < c.MaxAgents {
+					ready := !r.hasOtherActiveReviewer(req)
+					if !ready {
+						since, seen := r.reviewPendingSince[key]
+						if !seen {
+							r.reviewPendingSince[key] = time.Now()
+						} else if time.Since(since) >= autoReviewerBusyGrace {
+							ready = true
+						}
+					}
+					if ready {
+						delete(r.reviewPendingSince, key)
+						r.autoReviewerBranches[req.Branch] = true
+						r.reviewDispatched[key] = true
+						if err := r.recruitAutoReviewer(ctx, p, c, dir, team, req, func(agent *agentState) {
+							startTurn(agent, nil)
+						}); err != nil {
+							failureErr = errors.Join(failureErr, err)
+						}
+					}
+				}
+			}
+
+			if failureErr == nil && (c.wakeIdleEnabled() || wakeAtBoundary) {
+				for _, agent := range r.agents {
+					if failureErr != nil {
+						break
+					}
+					if agent.retired || agent.running {
+						continue
+					}
+					runnable := agent.turns == 0
+					if !runnable {
+						wake, err := store.HasUnread(dir, agent.id, agent.id)
+						if err != nil {
+							failureErr = errors.Join(failureErr, err)
+							break
+						}
+						runnable = wake
+					}
+					if runnable {
+						startTurn(agent, nil)
+					}
+				}
+			}
+		}
+
+		if running == 0 {
+			if failureErr != nil {
+				return r.processRecruitments(ctx, p, c.MaxAgents, dir, team, failureErr)
 			}
 			// Check for requests queued between the last decision pass and
 			// quiescence. Don't wait for requests or defer rejected ones.
-			before := len(r.agents)
-			recruitErr = r.processRecruitments(ctx, p, c.MaxAgents, dir, team, nil)
-			if len(r.agents) == before {
+			beforeAgents, beforeHandled := len(r.agents), r.requestsHandled
+			recruitErr := r.processRecruitments(ctx, p, c.MaxAgents, dir, team, nil)
+			if recruitErr != nil {
 				return recruitErr
 			}
-			continue
-		}
-		outcomes := make(chan turnOutcome)
-		participants := make([]*agentState, 0, len(runnable))
-		pending := 0
-		launch := func(agent *agentState, delay time.Duration) {
-			pending++
-			participants = append(participants, agent)
-			go func() {
-				err := wait(ctx, delay)
-				if err == nil {
-					err = executeTurn(ctx, p, c, agent, dir, team, bin, task, r.turns)
-				}
-				outcomes <- turnOutcome{agent: agent, err: err}
-			}()
-		}
-		for i, agent := range runnable {
-			launch(agent, time.Duration(i)*c.WakeStagger)
-		}
-		results := make(map[*agentState]error, len(runnable))
-		poll := time.NewTicker(recruitmentPollInterval)
-		ctxDone := ctx.Done()
-		for pending > 0 {
-			select {
-			case outcome := <-outcomes:
-				pending--
-				results[outcome.agent] = outcome.err
-			case <-poll.C:
-				if recruitErr != nil || context.Cause(ctx) != nil {
-					continue
-				}
-				if err := r.processAvailableRecruitments(ctx, p, c.MaxAgents, dir, team, func(agent *agentState) {
-					launch(agent, 0)
-				}); err != nil {
-					recruitErr = err
-					poll.Stop()
-				}
-			case <-ctxDone:
-				ctxDone = nil
-				poll.Stop()
+			if len(r.agents) > beforeAgents || r.requestsHandled > beforeHandled {
+				continue
 			}
+			return nil
 		}
-		poll.Stop()
-		var roundErrors []error
-		for _, agent := range participants {
-			err := results[agent]
-			if err == nil {
-				err = finishTurn(p, c, agent, dir)
-			}
-			if err != nil {
-				roundErrors = append(roundErrors, err)
-			}
+
+		var pollC <-chan time.Time
+		if failureErr == nil {
+			pollC = poll.C
 		}
-		roundErr := errors.Join(recruitErr, errors.Join(roundErrors...), context.Cause(ctx))
-		recruitErr = r.processRecruitments(ctx, p, c.MaxAgents, dir, team, roundErr)
-		if roundErr != nil {
-			return recruitErr
+		select {
+		case out := <-outcomes:
+			running--
+			out.agent.running = false
+			if out.executed {
+				out.agent.turns = out.turn
+			}
+			if out.err == nil {
+				if err := finishTurn(p, c, out.agent, dir); err != nil {
+					failureErr = errors.Join(failureErr, err)
+				}
+			} else {
+				failureErr = errors.Join(failureErr, out.err)
+			}
+		case <-pollC:
+		case <-ctxDone:
+			ctxDone = nil
+			if failureErr == nil {
+				failureErr = context.Cause(ctx)
+			}
 		}
 	}
 }

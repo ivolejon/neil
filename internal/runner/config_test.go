@@ -120,6 +120,7 @@ func TestReviewConfigExplicitValues(t *testing.T) {
 		{`{"agent":["test"],"review":{"wakeIdle":false,"autoReviewer":false}}`, false, false},
 		{`{"agent":["test"],"peerReview":false,"review":{"autoReviewer":true}}`, true, true},
 		{`{"agent":["test"],"review":{}}`, true, true},
+		{`{"agent":["test"],"review":null}`, true, true},
 	} {
 		c, err := parseConfig([]byte(tc.input))
 		if err != nil {
@@ -136,7 +137,6 @@ func TestReviewConfigValidation(t *testing.T) {
 		{`{"agent":["test"],"review":"on"}`, "review must be an object"},
 		{`{"agent":["test"],"review":[]}`, "review must be an object"},
 		{`{"agent":["test"],"review":true}`, "review must be an object"},
-		{`{"agent":["test"],"review":null}`, "review must be an object"},
 		{`{"agent":["test"],"review":{"wakeidle":false}}`, "unsupported review field"},
 		{`{"agent":["test"],"review":{"unknown":true}}`, "unsupported review field"},
 		{`{"agent":["test"],"review":{"wakeIdle":"false"}}`, "review.wakeIdle must be a boolean"},
