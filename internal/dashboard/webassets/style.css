@@ -94,15 +94,24 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .usage-chip[data-state="known"], #usage-coverage[data-state="known"] { color: var(--accent); border-color: currentColor; }
 .usage-chip[data-state="partial"], #usage-coverage[data-state="partial"] { color: var(--amber); border-color: currentColor; border-style: dashed; }
 .usage-chip[data-state="unknown"], #usage-coverage[data-state="unknown"] { color: var(--amber); border-color: currentColor; }
-.usage-series-list { list-style: none; margin: 0; padding: 0; }
-.usage-point { display: grid; grid-template-columns: auto minmax(4rem, 1fr) auto; align-items: center; gap: .45rem .6rem; padding: .35rem 0; border-top: 1px solid var(--edge); font-size: .74rem; }
-.usage-point:first-child { border-top: 0; }
-.usage-point > time { color: var(--muted); }
-.usage-point-label { color: var(--fg); font-size: .74rem; white-space: nowrap; }
-.usage-bars { display: grid; gap: .18rem; }
-.usage-bar { display: block; height: .32rem; border-radius: 2rem; background: #223148; overflow: hidden; }
-.usage-fill { display: block; height: 100%; background: var(--accent); }
-.usage-bar.cost .usage-fill { background: var(--amber); }
+.usage-chart-legend { display: flex; flex-wrap: wrap; gap: .35rem .75rem; color: var(--muted); font-size: .74rem; margin-bottom: .3rem; }
+.usage-key { display: inline-flex; align-items: center; gap: .3rem; }
+.usage-key::before { content: ''; display: inline-block; width: .85rem; height: .18rem; border-radius: 1rem; background: currentColor; }
+.usage-key.tokens { color: var(--accent); }
+.usage-key.cost { color: var(--amber); }
+.usage-key.gap { color: var(--amber); }
+.usage-key.gap::before { width: .35rem; height: .35rem; border-radius: 50%; }
+.usage-chart { display: block; width: 100%; height: auto; }
+.usage-chart text { font: .64rem var(--mono); fill: var(--muted); }
+.usage-gridline { stroke: var(--edge); stroke-width: 1; opacity: .65; }
+.usage-gridline.vertical { opacity: .35; }
+.usage-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.usage-line.tokens { stroke: var(--accent); }
+.usage-line.cost { stroke: var(--amber); }
+.usage-latest.tokens { fill: var(--accent); }
+.usage-latest.cost { fill: var(--amber); }
+.usage-gap { fill: var(--amber); }
+.usage-chart-caption { margin: .35rem 0 0; color: var(--muted); font-size: .74rem; line-height: 1.4; }
 .event-anchor { position: absolute; top: 1.79rem; }
 .event-dot { position: absolute; top: -.75rem; left: -.75rem; width: 1.5rem; height: 1.5rem; min-height: 0; padding: 0; border: 0; background: transparent; }
 /* Keep each visible diamond clickable above nearby transparent hit areas. */
@@ -156,5 +165,4 @@ footer { margin-top: 1.3rem; color: var(--muted); }
 @media (max-width: 45rem) {
   .event-grid, .usage-grid { grid-template-columns: 1fr; }
   .lane { grid-template-columns: 1fr; }
-  .usage-point { grid-template-columns: 1fr; }
 }

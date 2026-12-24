@@ -42,3 +42,12 @@ Inspireras av [Agenshs communications-vy](https://github.com/microsoft/Agensh/ra
 - Klick på agent eller länk filtrerar meddelandelistan. Visa avsändare, mottagare, tid och faktisk status: skickat, levererat eller kvitterat. Visa inte en senare kvittens om replaymarkören står före den. Om ett äldre loggformat saknar tid för en statusövergång, visa hellre okänd status än att gissa.
 - Återanvänd dashboardens replaykontroller och befintliga data där de räcker. Behåll läsbar lista som alternativ på liten skärm, stöd tangentbord och minskad rörelse, och håll vyn read-only.
 - Test: inkommande och utgående länkar räknas separat, ett teammeddelande räknas en gång, och framtida meddelanden och kvittenser läcker inte in i historiken. En ny meddelandehändelse i live-läge ger en puls i rätt riktning; samma händelse renderad igen ger ingen ny puls.
+
+## Realtidsuppdaterad usage-tidsserie
+
+"Over time" visas som ett kumulativt diagram i stället för en rad per usage-record. Vänster axel är kända tokens och höger axel är känd kostnad i USD; varje ny usage-rad utökar de kumulativa linjerna. Diagrammet uppdateras i realtid under pågående turer och skärs av vid replaymarkören.
+
+- Diagrammet visar bara record fram till vald tidpunkt i replay, så framtida rader påverkar inte historiken.
+- `unknown`-record och saknade turn-täckningar räknas aldrig som noll; de visas som täckningsmarkeringar under axeln och i förklaringen.
+- Fokusfiltret gäller även diagrammet. En sista punkt markeras för aktuell tokens/kostnad, och diagrammet har en läsbar textbeskrivning för skärmläsare.
+- Tester täcker liveuppdatering, replayavskärning, okänd täckning och skalning.
