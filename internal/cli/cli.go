@@ -57,6 +57,59 @@ Peer review and merge:
   neil review changes <id> --note <text>
   neil merge <branch>`
 
+const RecruitUsage = `Usage: neil recruit <task>
+       neil recruit --status
+       neil recruit --help | -h
+
+Queues one concrete <task> for recruitment. Use --status to check active
+agents, free capacity, queued requests and decisions without queuing a task.`
+
+type recruitArgs struct {
+	task   string
+	status bool
+	help   bool
+}
+
+// parseRecruitArgs parses recruit flags without touching run state. Unknown
+// options fail instead of being treated as task text.
+func parseRecruitArgs(args []string) (recruitArgs, error) {
+	var parsed recruitArgs
+	var positional []string
+	flagsDone := false
+	for _, arg := range args {
+		if !flagsDone {
+			switch arg {
+			case "--help", "-h":
+				return recruitArgs{help: true}, nil
+			case "--status":
+				if parsed.status {
+					return recruitArgs{}, errors.New("recruit --status may be given only once")
+				}
+				parsed.status = true
+				continue
+			case "--":
+				flagsDone = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-") && arg != "-" {
+				return recruitArgs{}, fmt.Errorf("unknown option %s for recruit; run 'neil recruit --help' for usage", arg)
+			}
+		}
+		positional = append(positional, arg)
+	}
+	if parsed.status {
+		if len(positional) != 0 {
+			return recruitArgs{}, errors.New("recruit --status takes no <task> argument")
+		}
+		return parsed, nil
+	}
+	if len(positional) != 1 {
+		return recruitArgs{}, errors.New("recruit requires one concrete <task> (quote the task), or --status to check requests")
+	}
+	parsed.task = positional[0]
+	return parsed, nil
+}
+
 type session struct {
 	// The shared board and review schemas reuse both identity envelope fields.
 	runDir, slot, account, cwd string
@@ -74,6 +127,18 @@ type runConfig struct {
 func Main(argv []string, getenv func(string) string, cwd string) (string, error) {
 	if len(argv) == 0 || argv[0] == "--help" || argv[0] == "-h" {
 		return Usage, nil
+	}
+	command, args := argv[0], argv[1:]
+	var recruit recruitArgs
+	if command == "recruit" {
+		var err error
+		recruit, err = parseRecruitArgs(args)
+		if err != nil {
+			return "", err
+		}
+		if recruit.help {
+			return RecruitUsage, nil
+		}
 	}
 	w := session{runDir: getenv("NEIL_RUN"), cwd: cwd}
 	if w.runDir == "" {
@@ -96,7 +161,6 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 			return "", errors.New("NEIL_RUN and NEIL_AGENT must be set; run from a Neil agent turn")
 		}
 	}
-	command, args := argv[0], argv[1:]
 	switch command {
 	case "board":
 		return w.board(args)
@@ -122,7 +186,7 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		}
 		return fmt.Sprintf("claimed %s (expires %s)", note.Label, note.ExpiresAt), nil
 	case "recruit":
-		return w.recruit(args, config)
+		return w.recruit(recruit, config)
 	case "retire":
 		_, flags, err := parseOptions(args, "reason")
 		if err != nil {
@@ -441,19 +505,16 @@ func (w session) message(argv []string) (string, error) {
 	}
 }
 
-func (w session) recruit(args []string, config runConfig) (string, error) {
+func (w session) recruit(args recruitArgs, config runConfig) (string, error) {
 	if !w.stable {
 		return "", errors.New("recruit is available only in new runs with an agent budget (maxAgents)")
 	}
-	if len(args) == 1 && args[0] != "--status" {
+	if !args.status {
 		if err := w.assertMayModify(); err != nil {
 			return "", err
 		}
 	}
-	if len(args) != 1 {
-		return "", errors.New("recruit requires one concrete <task> (quote the task), or --status to check requests")
-	}
-	if args[0] == "--status" {
+	if args.status {
 		team, err := w.teamStatus(config)
 		if err != nil {
 			return "", err
@@ -489,7 +550,7 @@ func (w session) recruit(args []string, config runConfig) (string, error) {
 		}
 		return team + "\n" + strings.Join(lines, "\n"), nil
 	}
-	request, err := store.AppendRecruitRequest(w.runDir, w.account, args[0])
+	request, err := store.AppendRecruitRequest(w.runDir, w.account, args.task)
 	if err != nil {
 		return "", err
 	}
