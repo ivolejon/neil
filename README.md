@@ -100,16 +100,18 @@ Here's what the version-flag example looks like from an agent checkout. A claim 
 | Moment | Command | What it does |
 | --- | --- | --- |
 | See what's underway | `neil board read` | Shows recent claims, findings, and summaries. |
-| Take a piece of work | `neil claim "Add the version flag" --delegation version` | Publishes a claim that expires after the configured TTL. |
+| Take a piece of work | `neil claim "Add the version flag" --delegation version` | Publishes a claim that expires after the configured TTL. Claims are normalized and near-duplicates of active claims or queued recruits are rejected with the overlapping owner. |
 | Coordinate with a peer | `neil msg send agent-2 "The flag prints one line"` | Sends a message to a specific active agent. Use `team` to address everyone. |
 | Acknowledge a message | `neil msg ack M1` | Records that the recipient read and acknowledged that message. |
-| Request another agent | `neil recruit "Add a regression test for --version"` | Queues a request for one concrete task. Neil processes it promptly when active capacity is available; use `neil recruit --status` to see active capacity, pending requests and outcomes. |
+| Request another agent | `neil recruit "Add a regression test for --version"` | Queues a request for one concrete task. Overlapping requests are rejected with a clear reason instead of queueing duplicate work. Neil processes requests promptly when active capacity is available; `neil recruit --status` shows free capacity, queued requests and outcomes, detected duplicates, and retirement recommendations. |
 | Ask for review | `neil review request agent-1/version` | Records the exact commit at the tip of an already-pushed branch. |
 | Review a branch | `neil review list`, then `neil review approve R1` or `neil review changes R1 --note "…"` | Records the reviewer's decision after they inspect the branch. |
 | Integrate the change | `neil merge agent-1/version` | Tries the merge against current team `main` and runs the configured check. |
 | Hand off or finish | `neil retire --reason "Version flag merged"` | Ends this agent's identity and records why. |
 
 A review is tied to a specific commit. If the branch changes, request a new review. When merging, Neil uses a temporary integration checkout and advances team `main` after the configured checks pass. This lets agents develop in parallel while integrating one change at a time.
+
+Claim and recruitment text is normalized (case, punctuation, spacing, generic action words, and simple word endings) before comparison. A near-duplicate is rejected when it overlaps an active, unexpired claim or a queued, undecided recruitment request; the error names the conflicting note or request and its owner. Distinct areas that only share generic words are not treated as duplicates. Rejected requests do not consume a queue slot or advance the concurrent limit, and equal agents and the configured claim TTL remain unchanged. Status recommendations are advisory: an active agent with no unique work (for example, only a duplicate claim) is suggested for retirement, but Neil never retires it automatically, and an agent with a legitimate distinct claim is never flagged merely for sharing similar words.
 
 ## How Neil runs the team
 
