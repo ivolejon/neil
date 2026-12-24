@@ -469,6 +469,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 	var nextLaunch time.Time
 	ctxDone := ctx.Done()
 	reviewReadLogged := false
+	recruitPoll := false
 
 	startTurn := func(agent *agentState, notice *reviewAssignment) {
 		agent.running = true
@@ -508,7 +509,9 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				recordError(err)
 			}
 		}
-		if failureErr == nil && policyStop == nil {
+		// With mid-round wakes disabled, retain the legacy recruitment poll
+		// instead of starting new agents immediately on every turn outcome.
+		if failureErr == nil && policyStop == nil && (wakeAtBoundary || c.wakeIdleEnabled() || recruitPoll) {
 			if err := r.processAvailableRecruitments(ctx, p, c.MaxAgents, dir, team, func(agent *agentState) {
 				startTurn(agent, nil)
 			}); err != nil {
@@ -516,6 +519,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 		}
 
+		recruitPoll = false
 		if failureErr == nil && policyStop == nil {
 			var open []integration.OpenRequest
 			if c.wakeIdleEnabled() || c.autoReviewerEnabled() {
@@ -634,6 +638,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				recordError(out.err)
 			}
 		case <-pollC:
+			recruitPoll = true
 		case <-ctxDone:
 			ctxDone = nil
 			if failureErr == nil {

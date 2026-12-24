@@ -281,11 +281,9 @@ JSON
 // cooldown must not spam the board.
 func TestBudgetWarningAppearsOnBoardWithCooldown(t *testing.T) {
 	f := setup(t)
+	// The system's warning note wakes agent-1 for the second turn.
 	agent := writeFakePi(t, f, `
 if [ "$NEIL_AGENT" = agent-2 ]; then
-  if [ ! -d "$NEIL_RUN/turns/$NEIL_AGENT/t2" ]; then
-    neil msg send agent-1 "wake for another turn" >&2
-  fi
   exit 0
 fi
 if [ -d "$NEIL_RUN/turns/$NEIL_AGENT/t2" ]; then
