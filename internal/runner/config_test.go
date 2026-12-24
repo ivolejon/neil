@@ -86,6 +86,66 @@ func TestConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestWakeRampAndBackoffConfig(t *testing.T) {
+	// A pre-existing config without the new wake keys keeps the historical
+	// scheduling behavior: ramp and backoff are disabled by default.
+	legacy, err := parseConfig([]byte(`{"agent":["test"],"wakeStaggerSeconds":0.125,"wake":{"tickerSeconds":0.5,"events":["board"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Wake.MaxStagger != 0 || legacy.Wake.Backoff != 0 || legacy.Wake.RampAgentThreshold != 16 || legacy.Wake.Ticker != 500*time.Millisecond {
+		t.Fatalf("unexpected legacy wake defaults: %+v", legacy.Wake)
+	}
+	if legacy.WakeStagger != 125*time.Millisecond || legacy.wakeRampSpacing(200) != 0 || legacy.wakeBackoff(1) != 0 {
+		t.Fatalf("legacy config gained ramp/backoff behavior: %+v", legacy)
+	}
+
+	configured, err := parseConfig([]byte(`{"maxAgents":32,"agent":["test"],"wake":{
+		"maxStaggerSeconds":120,"rampAgentThreshold":16,"backoffSeconds":15
+	}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if configured.Wake.MaxStagger != 120*time.Second || configured.Wake.RampAgentThreshold != 16 || configured.Wake.Backoff != 15*time.Second {
+		t.Fatalf("unexpected wake config: %+v", configured.Wake)
+	}
+	if configured.skillsEnabled() {
+		t.Fatal("wake ramp/backoff alone must not enable the skill loop")
+	}
+	// Small teams at or below the threshold get no extra ramp spacing.
+	if configured.wakeRampSpacing(1) != 0 || configured.wakeRampSpacing(16) != 0 {
+		t.Fatalf("small team should not be delayed: %v %v", configured.wakeRampSpacing(1), configured.wakeRampSpacing(16))
+	}
+	// A large team gets measurable progressive spacing up to maxStagger.
+	if got := configured.wakeRampSpacing(24); got != 60*time.Second {
+		t.Fatalf("ramp spacing at 24 agents = %s, want 60s", got)
+	}
+	if got := configured.wakeRampSpacing(32); got != 120*time.Second {
+		t.Fatalf("ramp spacing at 32 agents = %s, want 120s", got)
+	}
+	if got := configured.wakeRampSpacing(64); got != 120*time.Second {
+		t.Fatalf("ramp spacing should cap at maxStagger, got %s", got)
+	}
+	if got := configured.wakeBackoff(1); got != 15*time.Second {
+		t.Fatalf("first backoff = %s, want 15s", got)
+	}
+	if got := configured.wakeBackoff(3); got != 60*time.Second {
+		t.Fatalf("third backoff = %s, want 60s", got)
+	}
+	if got := configured.wakeBackoff(10); got != 120*time.Second {
+		t.Fatalf("backoff should cap at 8x base, got %s", got)
+	}
+
+	// Explicit zeros disable opt-in safeguards.
+	zero, err := parseConfig([]byte(`{"agent":["test"],"wake":{"maxStaggerSeconds":0,"rampAgentThreshold":1,"backoffSeconds":0}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zero.Wake.RampAgentThreshold != 1 || zero.wakeRampSpacing(10) != 0 || zero.wakeBackoff(2) != 0 {
+		t.Fatalf("zero settings should disable ramp/backoff: %+v", zero.Wake)
+	}
+}
+
 func TestReviewConfigDefaults(t *testing.T) {
 	c, err := parseConfig([]byte(`{"agent":["test"]}`))
 	if err != nil {
@@ -288,6 +348,15 @@ func TestRuntimeConfigValidation(t *testing.T) {
 		{`{"agent":["test"],"wake":{"tickerSeconds":0}}`, "wake.tickerSeconds must be a number"},
 		{`{"agent":["test"],"wake":{"events":["bogus"]}}`, "invalid event kind"},
 		{`{"agent":["test"],"wake":{"other":1}}`, "unsupported wake field"},
+		{`{"agent":["test"],"wake":{"maxStaggerSeconds":-1}}`, "wake.maxStaggerSeconds must be a number from 0 to 86400"},
+		{`{"agent":["test"],"wake":{"maxStaggerSeconds":86401}}`, "wake.maxStaggerSeconds must be a number from 0 to 86400"},
+		{`{"agent":["test"],"wake":{"maxStaggerSeconds":"5"}}`, "wake.maxStaggerSeconds must be a number from 0 to 86400"},
+		{`{"agent":["test"],"wake":{"rampAgentThreshold":0}}`, "wake.rampAgentThreshold must be an integer from 1 to 256"},
+		{`{"agent":["test"],"wake":{"rampAgentThreshold":257}}`, "wake.rampAgentThreshold must be an integer from 1 to 256"},
+		{`{"agent":["test"],"wake":{"rampAgentThreshold":1.5}}`, "wake.rampAgentThreshold must be an integer from 1 to 256"},
+		{`{"agent":["test"],"wake":{"backoffSeconds":-0.1}}`, "wake.backoffSeconds must be a number from 0 to 86400"},
+		{`{"agent":["test"],"wake":{"backoffSeconds":86401}}`, "wake.backoffSeconds must be a number from 0 to 86400"},
+		{`{"agent":["test"],"wake":{"backoffSeconds":true}}`, "wake.backoffSeconds must be a number from 0 to 86400"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			if _, err := parseConfig([]byte(tc.input)); err == nil || !strings.Contains(err.Error(), tc.want) {

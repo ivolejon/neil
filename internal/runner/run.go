@@ -192,7 +192,7 @@ func mainHead(ctx context.Context, team string) (string, error) {
 	return strings.TrimSpace(head), err
 }
 
-func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
+func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, gate *wakeGate, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
 	snapshot, err := store.SnapshotForSlot(dir, id, id, turn == 1)
 	if err != nil {
 		return false, err
@@ -252,15 +252,71 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 		}
 		return nil
 	}
-	var stopFollowing func() piUsageResult
-	if piJSONMode(c.Agent) {
-		// Use the observation time for live events, not the turn's start time.
-		stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
+	// A configured wake backoff enables bounded retries within the same turn,
+	// so the agent identity and turn registry are never started twice. Every
+	// wait (including a global backoff caused by another agent) is bound to the
+	// turn context, which carries run timeout and cancellation.
+	attempts := 1
+	if c.Wake.Backoff > 0 {
+		attempts = maxWakeRetryAttempts
 	}
-	failure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
+	var failure error
 	var live piUsageResult
-	if stopFollowing != nil {
-		live = stopFollowing()
+	for attempt := 1; ; attempt++ {
+		if attempt > 1 && gate != nil {
+			if waitErr := gate.wait(turnCtx); waitErr != nil {
+				failure = waitErr
+				break
+			}
+		}
+		var stopFollowing func() piUsageResult
+		if piJSONMode(c.Agent) {
+			// Use the observation time for live events, not the turn's start time.
+			stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
+		}
+		attemptFailure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
+		var attemptLive piUsageResult
+		if stopFollowing != nil {
+			attemptLive = stopFollowing()
+		}
+		if attemptLive.reported {
+			live.reported = true
+		}
+		if attemptLive.err != nil && live.err == nil {
+			live.err = attemptLive.err
+		}
+		failure = attemptFailure
+		if failure == nil || attempt >= attempts {
+			break
+		}
+		if errors.Is(failure, errTurnStopped) || errors.Is(context.Cause(turnCtx), errTurnStopped) {
+			break
+		}
+		if context.Cause(turnCtx) != nil {
+			break
+		}
+		// A turn timeout is a bounded attempt outcome, not a rate-limit signal.
+		if strings.Contains(failure.Error(), "timed out") {
+			break
+		}
+		delay := c.wakeBackoff(attempt)
+		if delay <= 0 {
+			break
+		}
+		if gate != nil {
+			gate.blockUntil(time.Now().Add(delay))
+		}
+		rateLimited := wakeRateLimited(adapterFailureOutput(turnDir) + "\n" + failure.Error())
+		if err := emit("turn.backoff", map[string]any{
+			"turn": turn, "attempt": attempt, "delayMs": delay.Milliseconds(), "rateLimited": rateLimited,
+		}); err != nil {
+			return false, err
+		}
+		reason := "adapter failure"
+		if rateLimited {
+			reason = "rate limit"
+		}
+		p.log("Backing off %s turn %d for %s (%s, attempt %d)\n", id, turn, delay, reason, attempt)
 	}
 	// Use the end-of-turn report (or an explicit unknown marker) only if
 	// there was no live Pi usage. Never read and count the stdout again.
@@ -329,6 +385,58 @@ func finishTurn(p *progress, c config, a *agentState, dir string) error {
 	}
 	p.log("Finished %s turn %d\n", a.id, a.turns)
 	return nil
+}
+
+// adapterFailureOutput reads a bounded slice of the current attempt output for
+// rate-limit classification. It never enters events or prompts.
+func adapterFailureOutput(turnDir string) string {
+	var output strings.Builder
+	for _, name := range []string{"stderr.txt", "stdout.txt"} {
+		f, err := os.Open(filepath.Join(turnDir, name))
+		if err != nil {
+			continue
+		}
+		data, _ := io.ReadAll(io.LimitReader(f, 64<<10))
+		f.Close()
+		if len(data) == 0 {
+			continue
+		}
+		if output.Len() > 0 {
+			output.WriteByte('\n')
+		}
+		output.Write(data)
+	}
+	return output.String()
+}
+
+// wakeGate distributes a global backoff deadline without cancelling in-flight
+// turns. Waiters stop immediately on run timeout or context cancellation.
+type wakeGate struct {
+	mu    sync.Mutex
+	until time.Time
+}
+
+func (g *wakeGate) blockUntil(deadline time.Time) {
+	g.mu.Lock()
+	if deadline.After(g.until) {
+		g.until = deadline
+	}
+	g.mu.Unlock()
+}
+
+func (g *wakeGate) wait(ctx context.Context) error {
+	for {
+		g.mu.Lock()
+		until := g.until
+		g.mu.Unlock()
+		if delay := time.Until(until); delay > 0 {
+			if err := wait(ctx, delay); err != nil {
+				return err
+			}
+			continue
+		}
+		return context.Cause(ctx)
+	}
 }
 
 func wait(ctx context.Context, delay time.Duration) error {
@@ -585,6 +693,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		r.reviewPendingSince = make(map[string]time.Time)
 	}
 	outcomes := make(chan turnOutcome)
+	gate := &wakeGate{}
 	poll := time.NewTicker(recruitmentPollInterval)
 	defer poll.Stop()
 	var failureErr, policyStop error
@@ -615,10 +724,15 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		if now.Before(nextLaunch) {
 			delay = nextLaunch.Sub(now)
 		}
-		nextLaunch = now.Add(delay).Add(c.WakeStagger)
+		// Ramp adds launch spacing only above the configured team threshold;
+		// it never changes agent permissions, claims, review, or merge rules.
+		nextLaunch = now.Add(delay).Add(c.WakeStagger).Add(c.wakeRampSpacing(r.activeCount()))
 		go func() {
 			executed := false
 			err := wait(ctx, delay)
+			if err == nil && gate != nil {
+				err = gate.wait(ctx)
+			}
 			if err == nil && reviewOnly && review != nil {
 				// Re-check right before a dedicated reviewer starts its turn; a
 				// peer may have resolved or superseded the request while it was
@@ -632,7 +746,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				}
 			}
 			if err == nil {
-				executed, err = executeTurn(ctx, p, c, id, cwd, turn, request, review, notice, dir, team, bin, task, r.turns, r.budget)
+				executed, err = executeTurn(ctx, p, c, id, cwd, turn, request, review, notice, dir, team, bin, task, gate, r.turns, r.budget)
 			}
 			outcomes <- turnOutcome{agent: agent, turn: turn, executed: executed, err: err}
 		}()

@@ -75,6 +75,11 @@ type budgetConfig struct {
 type wakeConfig struct {
 	Ticker time.Duration
 	Events []string
+	// Ramp and backoff are opt-in scheduling safeguards. Their zero values
+	// preserve the historical start order and fail-fast adapter behaviour.
+	MaxStagger         time.Duration
+	RampAgentThreshold int
+	Backoff            time.Duration
 }
 
 func defaultBudgetConfig() budgetConfig {
@@ -82,7 +87,19 @@ func defaultBudgetConfig() budgetConfig {
 }
 
 func defaultWakeConfig() wakeConfig {
-	return wakeConfig{Ticker: 250 * time.Millisecond}
+	return wakeConfig{Ticker: 250 * time.Millisecond, RampAgentThreshold: 16}
+}
+
+// wakeRampSpacing returns the extra delay between launches caused by the
+// configured ramp. Small teams at or below the threshold get none.
+func (c config) wakeRampSpacing(active int) time.Duration {
+	return wakeRampDelay(active, c.Wake.RampAgentThreshold, c.MaxAgents, c.Wake.MaxStagger)
+}
+
+// wakeBackoffDelay returns the exponential delay before the next adapter
+// attempt. It is zero when backoff is disabled.
+func (c config) wakeBackoff(attempt int) time.Duration {
+	return backoffDelay(c.Wake.Backoff, attempt)
 }
 
 // skillsEnabled reports whether the runner should start the skill loop. Hooks
@@ -144,7 +161,7 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 		}
 		for key := range obj {
 			switch key {
-			case "tickerSeconds", "events":
+			case "tickerSeconds", "events", "maxStaggerSeconds", "rampAgentThreshold", "backoffSeconds":
 			default:
 				return skills, hooks, budget, wake, fmt.Errorf("unsupported wake field %q", key)
 			}
@@ -154,6 +171,15 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 			return skills, hooks, budget, wake, err
 		}
 		if wake.Events, err = parseRuntimeEvents(obj["events"], "wake.events"); err != nil {
+			return skills, hooks, budget, wake, err
+		}
+		if wake.MaxStagger, err = runtimeSeconds(obj, "maxStaggerSeconds", wake.MaxStagger, 0, 86400, "wake."); err != nil {
+			return skills, hooks, budget, wake, err
+		}
+		if wake.RampAgentThreshold, err = runtimeInteger(obj, "rampAgentThreshold", wake.RampAgentThreshold, 1, 256, "wake."); err != nil {
+			return skills, hooks, budget, wake, err
+		}
+		if wake.Backoff, err = runtimeSeconds(obj, "backoffSeconds", wake.Backoff, 0, 86400, "wake."); err != nil {
 			return skills, hooks, budget, wake, err
 		}
 	}
