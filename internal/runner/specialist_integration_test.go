@@ -58,12 +58,14 @@ func TestTesterSkillPublishesResultsJudgeAndKeepsRegularTeamCap(t *testing.T) {
 case "$NEIL_AGENT" in
   agent-1)
     wait_for_condition 'grep -q "test suite=unit status=passed" "$NEIL_RUN/shared/board.jsonl" 2>/dev/null'
-    wait_for_condition 'grep -q "judge verdict=pass suite=unit" "$NEIL_RUN/shared/board.jsonl" 2>/dev/null'
+    wait_for_condition 'grep -q "test suite=judge status=passed" "$NEIL_RUN/shared/board.jsonl" 2>/dev/null'
     grep -q 'test suite=unit status=passed' "$NEIL_RUN/shared/board.jsonl" || exit 51
-    grep -q 'judge verdict=pass suite=unit' "$NEIL_RUN/shared/board.jsonl" || exit 52
-    grep -q 'unit suite passed by agent-2' "$NEIL_RUN/shared/messages.jsonl" || exit 53
+    grep -q 'test suite=judge status=passed' "$NEIL_RUN/shared/board.jsonl" || exit 52
+    grep -q 'suite=unit status=passed agent=agent-2' "$NEIL_RUN/shared/messages.jsonl" || exit 53
+    grep -q 'suite=judge status=passed agent=agent-3' "$NEIL_RUN/shared/messages.jsonl" || exit 53
     test -s "$NEIL_RUN/skill-agents/agent-2/tests/result.txt" || exit 54
     test -s "$NEIL_RUN/skill-agents/agent-3/tests/judge.txt" || exit 55
+    neil test list > "$NEIL_RUN/test-list" || exit 56
     neil retire --reason "specialist results observed"
     ;;
   *)
@@ -72,15 +74,15 @@ case "$NEIL_AGENT" in
       *"test agent"*)
         mkdir -p "$NEIL_RUN/skill-agents/$NEIL_AGENT/tests"
         echo "unit test artifact" > "$NEIL_RUN/skill-agents/$NEIL_AGENT/tests/result.txt"
-        neil board write OBSERVED "test suite=unit status=passed artifact=agent-2/tests/result.txt"
-        neil msg send team "unit suite passed by $NEIL_AGENT"
+        neil test report --suite unit --status passed --summary "unit suite passed" \
+          --artifact "skill-agents/$NEIL_AGENT/tests/result.txt" --skill tester --role tester
         neil retire --reason "test complete"
         ;;
       *"judge agent"*)
         mkdir -p "$NEIL_RUN/skill-agents/$NEIL_AGENT/tests"
         echo "judge artifact" > "$NEIL_RUN/skill-agents/$NEIL_AGENT/tests/judge.txt"
-        neil board write OBSERVED "judge verdict=pass suite=unit"
-        neil msg send team "judge passed by $NEIL_AGENT"
+        neil test report --suite judge --status passed --summary "judge verdict=pass" \
+          --artifact "skill-agents/$NEIL_AGENT/tests/judge.txt" --skill tester --role judge
         neil retire --reason "judge complete"
         ;;
       *) exit 60 ;;
@@ -141,12 +143,29 @@ esac`, map[string]any{
 		}
 	}
 	board := read(t, dir, "shared/board.jsonl")
-	if !strings.Contains(board, "test suite=unit status=passed") || !strings.Contains(board, "judge verdict=pass suite=unit") {
+	if !strings.Contains(board, "test suite=unit status=passed") || !strings.Contains(board, "test suite=judge status=passed") {
 		t.Errorf("board missing specialist results: %s", board)
 	}
 	messages := read(t, dir, "shared/messages.jsonl")
-	if !strings.Contains(messages, "unit suite passed by agent-2") || !strings.Contains(messages, "judge passed by agent-3") {
+	if !strings.Contains(messages, "suite=unit status=passed agent=agent-2") || !strings.Contains(messages, "suite=judge status=passed agent=agent-3") {
 		t.Errorf("messages missing specialist results: %s", messages)
+	}
+	results, err := store.ReadTestResults(dir)
+	if err != nil || len(results) != 2 {
+		t.Fatalf("test results = %+v, %v", results, err)
+	}
+	if results[0].Agent != "agent-2" || results[0].Skill != "tester" || results[0].Role != "tester" || results[0].Status != "passed" ||
+		results[0].Artifact != "skill-agents/agent-2/tests/result.txt" {
+		t.Errorf("unexpected test result: %+v", results[0])
+	}
+	if results[1].Agent != "agent-3" || results[1].Skill != "tester" || results[1].Role != "judge" || results[1].Status != "passed" {
+		t.Errorf("unexpected judge result: %+v", results[1])
+	}
+	if list := read(t, dir, "test-list"); !strings.Contains(list, "suite=unit status=passed") || !strings.Contains(list, "suite=judge status=passed") {
+		t.Errorf("neil test list missing results: %s", list)
+	}
+	if countEvents(readEvents(t, dir), "skill.test_result", "status", "passed") != 2 {
+		t.Errorf("missing skill.test_result events: %s", read(t, dir, "shared/events.jsonl"))
 	}
 }
 

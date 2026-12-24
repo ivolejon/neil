@@ -408,11 +408,13 @@ You do not count against the regular team's maxAgents.
   directory. Do not modify team checkouts, team main, or shared log files directly.
 - Pushing, merging, claiming, recruiting, requesting review, and submitting review
   decisions are disabled for specialist agents.
-- Report results through the allowed action path: use the 'neil' CLI for board notes
-  (for example 'neil board write OBSERVED "suite PASS ..." --delegation %[2]s') and
-  messages ('neil msg send team "..."'). Board message text is concise and single-line.
-- Put larger test artifacts in your own test directory and mention their path/reference
-  in the board note or message.
+- Report results through the allowed action path. Prefer structured reporting:
+  'neil test report --suite <name> --status <passed|failed|error|skipped> --summary "<text>"
+  --artifact <relative-path> --skill %[2]s --role <tester|judge>'. This writes a bounded
+  test result, board note and team message. You may also use 'neil board write ...'
+  and 'neil msg send team "..."' for additional concise status. Board text is single-line.
+- Put test artifacts in your own test directory and pass their path relative to the run
+  directory (for example skill-agents/<agent>/tests/result.txt) to 'neil test report'.
 - Retire with 'neil retire --reason "..."' when finished. Your process and turns are
   bounded by the configured turn budget and timeout.
 
@@ -422,7 +424,7 @@ You do not count against the regular team's maxAgents.
 
 ## Before finishing
 
-1. Publish one clear result note on the board and one message to the team.
+1. Publish one clear structured result with 'neil test report' (or board/message actions).
 2. Keep any artifact files under %[8]s.
 `, roleTitle, sub.name, task, dir, head, id, cwd, testDir, maxTurns, turn, roleInstructions)
 }
