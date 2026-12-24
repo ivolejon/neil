@@ -32,6 +32,23 @@ type skillConfig struct {
 	Builtin        string
 	Timeout        time.Duration
 	MaxOutputBytes int
+	Threshold      time.Duration
+	Cooldown       time.Duration
+	MaxActions     int
+}
+
+type livenessDefaults struct {
+	interval   time.Duration
+	threshold  time.Duration
+	maxActions int
+}
+
+var livenessBuiltins = map[string]livenessDefaults{
+	"deadline":         {interval: time.Second, threshold: time.Minute, maxActions: 1},
+	"publish_nudge":    {maxActions: 3},
+	"idle_watchdog":    {interval: 5 * time.Second, threshold: 2 * time.Minute, maxActions: 3},
+	"silence_watchdog": {interval: 5 * time.Second, threshold: 2 * time.Minute, maxActions: 3},
+	"progress_digest":  {interval: time.Minute, maxActions: 20},
 }
 
 type hookConfig struct {
@@ -142,6 +159,7 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 	}
 
 	seen := make(map[string]bool)
+	seenLiveness := make(map[string]bool)
 	if v, present := fields["skills"]; present && v != nil {
 		entries, ok := v.([]any)
 		if !ok {
@@ -155,7 +173,8 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 			}
 			for key := range obj {
 				switch key {
-				case "name", "events", "intervalSeconds", "command", "builtin", "timeoutSeconds", "maxOutputBytes":
+				case "name", "events", "intervalSeconds", "command", "builtin", "timeoutSeconds", "maxOutputBytes",
+					"thresholdSeconds", "cooldownSeconds", "maxActions":
 				default:
 					return skills, hooks, budget, wake, fmt.Errorf("unsupported field %s.%s", path, key)
 				}
@@ -163,6 +182,12 @@ func parseRuntimeConfig(fields map[string]any) (skillSettings, []hookConfig, bud
 			entry, err := parseSkillEntry(obj, path, budget, seen)
 			if err != nil {
 				return skills, hooks, budget, wake, err
+			}
+			if _, isLiveness := livenessBuiltins[entry.Builtin]; isLiveness {
+				if seenLiveness[entry.Builtin] {
+					return skills, hooks, budget, wake, fmt.Errorf("%s.builtin %q is duplicated", path, entry.Builtin)
+				}
+				seenLiveness[entry.Builtin] = true
 			}
 			skills.Entries = append(skills.Entries, entry)
 		}
@@ -224,9 +249,6 @@ func parseSkillEntry(obj map[string]any, path string, budget budgetConfig, seen 
 	if entry.Events, err = parseRuntimeEvents(obj["events"], path+".events"); err != nil {
 		return entry, err
 	}
-	if entry.Interval, err = runtimeSeconds(obj, "intervalSeconds", 0, 0, 86400, path+"."); err != nil {
-		return entry, err
-	}
 	_, hasCommand := obj["command"]
 	_, hasBuiltin := obj["builtin"]
 	switch {
@@ -237,11 +259,15 @@ func parseSkillEntry(obj map[string]any, path string, budget budgetConfig, seen 
 			return entry, err
 		}
 	case hasBuiltin:
-		if entry.Builtin, ok = obj["builtin"].(string); !ok || entry.Builtin != "log" {
-			return entry, fmt.Errorf("%s.builtin must be \"log\"", path)
+		entry.Builtin, _ = obj["builtin"].(string)
+		if _, isLiveness := livenessBuiltins[entry.Builtin]; !isLiveness && entry.Builtin != "log" {
+			return entry, fmt.Errorf("%s.builtin must be log, deadline, publish_nudge, idle_watchdog, silence_watchdog, or progress_digest", path)
 		}
 	default:
 		return entry, fmt.Errorf("%s requires command or builtin", path)
+	}
+	if err := parseSkillTiming(obj, path, &entry); err != nil {
+		return entry, err
 	}
 	if entry.Timeout, err = runtimeSeconds(obj, "timeoutSeconds", entry.Timeout, 0.01, 3600, path+"."); err != nil {
 		return entry, err
@@ -250,6 +276,43 @@ func parseSkillEntry(obj map[string]any, path string, budget budgetConfig, seen 
 		return entry, err
 	}
 	return entry, nil
+}
+
+func parseSkillTiming(obj map[string]any, path string, entry *skillConfig) error {
+	defaults, isLiveness := livenessBuiltins[entry.Builtin]
+	prefix := path + "."
+	minInterval, maxInterval := 0.0, 86400.0
+	if isLiveness {
+		if defaults.interval > 0 {
+			minInterval = 0.001
+		} else {
+			maxInterval = 0 // publish_nudge reacts to completed turns, not ticks.
+		}
+	}
+	var err error
+	if entry.Interval, err = runtimeSeconds(obj, "intervalSeconds", defaults.interval, minInterval, maxInterval, prefix); err != nil {
+		return err
+	}
+	if defaults.threshold > 0 {
+		if entry.Threshold, err = runtimeSeconds(obj, "thresholdSeconds", defaults.threshold, 0.001, 86400, prefix); err != nil {
+			return err
+		}
+	} else if obj["thresholdSeconds"] != nil {
+		return fmt.Errorf("%sthresholdSeconds is only supported for deadline and watchdog skills", prefix)
+	}
+	if !isLiveness {
+		for _, key := range []string{"cooldownSeconds", "maxActions"} {
+			if obj[key] != nil {
+				return fmt.Errorf("%s%s is only supported for liveness skills", prefix, key)
+			}
+		}
+		return nil
+	}
+	if entry.Cooldown, err = runtimeSeconds(obj, "cooldownSeconds", time.Minute, 0.001, 86400, prefix); err != nil {
+		return err
+	}
+	entry.MaxActions, err = runtimeInteger(obj, "maxActions", defaults.maxActions, 1, 1_000_000, prefix)
+	return err
 }
 
 func parseHookEntry(obj map[string]any, path string, budget budgetConfig, seen map[string]bool) (hookConfig, error) {

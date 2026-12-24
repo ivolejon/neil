@@ -201,6 +201,44 @@ func TestRuntimeConfigDefaultsAndOptIn(t *testing.T) {
 	}
 }
 
+func TestLivenessSkillConfig(t *testing.T) {
+	c, err := parseConfig([]byte(`{
+		"agent":["test"],
+		"skills":[
+			{"name":"run-end","builtin":"deadline"},
+			{"name":"publish","builtin":"publish_nudge"},
+			{"name":"idle","builtin":"idle_watchdog"},
+			{"name":"quiet","builtin":"silence_watchdog","intervalSeconds":0.01,"thresholdSeconds":1.25,"cooldownSeconds":0.5,"maxActions":2},
+			{"name":"digest","builtin":"progress_digest"},
+			{"name":"logger","builtin":"log"}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		builtin                       string
+		interval, threshold, cooldown time.Duration
+		maxActions                    int
+	}{
+		{"deadline", time.Second, time.Minute, time.Minute, 1},
+		{"publish_nudge", 0, 0, time.Minute, 3},
+		{"idle_watchdog", 5 * time.Second, 2 * time.Minute, time.Minute, 3},
+		{"silence_watchdog", 10 * time.Millisecond, 1250 * time.Millisecond, 500 * time.Millisecond, 2},
+		{"progress_digest", time.Minute, 0, time.Minute, 20},
+		{"log", 0, 0, 0, 0},
+	}
+	if !c.skillsEnabled() || len(c.Skills.Entries) != len(want) {
+		t.Fatalf("unexpected skills: %+v", c.Skills.Entries)
+	}
+	for i, w := range want {
+		s := c.Skills.Entries[i]
+		if s.Builtin != w.builtin || s.Interval != w.interval || s.Threshold != w.threshold || s.Cooldown != w.cooldown || s.MaxActions != w.maxActions {
+			t.Errorf("skill %d: got %+v, want %+v", i, s, w)
+		}
+	}
+}
+
 func TestRuntimeConfigValidation(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{`{"agent":["test"],"skills":{}}`, "skills must be an array"},
@@ -217,6 +255,15 @@ func TestRuntimeConfigValidation(t *testing.T) {
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","extra":1}]}`, "unsupported field skills[0].extra"},
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","events":["nope"]}]}`, "invalid event kind"},
 		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","intervalSeconds":-1}]}`, "intervalSeconds must be a number"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"deadline"},{"name":"b","builtin":"deadline"}]}`, "builtin \"deadline\" is duplicated"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"progress_digest","intervalSeconds":0}]}`, "intervalSeconds must be a number"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"publish_nudge","intervalSeconds":1}]}`, "intervalSeconds must be a number"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"idle_watchdog","thresholdSeconds":0}]}`, "thresholdSeconds must be a number"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"progress_digest","thresholdSeconds":10}]}`, "thresholdSeconds is only supported"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"silence_watchdog","cooldownSeconds":-1}]}`, "cooldownSeconds must be a number"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"publish_nudge","maxActions":0}]}`, "maxActions must be an integer"},
+		{`{"agent":["test"],"skills":[{"name":"a","builtin":"log","cooldownSeconds":1}]}`, "cooldownSeconds is only supported"},
+		{`{"agent":["test"],"skills":[{"name":"a","command":["x"],"maxActions":1}]}`, "maxActions is only supported"},
 		{`{"agent":["test"],"skills":[{"name":"a","command":[]}]}`, "nonempty command array"},
 		{`{"agent":["test"],"skills":[{"name":"a","command":[""]}]}`, "empty program"},
 		{`{"agent":["test"],"skills":[{"name":"a","command":["x","\u0000"]}]}`, "without NUL"},
