@@ -3,6 +3,7 @@ package runner_test
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,6 +93,54 @@ JSON
 	// second turn even though the warning board note made one runnable.
 	if turns := readUsageRun(t, dir); turns.Usage == nil || turns.Usage.Records != 1 {
 		t.Fatalf("budget stop still started another turn: %+v", turns)
+	}
+}
+
+func TestLiveBudgetStopsPreparingTurnWithoutCancelingActiveTurn(t *testing.T) {
+	f := setup(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEIL_TEST_GIT", realGit)
+	t.Setenv("NEIL_TEST_GATE", f.dir)
+	t.Setenv("PATH", f.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The second turn pauses during read-only preparation, after the scheduler
+	// has selected it but before it starts. Only release it once usage is live.
+	f.write(filepath.Join(f.dir, "git"), `#!/bin/sh
+set -eu
+if [ "$*" = "-c core.hooksPath=/dev/null rev-parse refs/heads/main" ]; then
+  if ! mkdir "$NEIL_TEST_GATE/first-preparation" 2>/dev/null; then
+    touch "$NEIL_TEST_GATE/preparing"
+    while [ ! -f "$NEIL_TEST_GATE/release" ]; do sleep 0.02; done
+  fi
+fi
+exec "$NEIL_TEST_GIT" "$@"
+`, 0700)
+	dir := f.runOK(`
+mkdir "$NEIL_TEST_GATE/adapter-started"
+while [ ! -f "$NEIL_TEST_GATE/preparing" ]; do sleep 0.02; done
+printf '{"at":"2026-02-01T10:00:00Z","agent":"%s","turn":1,"costUsd":1}\n' "$NEIL_AGENT" > "$NEIL_RUN/shared/usage.tmp"
+mv "$NEIL_RUN/shared/usage.tmp" "$NEIL_RUN/shared/usage.jsonl"
+# A warning while our adapter is still running proves the scheduler checked
+# live usage, independently of any post-turn accounting.
+while ! grep -q 'Budget warning:' "$NEIL_RUN/shared/board.jsonl"; do sleep 0.02; done
+touch "$NEIL_TEST_GATE/release"
+touch "$NEIL_TEST_GATE/adapter-finished"
+`, map[string]any{
+		"maxAgents": 2, "maxTurnsPerAgent": 1,
+		"timeoutSeconds": 5, "runTimeoutSeconds": 10,
+		"budget": map[string]any{"maxCostUsd": 1},
+		"output": map[string]any{"branch": false, "patch": false},
+	})
+	if record := readMetrics(t, dir); record.Turns != 1 || record.Status != "completed" {
+		t.Fatalf("expected just the active turn to complete: %+v", record)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "adapter-finished")); err != nil {
+		t.Fatalf("active adapter did not finish: %v", err)
+	}
+	if record := readUsageRun(t, dir); !strings.Contains(record.StopReason, "maxCostUsd") {
+		t.Fatalf("expected a cost budget stop, got %q", record.StopReason)
 	}
 }
 

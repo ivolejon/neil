@@ -132,21 +132,6 @@ type roster struct {
 	reviewPendingSince   map[string]time.Time
 }
 
-// checkBudget enforces run-level token/cost limits before starting a new turn.
-func (r *roster) checkBudget(dir string) error {
-	if r.budget == nil || !r.budget.enabled() {
-		return nil
-	}
-	evaluation, err := r.budget.check(dir)
-	if err != nil {
-		return err
-	}
-	if evaluation.Exhausted {
-		return &budgetExhaustedError{reason: "budget exhausted: " + evaluation.Reason}
-	}
-	return nil
-}
-
 func writeJSON(path string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -207,15 +192,8 @@ func mainHead(ctx context.Context, team string) (string, error) {
 }
 
 func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
-	turnDir := filepath.Join(dir, "turns", id, fmt.Sprintf("t%d", turn))
-	if err := os.MkdirAll(turnDir, 0700); err != nil {
-		return false, err
-	}
 	snapshot, err := store.SnapshotForSlot(dir, id, id, turn == 1)
 	if err != nil {
-		return false, err
-	}
-	if err := store.WriteCursor(dir, id, snapshot.NextCursor); err != nil {
 		return false, err
 	}
 	head, err := mainHead(ctx, team)
@@ -223,6 +201,18 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 		return false, err
 	}
 	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, snapshot)
+	// Read live usage after preparation, before committing to launch. A peer
+	// can exhaust the budget while this turn waits for Git or reads its prompt.
+	if err := budget.checkTurnBudget(dir); err != nil {
+		return false, err
+	}
+	turnDir := filepath.Join(dir, "turns", id, fmt.Sprintf("t%d", turn))
+	if err := os.MkdirAll(turnDir, 0700); err != nil {
+		return false, err
+	}
+	if err := store.WriteCursor(dir, id, snapshot.NextCursor); err != nil {
+		return false, err
+	}
 	if err := store.RecordMessageDeliveries(dir, id, snapshot.Messages); err != nil {
 		return false, fmt.Errorf("record message deliveries for %s: %w", id, err)
 	}
@@ -488,9 +478,6 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			executed := false
 			err := wait(ctx, delay)
 			if err == nil {
-				err = r.checkBudget(dir)
-			}
-			if err == nil {
 				executed, err = executeTurn(ctx, p, c, id, cwd, turn, request, review, notice, dir, team, bin, task, r.turns, r.budget)
 			}
 			outcomes <- turnOutcome{agent: agent, turn: turn, executed: executed, err: err}
@@ -505,7 +492,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 		}
 		if failureErr == nil && policyStop == nil {
-			if err := r.checkBudget(dir); err != nil {
+			if err := r.budget.checkTurnBudget(dir); err != nil {
 				recordError(err)
 			}
 		}
@@ -663,7 +650,7 @@ func (r *roster) processAvailableRecruitments(ctx context.Context, p *progress, 
 		if context.Cause(ctx) != nil || r.activeCount() >= maxAgents {
 			break
 		}
-		if err := r.checkBudget(dir); err != nil {
+		if err := r.budget.checkTurnBudget(dir); err != nil {
 			var stop *budgetExhaustedError
 			if errors.As(err, &stop) {
 				break
