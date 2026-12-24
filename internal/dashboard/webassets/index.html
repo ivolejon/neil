@@ -102,30 +102,9 @@
         <ul class="test-results-list" id="test-results"></ul>
       </section>
 
-      <section class="panel message-map" aria-labelledby="message-map-title">
-        <div class="panel-head">
-          <div>
-            <p class="eyebrow">05 / COMMUNICATION</p>
-            <h2 id="message-map-title">Message flow</h2>
-          </div>
-          <button type="button" id="message-map-clear" disabled>Show all messages</button>
-        </div>
-        <p class="muted hint">Routes in the last 60 seconds at the selected time. Select an agent or route to filter the message list. Dashed lines go to the team.</p>
-        <svg id="message-map" viewBox="0 0 760 360" role="group" aria-label="Directed message routes">
-          <defs>
-            <marker id="message-direct-tip" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M2 2L9 5L2 8Z"/></marker>
-            <marker id="message-team-tip" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M2 2L9 5L2 8Z"/></marker>
-          </defs>
-          <g id="message-map-routes"></g>
-          <g id="message-map-agents"></g>
-        </svg>
-        <p class="muted hint" id="message-map-status" role="status"></p>
-        <p class="muted hint" id="message-map-filter"></p>
-      </section>
-
       <section aria-labelledby="coord-title" class="coordination">
         <div class="section-head">
-          <p class="eyebrow">06 / RECORDED ACTIVITY</p>
+          <p class="eyebrow">05 / RECORDED ACTIVITY</p>
           <h2 id="coord-title">Coordination &amp; repository</h2>
           <p class="muted hint">Newest first at the selected time. A claim here is a recorded board entry, not proof it is still active.</p>
         </div>
