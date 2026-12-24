@@ -4,6 +4,11 @@
   "maxTurnsPerAgent": 4,
   "runTimeoutSeconds": 3600,
   "wakeStaggerSeconds": 0,
+  "wake": {
+    "maxStaggerSeconds": 0,
+    "rampAgentThreshold": 16,
+    "backoffSeconds": 0
+  },
   "claimTtlSeconds": 3600,
   "checks": "go test ./...",
   "peerReview": true
