@@ -245,13 +245,16 @@ func loadRunConfig(dir string) (runConfig, error) {
 	return config, nil
 }
 
-// assertMayModify blocks dedicated auto-reviewers from changing code or
-// advancing main. They may still read, run tests, write board reports/messages,
-// approve or request changes, and retire.
+// assertMayModify blocks dedicated auto-reviewers and specialist skill agents
+// from changing code or advancing main. They may still read, run tests, write
+// board reports/messages, and retire.
 func (w session) assertMayModify() error {
 	identity, err := store.GetIdentity(w.runDir, w.slot)
 	if err != nil {
 		return err
+	}
+	if identity != nil && identity.SkillName != "" {
+		return fmt.Errorf("specialist agent %s may only test and report; it cannot modify code, cannot claim, cannot recruit, cannot request review, and cannot merge", w.account)
 	}
 	reviewer := identity != nil && identity.ReviewOnly
 	if !reviewer {
@@ -263,6 +266,20 @@ func (w session) assertMayModify() error {
 	}
 	if reviewer {
 		return fmt.Errorf("dedicated reviewer %s may only review and report; it cannot modify code, cannot claim, cannot recruit, cannot request review, and cannot merge", w.account)
+	}
+	return nil
+}
+
+// assertMayReview blocks specialist agents from participating in review
+// decisions. Dedicated reviewers still use assertMayModify for review
+// requests and are allowed to approve or request changes on their assignment.
+func (w session) assertMayReview() error {
+	identity, err := store.GetIdentity(w.runDir, w.slot)
+	if err != nil {
+		return err
+	}
+	if identity != nil && identity.SkillName != "" {
+		return fmt.Errorf("specialist agent %s may only test and report; it cannot submit review decisions", w.account)
 	}
 	return nil
 }
@@ -608,6 +625,9 @@ func (w session) teamStatus(config runConfig) (string, error) {
 	}
 	active := 0
 	for _, identity := range store.LatestIdentityRecords(records) {
+		if identity.SkillName != "" {
+			continue
+		}
 		if store.ValidAgentID(identity.Account) && identity.Account == identity.Slot && identity.Status == "active" {
 			active++
 		}
@@ -636,6 +656,11 @@ func (w session) review(argv []string) (string, error) {
 	case "request", "approve", "changes":
 		if err := w.assertActive(); err != nil {
 			return "", err
+		}
+		if command == "approve" || command == "changes" {
+			if err := w.assertMayReview(); err != nil {
+				return "", err
+			}
 		}
 		pos, flags, err := parseOptions(args, "note")
 		if err != nil {

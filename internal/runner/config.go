@@ -10,16 +10,19 @@ import (
 
 type config struct {
 	InitialAgents, MaxAgents, MaxTurnsPerAgent, ClaimTTL int
-	Agent                                                []string
-	Timeout, RunTimeout, WakeStagger                     time.Duration
-	Checks                                               string
-	PeerReview                                           bool
-	Output                                               outputConfig
-	Skills                                               skillSettings
-	Hooks                                                []hookConfig
-	Budget                                               budgetConfig
-	Wake                                                 wakeConfig
-	Review                                               reviewConfig
+	// SkillAgents is a separate active-agent cap for opt-in specialist
+	// skills. It never consumes or changes the regular team's maxAgents.
+	SkillAgents                      int
+	Agent                            []string
+	Timeout, RunTimeout, WakeStagger time.Duration
+	Checks                           string
+	PeerReview                       bool
+	Output                           outputConfig
+	Skills                           skillSettings
+	Hooks                            []hookConfig
+	Budget                           budgetConfig
+	Wake                             wakeConfig
+	Review                           reviewConfig
 }
 
 // reviewConfig stores explicit review overrides. Nil means the default
@@ -72,6 +75,9 @@ func parseConfig(data []byte) (config, error) {
 	}
 	var err error
 	if c.MaxAgents, err = integer("maxAgents", 10, 1, 256); err != nil {
+		return c, err
+	}
+	if c.SkillAgents, err = integer("skillAgents", 2, 0, 256); err != nil {
 		return c, err
 	}
 	args, _ := fields["agent"].([]any)
@@ -137,6 +143,21 @@ func parseConfig(data []byte) (config, error) {
 	c.Skills, c.Hooks, c.Budget, c.Wake, err = parseRuntimeConfig(fields)
 	if err != nil {
 		return c, err
+	}
+	for i := range c.Skills.Entries {
+		entry := &c.Skills.Entries[i]
+		if entry.Builtin != "tester" {
+			continue
+		}
+		// An explicit skill timeout also bounds each specialist turn. Without
+		// one, specialist turns use the normal configured turn timeout.
+		if entry.TurnTimeout == 0 {
+			if entry.TimeoutSet {
+				entry.TurnTimeout = entry.Timeout
+			} else {
+				entry.TurnTimeout = c.Timeout
+			}
+		}
 	}
 	c.Output, err = parseOutput(fields)
 	return c, err
