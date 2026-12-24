@@ -43,6 +43,42 @@ test('team counts include idle agents, honor retirement, and can exceed the cap 
   }
 });
 
+test('specialist skill agents stay out of team active and total counts', () => {
+  const skill = (slot, account, created, retired, skillName = 'tester') => ({
+    ...identity(slot, account, created, retired), skillName,
+  });
+  const counts = replay([
+    identity('agent-1', 'agent-1', 0),
+    identity('agent-2', 'agent-2', 0, 20),
+    skill('agent-3', 'agent-3', 2),
+    skill('agent-4', 'agent-4', 3, 10),
+    { ...identity('agent-5', 'agent-5', 4), skillName: '  ' },
+  ], [
+    turn('agent-1', 'agent-1', 1),
+    turn('agent-3', 'agent-3', 5),
+    turn('agent-4', 'agent-4', 6),
+    turn('agent-5', 'agent-5', 7),
+  ]);
+  for (const [at, active, total] of [[0, 2, 2], [2, 2, 2], [4, 3, 3], [5, 3, 3], [10, 3, 3], [20, 2, 3], [40, 2, 3]]) {
+    assert.deepEqual({ ...counts(time(at)) }, { active, total }, `at ${at}ms`);
+  }
+});
+
+test('skill identities remain visible with a read-only skill label', () => {
+  const label = vm.runInContext('skillLabel', context);
+  assert.equal(label({ slot: 'agent-3', account: 'agent-3', skillName: 'tester' }), 'Skill · tester');
+  assert.equal(label({ slot: 'agent-1', account: 'agent-1' }), '');
+  assert.equal(label({ slot: 'agent-2', account: 'agent-2', skillName: '   ' }), '');
+  assert.equal(label(undefined), '');
+  context.snapshot = {
+    startedAt: time(0), observedAt: time(10), finishedAt: time(10),
+    identities: [{ slot: 'agent-3', account: 'agent-3', skillName: 'tester', createdAt: time(0) }],
+    turns: [], events: [],
+  };
+  const prepared = vm.runInContext('prepare(snapshot)', context);
+  assert.equal(prepared.identities[0].skillName, 'tester');
+});
+
 test('legacy generations stay distinct and turn-only accounts count once', () => {
   const counts = replay([
     identity('worker1', 'worker1-g1', 0, 10),

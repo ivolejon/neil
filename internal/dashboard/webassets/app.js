@@ -107,17 +107,33 @@ function prepare(snapshot) {
   return { ...snapshot, start, end, finished, identities, turns, events, usage };
 }
 
+function skillNameOf(identity) {
+  return typeof identity?.skillName === 'string' ? identity.skillName.trim() : '';
+}
+
+function skillLabel(identity) {
+  const name = skillNameOf(identity);
+  return name ? `Skill · ${name}` : '';
+}
+
 function teamCounts(identities, turns, at) {
   const seen = new Set();
   const retired = new Set();
+  const skill = new Set();
   for (const i of identities) {
-    if (i.at > at || !Number.isFinite(i.at)) continue;
     const key = identityKey(i.slot, i.account);
+    if (skillNameOf(i)) skill.add(key);
+    if (i.at > at || !Number.isFinite(i.at)) continue;
+    if (skill.has(key)) continue;
     seen.add(key);
     if (i.retired <= at) retired.add(key);
   }
   // Older runs can have turn records without the corresponding identity log.
-  for (const t of turns) if (t.at <= at) seen.add(identityKey(t.slot, t.account));
+  for (const t of turns) {
+    if (t.at > at) continue;
+    const key = identityKey(t.slot, t.account);
+    if (!skill.has(key)) seen.add(key);
+  }
   return { active: seen.size - retired.size, total: seen.size };
 }
 
@@ -335,6 +351,8 @@ function renderLanes(identities, turns, events) {
     const label = account && account !== slot ? `${slot} / ${account}` : slot;
     title.append(node('span', 'agent-mark'), node('span', '', label));
     if (!run.initialAgents && identity?.generation) title.append(node('span', 'chip', `G${identity.generation}`));
+    const skill = skillLabel(identity);
+    if (skill) title.append(node('span', 'chip skill-chip', skill));
     const reviewer = reviewerByAgent.get(account);
     if (reviewer) {
       const badge = node('span', 'chip reviewer-chip', `Dedicated reviewer · ${reviewer.requestId}`);

@@ -130,8 +130,67 @@ func TestStableAgentSnapshot(t *testing.T) {
 		}
 	}
 	b, err := json.Marshal(s)
-	if err != nil || strings.Contains(string(b), `"workers"`) || strings.Contains(string(b), `"generation"`) || strings.Contains(string(b), `"agentLimitMode"`) || strings.Contains(string(b), "PRIVATE_") {
+	if err != nil || strings.Contains(string(b), `"workers"`) || strings.Contains(string(b), `"generation"`) || strings.Contains(string(b), `"agentLimitMode"`) || strings.Contains(string(b), `"skillName"`) || strings.Contains(string(b), "PRIVATE_") {
 		t.Errorf("unexpected JSON: %s (%v)", b, err)
+	}
+}
+
+func TestSpecialistSkillAgentSnapshotProjection(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "run.json", `{"base":"abc123","initialAgents":2,"maxAgents":2,"agentsUsed":2,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:20Z"}`)
+	publish(t, dir, "shared/identities.jsonl", `{"slot":"agent-1","account":"agent-1","createdAt":"2026-02-01T10:00:00Z","status":"active"}
+{"slot":"agent-2","account":"agent-2","createdAt":"2026-02-01T10:00:01Z","status":"active"}
+{"slot":"agent-3","account":"agent-3","skillName":"tester","createdAt":"2026-02-01T10:00:02Z","status":"active"}
+{"slot":"agent-4","account":"agent-4","skillName":"tester","createdAt":"2026-02-01T10:00:03Z","status":"active"}
+{"slot":"agent-4","account":"agent-4","skillName":"tester","createdAt":"2026-02-01T10:00:03Z","status":"retired","retiredAt":"2026-02-01T10:00:12Z"}
+`)
+	publish(t, dir, "shared/board.jsonl", `{"slot":"agent-3","account":"agent-3","type":"FACT","text":"Test suite: 12 passed, 0 failed","createdAt":"2026-02-01T10:00:08Z"}
+`)
+	publish(t, dir, "shared/messages.jsonl", `{"seq":1,"id":"M1","from":"agent-3","fromAccount":"agent-3","to":"team","text":"Test result: PASS","createdAt":"2026-02-01T10:00:09Z"}
+`)
+	publish(t, dir, "turns/agent-1/t1/turn.json", `{"slot":"agent-1","account":"agent-1","turn":1,"startedAt":"2026-02-01T10:00:04Z","status":"completed","durationMs":1000}`)
+	publish(t, dir, "turns/agent-3/t1/turn.json", `{"slot":"agent-3","account":"agent-3","turn":1,"startedAt":"2026-02-01T10:00:05Z","status":"completed","durationMs":2000}`)
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Identities) != 4 {
+		t.Fatalf("identities: %+v", s.Identities)
+	}
+	wantSkills := []string{"", "", "tester", "tester"}
+	for i, id := range s.Identities {
+		if id.SkillName != wantSkills[i] {
+			t.Errorf("identity %d skillName = %q, want %q", i, id.SkillName, wantSkills[i])
+		}
+	}
+	if s.Identities[3].RetiredAt == nil || s.Identities[3].RetiredAt.Format(time.RFC3339) != "2026-02-01T10:00:12Z" {
+		t.Errorf("retired skill identity lost retirement: %+v", s.Identities[3])
+	}
+	if len(s.Turns) != 2 || s.Turns[1].Account != "agent-3" {
+		t.Errorf("skill turn not projected: %+v", s.Turns)
+	}
+	var boardFound, messageFound bool
+	for _, e := range s.Events {
+		if e.Kind == "board" && e.Account == "agent-3" && strings.Contains(e.Text, "12 passed") {
+			boardFound = true
+		}
+		if e.Kind == "message" && e.Account == "agent-3" && strings.Contains(e.Text, "PASS") {
+			messageFound = true
+		}
+	}
+	if !boardFound || !messageFound {
+		t.Errorf("skill results not visible in events: %+v", s.Events)
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if !strings.Contains(text, `"skillName":"tester"`) {
+		t.Errorf("missing projected skillName: %s", text)
+	}
+	if strings.Count(text, `"skillName"`) != 2 {
+		t.Errorf("unexpected skillName count (regular identities must omit it): %s", text)
 	}
 }
 

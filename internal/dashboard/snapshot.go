@@ -49,6 +49,7 @@ type identity struct {
 	Slot       string     `json:"slot"`
 	Account    string     `json:"account"`
 	Generation int        `json:"generation,omitempty"`
+	SkillName  string     `json:"skillName,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	RetiredAt  *time.Time `json:"retiredAt,omitempty"`
 }
@@ -351,6 +352,7 @@ func (r runFiles) snapshot() (snapshot, error) {
 			}
 			id.Generation = 0
 		}
+		id.SkillName = strings.TrimSpace(id.SkillName)
 		id.CreatedAt = id.CreatedAt.UTC()
 		if id.RetiredAt != nil {
 			t := id.RetiredAt.UTC()
