@@ -43,3 +43,11 @@ Neil räknar i dag turer och tid men inte tokens eller kostnad. Budgetar gör l�
 - Enhetstester för budgetberäkning, procentvarning och okänd usage.
 - Integrationstest med fake-adapter som rapporterar usage.
 - Test att budgetstopp bevarar patch/resultatbranch-regler.
+
+## Uppföljning: tokens och kostnad under pågående turer
+
+**Problem:** Pi rapporterar tokens och kostnad löpande i JSON-strömmen, men Neil skriver dem till `shared/usage.jsonl` först när agentens tur avslutas. Under långa turer visar dashboarden därför `unknown` eller inaktuella totalsiffror, och budgetkontrollen missar förbrukning som redan har rapporterats.
+
+**Åtgärd:** Registrera auktoritativa Pi-usage-händelser medan turen pågår, så att dashboarden och budgetkontrollen använder samma aktuella siffror. Räkna inte upprepade strömningsuppdateringar eller samma händelse igen när turen avslutas. Siffror som ännu inte rapporterats ska fortsatt visas som `unknown`, inte noll.
+
+**Acceptans:** Ett integrationstest med en långsam fake Pi-adapter visar rapporterade tokens och kostnad i dashboarden före turens slut. Budgetvarningen kan triggas medan turen pågår, och om gränsen passeras startas inga nya turer. Redan pågående turer får slutföras och slutsumman dubbelräknas inte.
