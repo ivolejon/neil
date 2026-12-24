@@ -19,8 +19,11 @@ type Note struct {
 	Detail       string `json:"detail,omitempty"`
 	DelegationID string `json:"delegationId,omitempty"`
 	ExpiresAt    string `json:"expiresAt,omitempty"`
-	CreatedAt    string `json:"createdAt"`
-	FoldCount    int    `json:"-"`
+	// WakeTarget controls scheduling, not visibility. Empty preserves ordinary
+	// board wake behavior; a liveness note can be passive or wake one agent.
+	WakeTarget string `json:"wakeTarget,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+	FoldCount  int    `json:"-"`
 }
 
 var noteCaps = map[string]int{
@@ -156,6 +159,37 @@ func claimExpired(note Note, now time.Time) bool {
 	return err == nil && !expires.After(now)
 }
 
+// NoBoardWake marks an informational note that must not schedule a turn.
+const NoBoardWake = "none"
+
+// OpenClaims returns nonexpired claims not completed by a later patch summary
+// from the same owner and delegation. Board display folding is deliberately
+// not applied: different agents can have claims with the same gist.
+func OpenClaims(entries []Note, now time.Time) []Note {
+	type key struct{ account, delegation string }
+	seen := make(map[key]bool)
+	var claims []Note
+	for i := len(entries) - 1; i >= 0; i-- {
+		n := entries[i]
+		k := key{n.Account, n.DelegationID}
+		switch n.Type {
+		case "PATCH_SUMMARY":
+			if n.DelegationID != "" {
+				seen[k] = true
+			}
+		case "CLAIM":
+			if seen[k] || claimExpired(n, now) {
+				continue
+			}
+			claims = append(claims, n)
+			if n.DelegationID != "" {
+				seen[k] = true
+			}
+		}
+	}
+	return claims
+}
+
 func ComputeLiveBoard(entries []Note, now time.Time) []Note {
 	type key struct{ first, second string }
 	invalid := make([]bool, len(entries))
@@ -180,7 +214,7 @@ func ComputeLiveBoard(entries []Note, now time.Time) []Note {
 		if invalid[i] || claimExpired(entry, now) {
 			continue
 		}
-		if entry.Type != "ONBOARD" && entry.Type != "RETIRE" {
+		if entry.Type != "ONBOARD" && entry.Type != "RETIRE" && entry.WakeTarget == "" {
 			k := key{entry.Type, entry.Text}
 			if previous, ok := seen[k]; ok {
 				folded[previous].FoldCount++

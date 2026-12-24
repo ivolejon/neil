@@ -243,7 +243,7 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	}
 	turnCtx, cancelTurn := context.WithCancelCause(ctx)
 	defer cancelTurn(nil)
-	unregister := turns.register(id, cancelTurn)
+	unregister := turns.register(id, cancelTurn, startedAt, turnDir)
 	defer unregister()
 	emit := func(typ string, payload any) error {
 		if _, err := store.AppendEvent(dir, store.AgentActor(id), typ, payload); err != nil {
@@ -847,10 +847,12 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	}
 	var skillCancel context.CancelFunc
 	var skillWG sync.WaitGroup
+	var rt *skillRuntime
 	if runErr == nil && c.skillsEnabled() {
 		skillCtx, cancel := context.WithCancel(ctx)
 		skillCancel = cancel
-		rt := newSkillRuntime(c, dir, repo, &p, team.turns)
+		rt = newSkillRuntime(c, dir, repo, &p, team.turns)
+		rt.deadline, _ = ctx.Deadline()
 		skillWG.Add(1)
 		go func() {
 			defer skillWG.Done()
@@ -863,6 +865,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if skillCancel != nil {
 		skillCancel()
 		skillWG.Wait()
+		rt.flushPublication()
 	}
 	if runErr == nil {
 		runErr = context.Cause(ctx)

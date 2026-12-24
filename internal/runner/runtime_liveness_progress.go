@@ -49,7 +49,7 @@ func (s *progressLivenessState) run(builtin string, threshold time.Duration, dir
 		}
 		note("", fmt.Sprintf("Progress: %d claims, %d merges, %d active agents; risks: %d.",
 			digest.claims, digest.merges, digest.activeAgents, digest.openReviews+digest.failedTurns),
-			fmt.Sprintf("Risks: %d open reviews and %d failed turns. Claims counted while unexpired.", digest.openReviews, digest.failedTurns))
+			fmt.Sprintf("Risks: %d open reviews and %d failed turns. Claims counted while unresolved and unexpired.", digest.openReviews, digest.failedTurns))
 	}
 	return nil
 }
@@ -124,15 +124,7 @@ func readProgressDigest(dir string, events []store.Event, now time.Time) (progre
 	if err != nil {
 		return digest, fmt.Errorf("read board: %w", err)
 	}
-	for _, entry := range entries {
-		if entry.Type != "CLAIM" {
-			continue
-		}
-		expires, err := time.Parse(time.RFC3339Nano, entry.ExpiresAt)
-		if entry.ExpiresAt == "" || (err == nil && expires.After(now)) {
-			digest.claims++
-		}
-	}
+	digest.claims = len(store.OpenClaims(entries, now))
 	open, err := integration.OpenRequests(dir)
 	if err != nil {
 		return digest, fmt.Errorf("read open reviews: %w", err)

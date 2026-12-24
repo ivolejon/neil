@@ -310,7 +310,7 @@ func HasUnread(dir, slot, account string) (bool, error) {
 	now := time.Now()
 	for i := len(entries) - 1; i >= 0 && entries[i].Seq > cursor.BoardSeq; i-- {
 		n := entries[i]
-		if n.Account != account && !claimExpired(n, now) {
+		if n.Account != account && !claimExpired(n, now) && (n.WakeTarget == "" || n.WakeTarget == account) {
 			return true, nil
 		}
 	}

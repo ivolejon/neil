@@ -30,16 +30,21 @@ var (
 // It receives subscribed events from the append-only event log and returns
 // actions that only the runner applies.
 type skillSubscriber struct {
-	kind           string // "skill" or "hook"
-	name           string
-	events         []string
-	command        []string
-	builtin        string
-	interval       time.Duration
-	timeout        time.Duration
-	maxOutputBytes int
-	cursor         int
-	next           time.Time
+	kind               string // "skill" or "hook"
+	name               string
+	events             []string
+	command            []string
+	builtin            string
+	interval           time.Duration
+	timeout            time.Duration
+	maxOutputBytes     int
+	livenessThreshold  time.Duration
+	livenessCooldown   time.Duration
+	livenessMaxActions int
+	livenessRecords    map[string]livenessRecord
+	progress           progressLivenessState
+	cursor             int
+	next               time.Time
 }
 
 type skillRuntime struct {
@@ -48,6 +53,7 @@ type skillRuntime struct {
 	repo           string
 	p              *progress
 	turns          *turnRegistry
+	deadline       time.Time
 	subs           []*skillSubscriber
 	cycles         int
 	hookRuns       int
@@ -68,6 +74,7 @@ func newSkillRuntime(c config, dir, repo string, p *progress, turns *turnRegistr
 		rt.subs = append(rt.subs, &skillSubscriber{
 			kind: "skill", name: entry.Name, events: entry.Events, command: entry.Command,
 			builtin: entry.Builtin, interval: entry.Interval, timeout: entry.Timeout, maxOutputBytes: entry.MaxOutputBytes,
+			livenessThreshold: entry.Threshold, livenessCooldown: entry.Cooldown, livenessMaxActions: entry.MaxActions,
 		})
 	}
 	for _, entry := range c.Hooks {
@@ -130,6 +137,18 @@ func (rt *skillRuntime) cycle(ctx context.Context) {
 			return
 		}
 		due := sub.kind == "skill" && sub.interval > 0 && !now.Before(sub.next)
+		if _, isLiveness := livenessBuiltins[sub.builtin]; isLiveness {
+			if sub.builtin == "publish_nudge" {
+				if cursor, finished := pendingPublication(sub.cursor, events); finished {
+					jobs = append(jobs, job{sub: sub, events: events, cursor: cursor})
+				} else {
+					sub.cursor = cursor
+				}
+			} else if due {
+				jobs = append(jobs, job{sub: sub, events: events, tick: true})
+			}
+			continue
+		}
 		batch, cursor := rt.pendingFor(sub, events)
 		if len(batch) == 0 && !due {
 			continue
@@ -151,6 +170,47 @@ func (rt *skillRuntime) cycle(ctx context.Context) {
 		// cannot replay the same batch forever.
 		j.sub.cursor = j.cursor
 		rt.invoke(ctx, j.sub, j.events, j.tick)
+	}
+}
+
+// pendingPublication checks for a finished turn after the delivery cursor.
+// Publication analysis receives the full log so event filters cannot hide
+// board notes written during that turn.
+func pendingPublication(cursor int, events []store.Event) (int, bool) {
+	if len(events) == 0 || events[len(events)-1].Seq <= cursor {
+		return cursor, false
+	}
+	last := events[len(events)-1].Seq
+	for i := len(events) - 1; i >= 0 && events[i].Seq > cursor; i-- {
+		if events[i].Type == "turn.finished" {
+			return last, true
+		}
+	}
+	return last, false
+}
+
+// flushPublication runs after joining the skill loop and draining all turns.
+// A fast final turn may finish between polls. Do not run periodic skills or
+// external hooks during shutdown: only passive publication notes are allowed.
+func (rt *skillRuntime) flushPublication() {
+	if rt.cycles >= rt.c.Budget.MaxCycles {
+		return
+	}
+	for _, sub := range rt.subs {
+		if sub.builtin != "publish_nudge" {
+			continue
+		}
+		events, err := store.ReadEvents(rt.dir)
+		if err != nil {
+			rt.logOnce("read-error", "Skill loop: read events: %v\n", err)
+			return
+		}
+		if cursor, finished := pendingPublication(sub.cursor, events); finished {
+			rt.cycles++
+			sub.cursor = cursor
+			rt.invoke(context.Background(), sub, events, false)
+		}
+		return // Config allows only one publish_nudge subscriber.
 	}
 }
 
@@ -207,7 +267,7 @@ func (rt *skillRuntime) invoke(ctx context.Context, sub *skillSubscriber, events
 		return
 	}
 	if sub.builtin != "" {
-		rt.invokeBuiltin(principal, sub, events)
+		rt.invokeBuiltin(principal, sub, events, tick, time.Now())
 		return
 	}
 	if rt.hookRuns >= rt.c.Budget.MaxHookRuns {
@@ -238,13 +298,22 @@ func (rt *skillRuntime) invoke(ctx context.Context, sub *skillSubscriber, events
 
 // invokeBuiltin runs an in-process Go skill. The builtin "log" skill emits one
 // runner-owned log action per invocation, never writing to logs directly.
-func (rt *skillRuntime) invokeBuiltin(principal store.Principal, sub *skillSubscriber, events []store.Event) {
+func (rt *skillRuntime) invokeBuiltin(principal store.Principal, sub *skillSubscriber, events []store.Event, tick bool, now time.Time) {
 	switch sub.builtin {
 	case "log":
 		rt.applyAction(principal, store.Action{
 			Action:  "log",
 			Message: fmt.Sprintf("skill %s ran with %d event(s)", sub.name, len(events)),
 		})
+	case "idle_watchdog", "silence_watchdog":
+		if err := rt.runWatchdog(principal, sub, events, now); err != nil {
+			rt.logOnce("watchdog:"+sub.name, "Skill %s: %v\n", sub.name, err)
+		}
+	case "deadline", "publish_nudge", "progress_digest":
+		if err := sub.progress.run(sub.builtin, sub.livenessThreshold, rt.dir, rt.deadline, events, tick, now,
+			func(target, text, detail string) { rt.livenessNote(principal, sub, target, text, detail, now) }); err != nil {
+			rt.logOnce("progress:"+sub.name, "Skill %s: %v\n", sub.name, err)
+		}
 	default:
 		rt.logOnce("builtin:"+sub.name, "Skill %s has unsupported builtin %q\n", sub.name, sub.builtin)
 	}
