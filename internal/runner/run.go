@@ -245,20 +245,29 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 		return false, err
 	}
 	p.log("Starting %s turn %d\n", id, turn)
+	appendUsage := func(usage store.UsageRecord) error {
+		if _, err := store.AppendUsage(dir, usage); err != nil {
+			return fmt.Errorf("record usage for %s turn %d: %w", id, turn, err)
+		}
+		return nil
+	}
+	var stopFollowing func() piUsageResult
+	if piJSONMode(c.Agent) {
+		// Use the observation time for live events, not the turn's start time.
+		stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
+	}
 	failure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
-	// Record what the adapter reported (or an explicit unknown marker) before
-	// evaluating the budget. Missing usage must never collapse into zero spend.
-	var usageErr error
-	stdout, readErr := os.ReadFile(filepath.Join(turnDir, "stdout.txt"))
-	if readErr != nil {
-		usageErr = fmt.Errorf("read adapter output for usage: %w", readErr)
-	} else {
-		records := CollectAdapterUsage(c.Agent, stdout, filepath.Join(turnDir, "usage-report.json"), UsageMeta{
-			Agent: id, Turn: turn, At: record.StartedAt,
-		})
-		for _, usage := range records {
-			if _, err := store.AppendUsage(dir, usage); err != nil {
-				usageErr = errors.Join(usageErr, fmt.Errorf("record usage for %s turn %d: %w", id, turn, err))
+	var live piUsageResult
+	if stopFollowing != nil {
+		live = stopFollowing()
+	}
+	// Use the end-of-turn report (or an explicit unknown marker) only if
+	// there was no live Pi usage. Never read and count the stdout again.
+	usageErr := live.err
+	if !live.reported && usageErr == nil {
+		meta := UsageMeta{Agent: id, Turn: turn, At: record.StartedAt}
+		for _, usage := range collectUsageFile(filepath.Join(turnDir, "usage-report.json"), meta) {
+			if usageErr = appendUsage(usage); usageErr != nil {
 				break
 			}
 		}

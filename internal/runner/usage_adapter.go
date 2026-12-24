@@ -217,96 +217,44 @@ func applyPiUsageFields(record *store.UsageRecord, obj map[string]any) {
 	}
 }
 
-func parseTimestampMillis(value any) int64 {
-	switch v := value.(type) {
-	case json.Number:
-		if n, err := v.Int64(); err == nil {
-			return n
-		}
-		if f, err := v.Float64(); err == nil && f > 0 && f == math.Trunc(f) && f <= math.MaxInt64 {
-			return int64(f)
-		}
-	case float64:
-		if v > 0 && v == math.Trunc(v) && v <= math.MaxInt64 {
-			return int64(v)
-		}
-	case int64:
-		return v
-	}
-	return 0
+// piUsageParser preserves the last assistant model for compaction usage.
+// Streaming message_update records repeat cumulative usage, so only final
+// assistant messages and compaction results contribute usage.
+type piUsageParser struct {
+	lastModel string
 }
 
-// ParsePiJSONUsage reads Pi's --mode json event stream (JSONL) and extracts
-// authoritative assistant message_end usage plus compaction summary usage.
-// Streaming message_update records repeat cumulative usage and are ignored so
-// they cannot be double-counted. Non-JSON lines are skipped because stdout may
-// contain adapter noise, but no usage is invented when none is reported.
-func ParsePiJSONUsage(stdout []byte, meta UsageMeta) []store.UsageRecord {
-	records := make([]store.UsageRecord, 0)
-	lastModel := usageModelUnknown
-	for _, raw := range bytes.Split(stdout, []byte{'\n'}) {
-		line := bytes.TrimSuffix(raw, []byte{'\r'})
-		value, ok := decodeJSONValue(line)
-		if !ok {
-			continue
-		}
-		event, ok := asObject(value)
-		if !ok {
-			continue
-		}
-		typ, _ := event["type"].(string)
-		switch typ {
-		case "message_end":
-			message, ok := asObject(event["message"])
-			if !ok {
-				continue
-			}
-			role, _ := message["role"].(string)
-			if role != "assistant" {
-				continue
-			}
-			usageValue, present := message["usage"]
-			if !present || usageValue == nil {
-				continue
-			}
-			usage, ok := asObject(usageValue)
-			if !ok {
-				continue
-			}
-			model := usageModelUnknown
-			if rawModel, ok := message["model"].(string); ok {
-				model = cleanUsageModel(rawModel)
-			}
-			record := store.UsageRecord{Model: model, Source: usageSourcePiJSON}
-			applyPiUsageFields(&record, usage)
-			if meta.At == "" {
-				if millis := parseTimestampMillis(message["timestamp"]); millis > 0 {
-					record.At = time.UnixMilli(millis).UTC().Format(dateFormat)
-				}
-			}
-			record = stampUsageRecord(record, meta, usageSourcePiJSON)
-			records = append(records, record)
-			lastModel = record.Model
-		case "compaction_end":
-			result, ok := asObject(event["result"])
-			if !ok {
-				continue
-			}
-			usageValue, present := result["usage"]
-			if !present || usageValue == nil {
-				continue
-			}
-			usage, ok := asObject(usageValue)
-			if !ok {
-				continue
-			}
-			record := store.UsageRecord{Model: lastModel, Source: usageSourcePiJSON}
-			applyPiUsageFields(&record, usage)
-			record = stampUsageRecord(record, meta, usageSourcePiJSON)
-			records = append(records, record)
-		}
+func (p *piUsageParser) parseLine(line []byte, meta UsageMeta) (store.UsageRecord, bool) {
+	value, ok := decodeJSONValue(line)
+	if !ok {
+		return store.UsageRecord{}, false
 	}
-	return records
+	event, _ := asObject(value)
+	var usage map[string]any
+	var model string
+	switch event["type"] {
+	case "message_end":
+		message, _ := asObject(event["message"])
+		if message["role"] != "assistant" {
+			return store.UsageRecord{}, false
+		}
+		usage, ok = asObject(message["usage"])
+		model, _ = message["model"].(string)
+	case "compaction_end":
+		result, _ := asObject(event["result"])
+		usage, ok = asObject(result["usage"])
+		model = p.lastModel
+	default:
+		return store.UsageRecord{}, false
+	}
+	if !ok {
+		return store.UsageRecord{}, false
+	}
+	record := store.UsageRecord{Model: model}
+	applyPiUsageFields(&record, usage)
+	record = stampUsageRecord(record, meta, usageSourcePiJSON)
+	p.lastModel = record.Model
+	return record, true
 }
 
 func parseUsageFileObject(obj map[string]any, meta UsageMeta) (store.UsageRecord, bool) {
@@ -501,23 +449,13 @@ func unknownUsageRecord(meta UsageMeta) store.UsageRecord {
 	}
 }
 
-// CollectAdapterUsage selects the adapter usage source for one completed turn
-// and returns per-model records. Pi JSON mode is read from stdout; otherwise
-// (or when Pi emitted no usage) the optional NEIL_USAGE_FILE is read. When no
-// usage is available, one explicit source=unknown record is returned so the
-// missing usage is never interpreted as zero.
-func CollectAdapterUsage(agentArgs []string, stdout []byte, usageFile string, meta UsageMeta) []store.UsageRecord {
-	var records []store.UsageRecord
-	if piJSONMode(agentArgs) {
-		records = ParsePiJSONUsage(stdout, meta)
-	}
-	if len(records) == 0 && usageFile != "" {
-		if data, err := os.ReadFile(usageFile); err == nil {
-			records = ParseUsageFile(data, meta)
+// collectUsageFile reads the optional end-of-turn report. If no adapter usage
+// is available, record an explicit unknown instead of reporting zero.
+func collectUsageFile(usageFile string, meta UsageMeta) []store.UsageRecord {
+	if data, err := os.ReadFile(usageFile); err == nil {
+		if records := ParseUsageFile(data, meta); len(records) > 0 {
+			return aggregateUsageByModel(records)
 		}
 	}
-	if len(records) == 0 {
-		return []store.UsageRecord{unknownUsageRecord(meta)}
-	}
-	return aggregateUsageByModel(records)
+	return []store.UsageRecord{unknownUsageRecord(meta)}
 }
