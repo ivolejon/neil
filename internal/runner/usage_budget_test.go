@@ -105,34 +105,31 @@ func TestLiveBudgetStopsPreparingTurnWithoutCancelingActiveTurn(t *testing.T) {
 	t.Setenv("NEIL_TEST_GIT", realGit)
 	t.Setenv("NEIL_TEST_GATE", f.dir)
 	t.Setenv("PATH", f.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// The second turn pauses during read-only preparation, after the scheduler
-	// has selected it but before it starts. Only release it once usage is live.
+	// A second agent pauses in read-only preparation once the first adapter has
+	// enabled the gate. It is released only after limit-reaching usage is durable.
 	f.write(filepath.Join(f.dir, "git"), `#!/bin/sh
 set -eu
-if [ "${3-}" = rev-parse ] && [ "${4-}" = refs/heads/main ]; then
-  if ! mkdir "$NEIL_TEST_GATE/first-preparation" 2>/dev/null; then
-    touch "$NEIL_TEST_GATE/preparing"
-    n=0
-    while [ ! -f "$NEIL_TEST_GATE/release" ]; do
-      n=$((n + 1))
-      if [ "$n" -ge 400 ]; then echo 'timed out waiting for budget test gate' >&2; exit 1; fi
-      sleep 0.02
-    done
-  fi
+if [ -f "$NEIL_TEST_GATE/gate-enabled" ] && [ "$*" = "-c core.hooksPath=/dev/null rev-parse refs/heads/main" ]; then
+  touch "$NEIL_TEST_GATE/preparing"
+  n=0
+  while [ ! -f "$NEIL_TEST_GATE/release" ]; do
+    n=$((n + 1))
+    if [ "$n" -ge 400 ]; then echo 'timed out waiting for budget test gate' >&2; exit 1; fi
+    sleep 0.02
+  done
 fi
 exec "$NEIL_TEST_GIT" "$@"
 `, 0700)
 	dir := f.runOK(`
-mkdir "$NEIL_TEST_GATE/adapter-started"
+touch "$NEIL_TEST_GATE/gate-enabled"
+neil recruit "Handle the follow-up"
 while [ ! -f "$NEIL_TEST_GATE/preparing" ]; do sleep 0.02; done
 printf '{"at":"2026-02-01T10:00:00Z","agent":"%s","turn":1,"costUsd":1}\n' "$NEIL_AGENT" > "$NEIL_RUN/shared/usage.tmp"
 mv "$NEIL_RUN/shared/usage.tmp" "$NEIL_RUN/shared/usage.jsonl"
-# Release the gated turn as soon as limit-reaching usage is durable. It must
-# recheck the live budget after preparation and stop before starting an adapter.
 touch "$NEIL_TEST_GATE/release"
 touch "$NEIL_TEST_GATE/adapter-finished"
 `, map[string]any{
-		"maxAgents": 2, "maxTurnsPerAgent": 1,
+		"peerReview": false, "maxAgents": 2, "maxTurnsPerAgent": 1,
 		"timeoutSeconds": 5, "runTimeoutSeconds": 10,
 		"budget": map[string]any{"maxCostUsd": 1},
 		"output": map[string]any{"branch": false, "patch": false},
