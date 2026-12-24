@@ -100,10 +100,11 @@ Here's what the version-flag example looks like from an agent checkout. A claim 
 | Moment | Command | What it does |
 | --- | --- | --- |
 | See what's underway | `neil board read` | Shows recent claims, findings, and summaries. |
-| Take a piece of work | `neil claim "Add the version flag" --delegation version` | Publishes a claim that expires after the configured TTL. Claims are normalized and near-duplicates of active claims or queued recruits are rejected with the overlapping owner. |
+| Structure independent work | `neil work add "Version flag core" --files cmd/version.go` | Adds a structured work item with file scope and optional `--depends W1,W2`. `neil work list` shows unowned, blocked and claimed items. |
+| Take a piece of work | `neil work claim W1` then `neil claim "Add the version flag" --delegation version` | Assigns the work item to the active agent, rejects unfinished dependencies and overlapping file scopes, and publishes a board claim that expires after the configured TTL. `neil work done W1` closes the item after merge. |
 | Coordinate with a peer | `neil msg send agent-2 "The flag prints one line"` | Sends a message to a specific active agent. Use `team` to address everyone. |
 | Acknowledge a message | `neil msg ack M1` | Records that the recipient read and acknowledged that message. |
-| Request another agent | `neil recruit "Add a regression test for --version"` | Queues a request for one concrete task. Overlapping requests are rejected with a clear reason instead of queueing duplicate work. Neil processes requests promptly when active capacity is available; `neil recruit --status` shows free capacity, queued requests and outcomes, detected duplicates, and retirement recommendations. |
+| Request another agent | `neil recruit "Add a regression test for --version"` | Queues a request for one concrete task. Overlapping requests are rejected with a clear reason instead of queueing duplicate work. Neil processes requests promptly when active capacity is available; `neil recruit --status` shows free capacity, queued requests and outcomes, work items, active claims, work inventories, detected duplicates, and retirement recommendations. |
 | Ask for review | `neil review request agent-1/version` | Records the exact commit at the tip of an already-pushed branch. |
 | Review a branch | `neil review list`, then `neil review approve R1` or `neil review changes R1 --note "…"` | Records the reviewer's decision after they inspect the branch. |
 | Integrate the change | `neil merge agent-1/version` | Tries the merge against current team `main` and runs the configured check. |

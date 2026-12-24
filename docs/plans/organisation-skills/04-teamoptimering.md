@@ -86,7 +86,7 @@ Del 4-körningen (`neil-1912112521`) och auto-reviewer-körningen visade att tv�
 - Låt en ledig agent plocka nästa oberoende enhet direkt och upptäck överlapp mot faktiska filer/moduler, inte bara mot liknande fritext.
 - Behåll principen att agenterna äger uppdelningen; Neil ska inte hitta på en central plan.
 
-**Delvis genomfört:** `neil recruit --status` visar nu aktiva claims och senaste work inventory per aktiv agent, så agenter och scheduler kan se vad som är taget, vilka enheter som finns och var beroenden/blockeringar står. Kvar är en fullt strukturerad work-item-modell med id/filer/status och semantisk kontroll.
+**Genomfört:** strukturerade work items lagras i `shared/work-items.jsonl` med id (`W1…`), titel, filer/områden, beroenden, ägare och status. `neil work add "<title>" --files a,b [--depends W1]`, `neil work list`, `neil work claim W1` och `neil work done W1` används av agenterna; claims kräver att beroenden är klara och avvisar överlappande fil-/områdesanspråk mot en annan ägares pågående arbete. `neil recruit --status` visar dessutom arbetsenheter, aktiva claims och senaste work inventory per aktiv agent. Kvar är semantisk claim-kontroll och mätningarna.
 
 ### 3. Mät nyttan innan fler agenter blir standard
 

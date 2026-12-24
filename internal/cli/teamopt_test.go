@@ -104,6 +104,42 @@ func TestClaimRejectsDuplicateAndAllowsDistinctSimilarAreas(t *testing.T) {
 	}
 }
 
+func TestWorkCommandsAndStatusShowStructuredItems(t *testing.T) {
+	dir := setupTeamRun(t)
+	out, err := invokeAs(dir, "agent-1", "work", "add", "Parser core", "--files", "internal/parser,internal/lexer")
+	if err != nil || !strings.Contains(out, "created work item W1: Parser core") {
+		t.Fatalf("work add output=%q err=%v", out, err)
+	}
+	if out, err := invokeAs(dir, "agent-1", "work", "add", "Parser tests", "--files", "internal/parser/parser_test.go", "--depends", "W1"); err != nil || !strings.Contains(out, "created work item W2") {
+		t.Fatalf("work add dependent: output=%q err=%v", out, err)
+	}
+	if out, err := invokeAs(dir, "agent-1", "work", "claim", "W1"); err != nil || !strings.Contains(out, "claimed work item W1") {
+		t.Fatalf("work claim output=%q err=%v", out, err)
+	}
+	if out, err := invokeAs(dir, "agent-2", "work", "claim", "W2"); err == nil || !strings.Contains(err.Error(), "blocked by W1") {
+		t.Fatalf("expected blocked claim, output=%q err=%v", out, err)
+	}
+	status, err := invokeAs(dir, "agent-2", "recruit", "--status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Work items:",
+		"W1 [claimed] Parser core | files=internal/parser,internal/lexer | owner=agent-1",
+		"W2 [open] Parser tests | files=internal/parser/parser_test.go | depends=W1 (blocked by W1)",
+	} {
+		if !strings.Contains(status, want) {
+			t.Errorf("status missing %q:\n%s", want, status)
+		}
+	}
+	if out, err := invokeAs(dir, "agent-1", "work", "done", "W1"); err != nil || !strings.Contains(out, "completed work item W1") {
+		t.Fatalf("work done output=%q err=%v", out, err)
+	}
+	if out, err := invokeAs(dir, "agent-2", "work", "claim", "W2"); err != nil || !strings.Contains(out, "claimed work item W2") {
+		t.Fatalf("work claim dependent after done output=%q err=%v", out, err)
+	}
+}
+
 func TestRecruitStatusShowsActiveClaimsAndWorkInventories(t *testing.T) {
 	dir := setupTeamRun(t)
 	if out, err := invokeAs(dir, "agent-1", "board", "write", "INVENTORY", "parser: fix errors; tests: add cases; blocked on: schema"); err != nil {
