@@ -45,6 +45,10 @@ Messages:
   neil msg ack <id>
 
 Work and lifecycle:
+  neil work add <title> [--files a,b] [--depends W1,W2]
+  neil work list
+  neil work claim <id>
+  neil work done <id>
   neil claim <text> [--delegation <id>]
   neil recruit <task>
   neil recruit --status
@@ -171,6 +175,8 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		return w.board(args)
 	case "msg":
 		return w.message(args)
+	case "work":
+		return w.work(args)
 	case "claim":
 		if err := w.assertActive(); err != nil {
 			return "", err
@@ -529,6 +535,81 @@ func (w session) message(argv []string) (string, error) {
 	}
 }
 
+func splitWorkList(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(value, ",") {
+		if item := strings.TrimSpace(part); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (w session) work(args []string) (string, error) {
+	command, rest := subcommand(args)
+	switch command {
+	case "add":
+		if err := w.assertActive(); err != nil {
+			return "", err
+		}
+		if err := w.assertMayModify(); err != nil {
+			return "", err
+		}
+		pos, flags, err := parseOptions(rest, "files", "depends")
+		if err != nil {
+			return "", err
+		}
+		if len(pos) != 1 {
+			return "", errors.New("work add requires a quoted <title>")
+		}
+		item, err := store.CreateWorkItem(w.runDir, store.AgentActor(w.account), pos[0], splitWorkList(flags["files"]), splitWorkList(flags["depends"]))
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("created work item %s: %s", item.ID, item.Title), nil
+	case "list":
+		items, err := store.ReadWorkItems(w.runDir)
+		if err != nil {
+			return "", err
+		}
+		if len(items) == 0 {
+			return "no work items", nil
+		}
+		return strings.Join(store.FormatWorkItems(items), "\n"), nil
+	case "claim", "done":
+		if err := w.assertActive(); err != nil {
+			return "", err
+		}
+		if err := w.assertMayModify(); err != nil {
+			return "", err
+		}
+		pos, _, err := parseOptions(rest)
+		if err != nil {
+			return "", err
+		}
+		if len(pos) != 1 {
+			return "", fmt.Errorf("work %s requires <id>", command)
+		}
+		if command == "claim" {
+			item, err := store.ClaimWorkItem(w.runDir, store.AgentActor(w.account), pos[0])
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("claimed work item %s: %s", item.ID, item.Title), nil
+		}
+		item, err := store.CompleteWorkItem(w.runDir, store.AgentActor(w.account), pos[0])
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("completed work item %s: %s", item.ID, item.Title), nil
+	default:
+		return "", fmt.Errorf("unknown work command: %s", command)
+	}
+}
+
 func (w session) recruit(args recruitArgs, config runConfig) (string, error) {
 	if !w.stable {
 		return "", errors.New("recruit is available only in new runs with an agent budget (maxAgents)")
@@ -564,6 +645,10 @@ func (w session) recruit(args recruitArgs, config runConfig) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		workItems, err := store.ReadWorkItems(w.runDir)
+		if err != nil {
+			return "", err
+		}
 		duplicateRequests := make(map[string]store.DuplicateConflict, len(report.Requests))
 		for _, duplicate := range report.Requests {
 			duplicateRequests[duplicate.Request.ID] = duplicate.Conflict
@@ -595,6 +680,12 @@ func (w session) recruit(args recruitArgs, config runConfig) (string, error) {
 				}
 				lines = append(lines, fmt.Sprintf("[%s %s] %s — %q", request.ID, request.Requester, status, request.Task))
 			}
+		}
+		if len(workItems) == 0 {
+			lines = append(lines, "Work items: none")
+		} else {
+			lines = append(lines, "Work items:")
+			lines = append(lines, store.FormatWorkItems(workItems)...)
 		}
 		if len(claims) == 0 {
 			lines = append(lines, "Active claims: none")
