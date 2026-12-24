@@ -358,11 +358,6 @@ function renderLanes(identities, turns, events) {
     const skill = skillLabel(identity);
     if (skill) title.append(node('span', 'chip skill-chip', skill));
     const reviewer = reviewerByAgent.get(account);
-    if (reviewer) {
-      const badge = node('span', 'chip reviewer-chip', `Dedicated reviewer · ${reviewer.requestId}`);
-      badge.title = `${reviewer.branch} at ${reviewer.head}`;
-      title.append(badge);
-    }
     const failed = lane.turns.filter(t => turnState(t)[0] === 'failed').length;
     const open = lane.turns.filter(t => turnState(t)[0] === 'open').length;
     const retired = identity?.retired <= position;
