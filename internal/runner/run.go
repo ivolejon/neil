@@ -509,9 +509,9 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				recordError(err)
 			}
 		}
-		// With mid-round wakes disabled, retain the legacy recruitment poll
-		// instead of starting new agents immediately on every turn outcome.
-		if failureErr == nil && policyStop == nil && (wakeAtBoundary || c.wakeIdleEnabled() || recruitPoll) {
+		// Keep regular recruitment on its own poll during active turns. A
+		// completed turn can free capacity while a failed outcome is in flight.
+		if failureErr == nil && policyStop == nil && (wakeAtBoundary || recruitPoll) {
 			if err := r.processAvailableRecruitments(ctx, p, c.MaxAgents, dir, team, func(agent *agentState) {
 				startTurn(agent, nil)
 			}); err != nil {

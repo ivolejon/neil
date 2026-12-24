@@ -591,7 +591,10 @@ func TestExhaustionPersistsForSuccessfulPeerInFailedRound(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(`
 case "$NEIL_AGENT" in
-  agent-1) neil recruit "Check a follow-up" ;;
+  agent-1)
+    while ! grep -q '"status": "failed"' "$NEIL_RUN/turns/agent-2/t1/turn.json" 2>/dev/null; do sleep 0.02; done
+    neil recruit "Check a follow-up"
+    ;;
   agent-2) exit 24 ;;
   *) exit 12 ;;
 esac`, map[string]any{"maxAgents": 2, "maxTurnsPerAgent": 1})
