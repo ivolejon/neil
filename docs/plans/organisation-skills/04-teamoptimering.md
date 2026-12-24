@@ -86,6 +86,8 @@ Del 4-körningen (`neil-1912112521`) och auto-reviewer-körningen visade att tv�
 - Låt en ledig agent plocka nästa oberoende enhet direkt och upptäck överlapp mot faktiska filer/moduler, inte bara mot liknande fritext.
 - Behåll principen att agenterna äger uppdelningen; Neil ska inte hitta på en central plan.
 
+**Delvis genomfört:** `neil recruit --status` visar nu aktiva claims och senaste work inventory per aktiv agent, så agenter och scheduler kan se vad som är taget, vilka enheter som finns och var beroenden/blockeringar står. Kvar är en fullt strukturerad work-item-modell med id/filer/status och semantisk kontroll.
+
 ### 3. Mät nyttan innan fler agenter blir standard
 
 - Jämför samma uppgift med olika teamstorlek och samma modell/checks.
@@ -115,4 +117,4 @@ Plan för att undvika detta:
 - **Undvik dubbelgranskning även för vanliga rekryterade granskare.** En review-förfrågan som redan fått beslut för samma head ska inte skicka en ny agent på samma granskning; kontrollera senaste review innan en granskare startar.
 - **Mät väntetid och beroenden.** Följ hur länge rekryterade agenter väntar på svar från en upptagen rekryterare, hur ofta rekryterarens claim står kvar efter delegering, och hur mycket dubbelgranskning som sker.
 
-**Delvis genomfört:** Neils prompt säger nu uttryckligen att agenten bara ska claima arbete den gör själv, inte arbete den delegerar, och att en rekrytering ska vara självständig med område/filer, förväntat resultat och verifiering. En rekryterad agent får instruktionen att själv publicera sin claim för det delegerade uppdraget och inte vänta på rekryteraren om den inte är blockerad. Kvar är mätningar av väntetider/beroenden och dubblettkontroll även för vanliga rekryterade granskare.
+**Delvis genomfört:** Neils prompt säger nu uttryckligen att agenten bara ska claima arbete den gör själv, inte arbete den delegerar, och att en rekrytering ska vara självständig med område/filer, förväntat resultat och verifiering. En rekryterad agent får instruktionen att själv publicera sin claim för det delegerade uppdraget och inte vänta på rekryteraren om den inte är blockerad. Prompten säger också att en granskare ska kontrollera att review-requesten fortfarande är öppen för exakt head innan den börjar och inte dubbelgranska ett redan avgjort ärende. Kvar är mätningar av väntetider/beroenden och hårdare spärr mot dubbelgranskning.
