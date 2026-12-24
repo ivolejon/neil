@@ -221,10 +221,10 @@ The skill loop is strictly opt-in and starts only when `skills` or `hooks` is no
 }
 ```
 
-- `skills[]`: `name` is required and unique; each entry sets exactly one of `command` (nonempty string array) or `builtin` (`log` or one of the liveness names below). Optional `events` filters by event kind (`run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`; empty means all), `intervalSeconds` adds a periodic tick (default 0 for `command` and `log`), and `timeoutSeconds`/`maxOutputBytes` override the budget defaults for commands.
-- `hooks[]`: `name` is required and unique, `command` is required, and `events`, `timeoutSeconds`, `maxOutputBytes` are optional. Hooks and skills run as `skill:<name>` actors; the runner owns applying their returned actions, so a hook cannot write the shared logs directly.
+- `skills[]`: `name` is required and unique; each entry sets exactly one of `command` (nonempty string array) or `builtin` (`log` or one of the liveness names below). Optional `events` filters by event namespace (`run`, `turn`, `board`, `message`, `review`, `merge`, `recruit`, `retire`; empty means all) or by exact event type such as `turn.finished`; internal `action`/`hook`/`skill` events are never subscribable. `intervalSeconds` adds a periodic tick (default 0 for `command` and `log`), and `timeoutSeconds`/`maxOutputBytes` override the budget defaults for commands.
+- `hooks[]`: `name` is required and unique, `command` is required, and `events`, `timeoutSeconds`, `maxOutputBytes` are optional. `events` accepts the same namespaces or exact event types as `skills[]`. Hooks and skills run as `skill:<name>` actors; the runner owns applying their returned actions, so a hook cannot write the shared logs directly.
 - `budget`: bounds skill-loop cycles, hook executions, applied actions, hook output bytes, and default hook/skill timeouts. Exhausting a skill-loop budget logs the refusal and continues the run. The same block also accepts run usage limits `maxTokens`, `maxCostUsd`, and `warnAtPercent`; see [Usage and budget](#usage-and-budget).
-- `wake`: `tickerSeconds` controls how often the loop scans for new events (default 0.25); `events` restricts which event kinds wake it (empty means all). The same object accepts the opt-in ramp and backoff fields in [Wake ramp and backoff](#wake-ramp-and-backoff).
+- `wake`: `tickerSeconds` controls how often the loop scans for new events (default 0.25); `events` restricts which event namespaces or exact event types wake it (empty means all). The same object accepts the opt-in ramp and backoff fields in [Wake ramp and backoff](#wake-ramp-and-backoff).
 
 When a hook or command-based skill fires, it receives one JSON object on stdin. `tick` is true for periodic/interval runs and false for event-driven wake-ups; `events` contains the new matching records:
 
@@ -249,6 +249,14 @@ Example action output from a hook that wants to add a board note and report a di
 {"action":"board_note","noteType":"OBSERVED","text":"hook checked the board"}
 {"action":"log","level":"info","message":"audit hook completed"}
 ```
+
+**Canonical action names.** The accepted action names are `board_note`, `message`, `recruit`, `retire`, `stop_turn`, and `log` (table above). Early planning examples such as `board.write` and `message.send` are not canonical and are rejected; existing configs and hooks keep using the canonical names.
+
+**Hook environment and security boundary.** External hooks and `command` skills run only when explicitly listed in the config; there is no implicit discovery. They execute local executables/scripts with your user permissions, so the config file is trusted code—treat it like any other build or CI configuration. No Python runtime is required or assumed. Whenever an external command is configured, Neil prints a warning to run progress output: `Warning: external hooks/skills execute local commands from your config with your user permissions; only enable them from trusted config`. A run without hooks or command skills prints no such warning and executes no external hooks.
+
+A hook runs with the repository root as its working directory. Its environment contains `NEIL_REPO` (that repository root), `NEIL_SKILL` (the configured hook/skill name), the compatibility alias `NEIL_HOOK`, and `PWD`; every inherited `NEIL_*` variable—including `NEIL_RUN`, `NEIL_AGENT`, `NEIL_SLOT`, `NEIL_ACCOUNT`, and `NEIL_USAGE_FILE`—is deliberately stripped. A hook therefore cannot invoke the `neil` CLI as an agent or write shared logs/usage directly; it returns actions on stdout and the runner applies them under the hook's `skill:<name>` identity. `skill`/`system` principals cannot send messages as an agent, retire an agent, or change agent identity.
+
+Hooks are dispatched while the skill loop runs during agent rounds and receive one final event-driven drain after the loop goroutine stops and before finalization, so events emitted at the end of the last round (such as `retire.recorded` or `merge.completed`) are not missed. `run.finished` is appended during finalization after that drain, so it is visible in the event log and dashboard but is not dispatched to external hooks; subscribe to the `run` namespace or `run.started` for run-level setup.
 
 ### Liveness and progress
 
