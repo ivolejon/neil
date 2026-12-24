@@ -626,10 +626,149 @@ function messageMeta(event, time) {
   return meta;
 }
 
+const messageWindowMs = 60_000;
+let messageSelection;
+let messageMapSignature;
+const messageRouteViews = new Map();
+const seenMessages = new Set();
+
+function messageRoute(event) {
+  const from = event.account || event.slot;
+  const to = event.to || event.label?.replace(/^To /, '');
+  return from && to ? { from, to, key: JSON.stringify([from, to]) } : null;
+}
+
+function groupMessageRoutes(events, at) {
+  const routes = new Map();
+  for (const event of events) {
+    if (event.kind !== 'message' || !(event.time <= at && event.time > at - messageWindowMs)) continue;
+    const route = messageRoute(event);
+    if (!route) continue;
+    const existing = routes.get(route.key);
+    if (existing) { existing.count++; existing.latest = Math.max(existing.latest, event.time); }
+    else routes.set(route.key, { ...route, count: 1, latest: event.time });
+  }
+  return [...routes.values()].sort((a, b) => b.latest - a.latest || a.key.localeCompare(b.key));
+}
+
+function newMessageRoutes(events, seen, animate) {
+  const routes = new Set();
+  for (const event of events) {
+    if (event.kind !== 'message') continue;
+    const key = event.messageId || event.markerKey;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const route = messageRoute(event);
+    if (animate && route) routes.add(route.key);
+  }
+  return routes;
+}
+
+function svgNode(tag, attributes = {}, text) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function mapButton(key, label, selection, className) {
+  const el = svgNode('g', { class: className, role: 'button', tabindex: 0, 'aria-label': label, 'data-map-key': key });
+  el.append(svgNode('title', {}, label));
+  const activate = () => {
+    messageSelection = messageSelection?.key === key ? undefined : { ...selection, key };
+    render();
+  };
+  el.addEventListener('click', activate);
+  el.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    activate();
+  });
+  return el;
+}
+
+function routeCurve(a, b) {
+  if (a === b) {
+    const bend = a.y < 180 ? 1 : -1;
+    return { path: `M${a.x - 19},${a.y + bend * 32} c-63,${bend * 78} 101,${bend * 78} 38,0`, x: a.x, y: a.y + bend * 89 };
+  }
+  const distance = Math.hypot(b.x - a.x, b.y - a.y);
+  const x = (b.x - a.x) / distance, y = (b.y - a.y) / distance;
+  const start = { x: a.x + x * 40, y: a.y + y * 40 };
+  const end = { x: b.x - x * 43, y: b.y - y * 43 };
+  const midX = (start.x + end.x) / 2, midY = (start.y + end.y) / 2;
+  const bend = Math.min(42, distance / 4);
+  return { path: `M${start.x},${start.y} Q${midX + y * bend},${midY - x * bend} ${end.x},${end.y}`,
+    x: midX + y * bend / 2, y: midY - x * bend / 2 };
+}
+
+function renderMessageMap(events) {
+  const allRoutes = groupMessageRoutes(events, position);
+  const routes = allRoutes.slice(0, 18);
+  const agents = [...new Set(routes.flatMap(r => [r.from, r.to]))].filter(a => a !== 'team');
+  agents.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const signature = JSON.stringify(routes.map(({ key, count }) => [key, count]).sort());
+  const svg = $('message-map');
+  svg.toggleAttribute('hidden', !routes.length);
+  const status = !routes.length ? 'No recent messages at this point.' : allRoutes.length > routes.length
+    ? `Showing ${routes.length} of ${allRoutes.length} recent routes. The message list includes all routes.` : '';
+  if ($('message-map-status').textContent !== status) $('message-map-status').textContent = status;
+  if (messageMapSignature !== signature) {
+    messageMapSignature = signature;
+    const focused = svg.contains(document.activeElement) ? document.activeElement.dataset.mapKey : null;
+    const positions = new Map(agents.map((agent, index) => {
+      const angle = 2 * Math.PI * index / agents.length - Math.PI / 2;
+      return [agent, { x: 380 + 300 * Math.cos(angle), y: 180 + 126 * Math.sin(angle) }];
+    }));
+    if (routes.some(r => r.from === 'team' || r.to === 'team')) positions.set('team', { x: 380, y: 180 });
+    messageRouteViews.clear();
+    for (const route of routes) {
+      const label = `${route.from} → ${route.to}`;
+      const team = route.to === 'team';
+      const curve = routeCurve(positions.get(route.from), positions.get(route.to));
+      const group = mapButton(route.key, `${label}: ${route.count} ${route.count === 1 ? 'message' : 'messages'}`, { route: route.key, label }, 'map-route');
+      group.dataset.team = team;
+      group.append(svgNode('path', { class: 'map-hit', d: curve.path }),
+        svgNode('path', { class: 'map-line', d: curve.path, 'marker-end': `url(#message-${team ? 'team' : 'direct'}-tip)` }),
+        svgNode('circle', { class: 'map-count', cx: curve.x, cy: curve.y, r: 12 }),
+        svgNode('text', { x: curve.x, y: curve.y }, route.count));
+      messageRouteViews.set(route.key, { group, path: curve.path });
+    }
+    $('message-map-routes').replaceChildren(...Array.from(messageRouteViews.values(), view => view.group));
+    $('message-map-agents').replaceChildren(...Array.from(positions, ([agent, { x, y }]) => {
+      const group = mapButton(`agent:${agent}`, `Filter messages involving ${agent}`, { agent, label: agent }, 'map-agent');
+      group.append(svgNode('circle', { cx: x, cy: y, r: 38 }),
+        svgNode('text', { x, y }, agent.length > 10 ? `${agent.slice(0, 9)}…` : agent));
+      return group;
+    }));
+    if (focused) [...svg.querySelectorAll('[data-map-key]')].find(el => el.dataset.mapKey === focused)?.focus();
+  }
+  for (const el of svg.querySelectorAll('[data-map-key]')) el.setAttribute('aria-pressed', el.dataset.mapKey === messageSelection?.key);
+  $('message-map-clear').disabled = !messageSelection;
+  $('message-map-filter').textContent = messageSelection ? `Message list filtered to ${messageSelection.label}.` : '';
+}
+
+function animateMessageRoutes(keys) {
+  for (const key of keys) {
+    const view = messageRouteViews.get(key);
+    if (!view) continue;
+    view.group.querySelector('.map-pulse')?.remove();
+    const pulse = svgNode('path', { class: 'map-pulse', d: view.path, pathLength: 100, 'aria-hidden': true });
+    view.group.insertBefore(pulse, view.group.querySelector('.map-count'));
+    setTimeout(() => pulse.remove(), 480);
+  }
+}
+
+function inMessageSelection(event) {
+  if (!messageSelection) return true;
+  const route = messageRoute(event);
+  return route && (messageSelection.route === route.key || messageSelection.agent === route.from || messageSelection.agent === route.to);
+}
+
 function renderEvents(events) {
   for (const [kind, title, noEvents] of eventKinds()) {
-    const group = events.filter(e => e.kind === kind).reverse();
-    const signature = JSON.stringify(group);
+    const group = events.filter(e => e.kind === kind && (kind !== 'message' || inMessageSelection(e))).reverse();
+    const signature = JSON.stringify(kind === 'message' ? [group, group.map(e => e.acks.map(a => [a.deliveredAt <= position, a.ackedAt <= position]))] : group);
     let panel = panels.get(kind);
     if (panel?.signature === signature) continue;
     if (!panel) {
@@ -723,6 +862,9 @@ function render() {
   const identities = run.identities.filter(i => i.at <= position && inFocus(i));
   const turns = run.turns.filter(t => t.at <= position && inFocus(t));
   const events = run.events.filter(e => e.time <= position && inFocus(e));
+  const received = $('focus').value ? run.events.filter(e => e.kind === 'message' && e.time <= position &&
+    !inFocus(e) && messageRoute(e)?.to === $('focus').value) : [];
+  const coordination = received.length ? [...events, ...received].sort((a, b) => a.time - b.time) : events;
   const usage = run.usage.filter(u => Number.isFinite(u.time) && u.time <= position && inUsageFocus(u));
   const { active, total } = teamCounts(run.identities, run.turns, position);
   const metrics = [['Team active at selected time', active], ['Team total by selected time', total], ['Turns started', turns.length],
@@ -735,7 +877,8 @@ function render() {
   }));
   renderLanes(identities, turns, events);
   renderUsage(usage, turns, identities);
-  renderEvents(events);
+  renderMessageMap(coordination);
+  renderEvents(coordination);
 }
 
 function frame(now) {
@@ -792,7 +935,8 @@ $('scrub').addEventListener('keydown', event => {
     seek(position - run.start + step * increments[event.key]);
   }
 });
-$('focus').addEventListener('change', render);
+$('focus').addEventListener('change', () => { messageSelection = undefined; render(); });
+$('message-map-clear').addEventListener('click', () => { messageSelection = undefined; render(); });
 
 function notice(text, isError) {
   const el = $('notice');
@@ -805,12 +949,15 @@ async function poll() {
   try {
     const response = await fetch('/api/run', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    run = prepare(await response.json());
+    const next = prepare(await response.json());
+    const pulses = newMessageRoutes(next.events, seenMessages, Boolean(run && follow));
+    run = next;
     if (follow) position = run.end;
     else position = Math.max(run.start, Math.min(run.end, position));
     refreshChoices();
     render();
     $('dashboard').hidden = false;
+    if (follow) animateMessageRoutes(pulses);
     notice('', false);
   } catch {
     notice(run ? 'Refresh failed. Showing the last loaded data; retrying…' : 'Could not load the run snapshot. Retrying…', true);
