@@ -17,7 +17,7 @@ var wakeRateLimit429 = regexp.MustCompile(`\b429\b`)
 // number of active agents exceeds threshold. Small teams (active <= threshold)
 // are never delayed. The delay grows linearly up to maxStagger as active
 // approaches maxAgents.
-func wakeRampDelay(maxStagger time.Duration, threshold, active, maxAgents int) time.Duration {
+func wakeRampDelay(active, threshold, maxAgents int, maxStagger time.Duration) time.Duration {
 	if maxStagger <= 0 || threshold < 1 || active <= threshold {
 		return 0
 	}
@@ -34,13 +34,13 @@ func wakeRampDelay(maxStagger time.Duration, threshold, active, maxAgents int) t
 	return maxStagger * time.Duration(excess) / time.Duration(span)
 }
 
-// wakeBackoffDelay returns the exponential backoff delay for the given
-// 1-based attempt, capped at 8x base without overflowing time.Duration.
-func wakeBackoffDelay(base time.Duration, attempt int) time.Duration {
+// backoffDelay returns the exponential backoff delay for the given 1-based
+// step, capped at 8x base without overflowing time.Duration.
+func backoffDelay(base time.Duration, step int) time.Duration {
 	if base <= 0 {
 		return 0
 	}
-	if attempt <= 1 {
+	if step <= 1 {
 		return base
 	}
 	capDelay := base
@@ -52,7 +52,7 @@ func wakeBackoffDelay(base time.Duration, attempt int) time.Duration {
 		capDelay *= 2
 	}
 	delay := base
-	for i := 0; i < attempt-1; i++ {
+	for i := 0; i < step-1; i++ {
 		if delay >= capDelay || delay > math.MaxInt64/2 {
 			return capDelay
 		}

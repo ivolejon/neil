@@ -32,10 +32,10 @@ func TestWakeRampDelayThresholdBoundaries(t *testing.T) {
 		{"single step span", maxStagger, 4, 5, 5, maxStagger},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := wakeRampDelay(tc.maxStagger, tc.threshold, tc.active, tc.maxAgents)
+			got := wakeRampDelay(tc.active, tc.threshold, tc.maxAgents, tc.maxStagger)
 			if got != tc.want {
-				t.Fatalf("wakeRampDelay(%v, %d, %d, %d) = %v, want %v",
-					tc.maxStagger, tc.threshold, tc.active, tc.maxAgents, got, tc.want)
+				t.Fatalf("wakeRampDelay(%d, %d, %d, %v) = %v, want %v",
+					tc.active, tc.threshold, tc.maxAgents, tc.maxStagger, got, tc.want)
 			}
 		})
 	}
@@ -49,7 +49,7 @@ func TestWakeRampDelayMonotonicAndCapped(t *testing.T) {
 	)
 	var previous time.Duration
 	for active := 0; active <= maxAgents+4; active++ {
-		got := wakeRampDelay(maxStagger, threshold, active, maxAgents)
+		got := wakeRampDelay(active, threshold, maxAgents, maxStagger)
 		if got < previous {
 			t.Fatalf("delay decreased at active=%d: %v < %v", active, got, previous)
 		}
@@ -61,12 +61,12 @@ func TestWakeRampDelayMonotonicAndCapped(t *testing.T) {
 		}
 		previous = got
 	}
-	if got := wakeRampDelay(maxStagger, threshold, maxAgents, maxAgents); got != maxStagger {
+	if got := wakeRampDelay(maxAgents, threshold, maxAgents, maxStagger); got != maxStagger {
 		t.Fatalf("delay at maxAgents = %v, want %v", got, maxStagger)
 	}
 }
 
-func TestWakeBackoffDelayAttempts(t *testing.T) {
+func TestBackoffDelayAttempts(t *testing.T) {
 	base := 15 * time.Second
 	want := []time.Duration{
 		15 * time.Second,
@@ -77,38 +77,38 @@ func TestWakeBackoffDelayAttempts(t *testing.T) {
 		120 * time.Second,
 	}
 	for attempt := 1; attempt <= len(want); attempt++ {
-		if got := wakeBackoffDelay(base, attempt); got != want[attempt-1] {
+		if got := backoffDelay(base, attempt); got != want[attempt-1] {
 			t.Fatalf("attempt %d = %v, want %v", attempt, got, want[attempt-1])
 		}
 	}
 	// Attempts beyond the cap stay capped.
 	for _, attempt := range []int{7, 8, 16, 100} {
-		if got := wakeBackoffDelay(base, attempt); got != 8*base {
+		if got := backoffDelay(base, attempt); got != 8*base {
 			t.Fatalf("attempt %d = %v, want cap %v", attempt, got, 8*base)
 		}
 	}
 }
 
-func TestWakeBackoffDelayEdgeCases(t *testing.T) {
-	if got := wakeBackoffDelay(0, 1); got != 0 {
+func TestBackoffDelayEdgeCases(t *testing.T) {
+	if got := backoffDelay(0, 1); got != 0 {
 		t.Fatalf("zero base = %v, want 0", got)
 	}
-	if got := wakeBackoffDelay(-time.Second, 3); got != 0 {
+	if got := backoffDelay(-time.Second, 3); got != 0 {
 		t.Fatalf("negative base = %v, want 0", got)
 	}
-	if got := wakeBackoffDelay(time.Second, 0); got != time.Second {
+	if got := backoffDelay(time.Second, 0); got != time.Second {
 		t.Fatalf("attempt 0 = %v, want base", got)
 	}
-	if got := wakeBackoffDelay(time.Second, -2); got != time.Second {
+	if got := backoffDelay(time.Second, -2); got != time.Second {
 		t.Fatalf("negative attempt = %v, want base", got)
 	}
 	// Very large bases must saturate rather than overflow negative.
 	for _, attempt := range []int{1, 2, 3, 4, 100} {
-		if got := wakeBackoffDelay(time.Duration(math.MaxInt64), attempt); got <= 0 {
+		if got := backoffDelay(time.Duration(math.MaxInt64), attempt); got <= 0 {
 			t.Fatalf("max base attempt %d overflowed: %v", attempt, got)
 		}
 	}
-	if got := wakeBackoffDelay(time.Duration(math.MaxInt64/2+1), 2); got != time.Duration(math.MaxInt64) {
+	if got := backoffDelay(time.Duration(math.MaxInt64/2+1), 2); got != time.Duration(math.MaxInt64) {
 		t.Fatalf("near-max base attempt 2 = %v, want saturation", got)
 	}
 }
