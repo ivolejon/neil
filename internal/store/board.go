@@ -122,6 +122,15 @@ func AppendNote(dir string, note Note) (Note, error) {
 		}
 		note.Label = fmt.Sprintf("G%d", note.Seq)
 		now := time.Now()
+		if note.Type == "CLAIM" {
+			conflict, err := findClaimConflict(dir, entries, note.Account, note.Text, now)
+			if err != nil {
+				return err
+			}
+			if conflict != nil {
+				return fmt.Errorf("duplicate claim rejected: %s; choose a distinct area or coordinate with %s", conflict.Describe(), conflict.Owner)
+			}
+		}
 		if note.Type == "CLAIM" && note.ExpiresAt == "" {
 			ttl, err := claimTTL(dir)
 			if err != nil {

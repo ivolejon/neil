@@ -667,6 +667,19 @@ func (r *roster) processAvailableRecruitments(ctx context.Context, p *progress, 
 			return err
 		}
 		decision := store.RecruitDecision{RequestID: request.ID, Status: "rejected"}
+		conflict, checkErr := store.FindRecruitConflict(dir, request)
+		if checkErr != nil {
+			return fmt.Errorf("check duplicate for recruit request %s: %w", request.ID, checkErr)
+		}
+		if conflict != nil {
+			decision.Reason = conflict.Reason()
+			if err := store.AppendRecruitDecision(dir, decision); err != nil {
+				return fmt.Errorf("record recruit decision %s: %w", request.ID, err)
+			}
+			r.requestsHandled++
+			p.log("Recruit request %s from %s rejected: %s\n", request.ID, request.Requester, decision.Reason)
+			continue
+		}
 		agent, err := r.onboard(ctx, dir, team, &request)
 		if err != nil {
 			decision.Reason = "unable to prepare an agent: " + err.Error()
@@ -713,6 +726,16 @@ func (r *roster) processRecruitments(ctx context.Context, p *progress, maxAgents
 		case active >= maxAgents:
 			decision.Reason = fmt.Sprintf("maxAgents concurrent limit (%d) reached", maxAgents)
 		default:
+			conflict, checkErr := store.FindRecruitConflict(dir, request)
+			if checkErr != nil {
+				roundErr = fmt.Errorf("check duplicate for recruit request %s: %w", request.ID, checkErr)
+				decision.Reason = "unable to check duplicate work"
+				break
+			}
+			if conflict != nil {
+				decision.Reason = conflict.Reason()
+				break
+			}
 			agent, err := r.onboard(ctx, dir, team, &request)
 			if err != nil {
 				roundErr = fmt.Errorf("recruit for %s: %w", request.ID, err)
