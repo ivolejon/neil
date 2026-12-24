@@ -65,7 +65,6 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .token.failed { color: var(--error); }
 .lane { --agent: var(--accent); display: grid; grid-template-columns: minmax(10rem, 19rem) minmax(0, 1fr); align-items: center; gap: .35rem 1rem; padding: .62rem 0; border-top: 1px solid var(--edge); }
 .lane-title { overflow-wrap: anywhere; gap: .3rem .6rem; }
-.reviewer-chip { border-color: var(--accent); color: var(--accent); }
 .agent-mark { width: .62rem; height: .62rem; border-radius: 50%; flex: none; background: var(--agent); }
 .lane-summary { color: var(--muted); display: block; margin-top: .2rem; }
 .lane-working { color: var(--fg); display: block; margin-top: .22rem; font-size: .82rem; overflow-wrap: anywhere; }

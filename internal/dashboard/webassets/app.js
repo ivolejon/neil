@@ -336,11 +336,6 @@ function renderLanes(identities, turns, events) {
     title.append(node('span', 'agent-mark'), node('span', '', label));
     if (!run.initialAgents && identity?.generation) title.append(node('span', 'chip', `G${identity.generation}`));
     const reviewer = reviewerByAgent.get(account);
-    if (reviewer) {
-      const badge = node('span', 'chip reviewer-chip', `Dedicated reviewer · ${reviewer.requestId}`);
-      badge.title = `${reviewer.branch} at ${reviewer.head}`;
-      title.append(badge);
-    }
     const failed = lane.turns.filter(t => turnState(t)[0] === 'failed').length;
     const open = lane.turns.filter(t => turnState(t)[0] === 'open').length;
     const retired = identity?.retired <= position;
