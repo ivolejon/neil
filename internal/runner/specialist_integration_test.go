@@ -175,6 +175,10 @@ func TestSkillAgentsCapBoundsConcurrentSpecialists(t *testing.T) {
 case "$NEIL_AGENT" in
   agent-1)
     wait_for_condition 'grep -q "\"skillName\":\"tester\"" "$NEIL_RUN/shared/identities.jsonl" 2>/dev/null' || exit 70
+    neil claim "cap probe status check" --delegation capstatus >/dev/null
+    neil recruit --status > "$NEIL_RUN/skill-status"
+    grep -q 'Team: 1 active / 1 concurrent limit' "$NEIL_RUN/skill-status" || exit 73
+    if grep -q 'retire agent-2' "$NEIL_RUN/skill-status"; then exit 74; fi
     # The first specialist is blocked on release. Further tester ticks must be
     # skipped instead of creating a second concurrent skill agent.
     sleep 0.3

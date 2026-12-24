@@ -351,7 +351,7 @@ func RetireRecommendations(dir string, now time.Time) ([]RetireRecommendation, e
 	var recommendations []RetireRecommendation
 	for _, id := range ids {
 		identity := latest[id]
-		if identity.ReviewOnly {
+		if identity.ReviewOnly || identity.SkillName != "" {
 			continue
 		}
 		claims := claimsByAccount[id]

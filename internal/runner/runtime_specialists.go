@@ -359,6 +359,9 @@ func (rt *skillRuntime) runSpecialistTurns(principal store.Principal, sub *skill
 			lastFailure = err
 			break
 		}
+		if record.Status == "stopped" {
+			break
+		}
 		if ctx.Err() != nil {
 			lastFailure = ctx.Err()
 			break
