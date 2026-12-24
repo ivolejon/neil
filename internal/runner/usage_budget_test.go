@@ -127,9 +127,8 @@ mkdir "$NEIL_TEST_GATE/adapter-started"
 while [ ! -f "$NEIL_TEST_GATE/preparing" ]; do sleep 0.02; done
 printf '{"at":"2026-02-01T10:00:00Z","agent":"%s","turn":1,"costUsd":1}\n' "$NEIL_AGENT" > "$NEIL_RUN/shared/usage.tmp"
 mv "$NEIL_RUN/shared/usage.tmp" "$NEIL_RUN/shared/usage.jsonl"
-# A warning while our adapter is still running proves the scheduler checked
-# live usage, independently of any post-turn accounting.
-while ! grep -q 'Budget warning:' "$NEIL_RUN/shared/board.jsonl"; do sleep 0.02; done
+# Release the gated turn as soon as limit-reaching usage is durable. It must
+# recheck the live budget after preparation and stop before starting an adapter.
 touch "$NEIL_TEST_GATE/release"
 touch "$NEIL_TEST_GATE/adapter-finished"
 `, map[string]any{
