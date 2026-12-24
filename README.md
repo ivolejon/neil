@@ -148,7 +148,8 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 
 | Setting | What it controls |
 | --- | --- |
-| `maxAgents` | Optional concurrent active-agent cap (omit for default 10; range 1–256, at least 2 with peer review). Counts initial agents and onboarded recruits until retirement, including idle agents. |
+| `maxAgents` | Optional concurrent active-agent cap (omit for default 10; range 1–256, at least 2 with peer review). Counts initial agents and onboarded recruits until retirement, including idle agents; specialist skill agents are counted separately. |
+| `skillAgents` | Optional concurrent active-specialist cap for opt-in skill agents (default 2; range 0–256). It never consumes or changes the regular team's `maxAgents`; `0` allows no specialist agents. |
 | `maxTurnsPerAgent` | Maximum turns for each agent (default 4; 1–1000). Reaching the limit ends the identity. |
 | `timeoutSeconds` / `runTimeoutSeconds` | Time limit for one turn (default 3600 seconds) / the whole run. |
 | `wakeStaggerSeconds` | Delay between starts within a round. |
@@ -157,7 +158,7 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | `checks` | Shell command run against the proposed merge in the integration checkout. |
 | `agent` | Command and arguments for the agent CLI. Neil substitutes an argument that is exactly `{prompt}`, or sends the prompt on stdin if no such argument exists. |
 | `output` | Optional branch and patch settings. Omit for a local `chore/{runId}` branch and no patch. |
-| `skills` | Optional list of Go-loop skills: `name` and one of `command` or `builtin`. Supports [opt-in liveness skills](#liveness-and-progress). If both `skills` and `hooks` are absent or empty, the skill loop stays disabled. |
+| `skills` | Optional list of Go-loop skills: `name` and one of `command` or `builtin`. Supports [opt-in liveness skills](#liveness-and-progress) and the [specialist tester skill](#specialist-test-agents-tester-skill). If both `skills` and `hooks` are absent or empty, the skill loop stays disabled. |
 | `hooks` | Optional list of external hooks: `name`, `command`, optional `events`, `timeoutSeconds`, `maxOutputBytes`. Each hook receives event JSON on stdin and returns JSON Lines actions on stdout. |
 | `budget` | Optional skill-loop limits (`maxSkillCycles`, `maxHookRuns`, `maxActions`, `maxOutputBytes`, `timeoutSeconds`) and usage limits (`maxTokens`, `maxCostUsd`, `warnAtPercent`). |
 | `wake` | Optional wake settings: skill-loop scan controls (`tickerSeconds`, `events`) plus opt-in start ramp and backoff (`maxStaggerSeconds`, `rampAgentThreshold`, `backoffSeconds`). |
@@ -236,7 +237,7 @@ The hook prints zero or more JSON Lines actions on stdout. Each line is one stri
 
 | `action` | Allowed fields | Notes |
 | --- | --- | --- |
-| `board_note` | `noteType`, `text`, optional `detail` (≤8 KiB), `delegation` (≤100) | `noteType` is `FACT`, `OBSERVED`, `FAIL`, `CLAIM`, `PATCH_SUMMARY`, or `SUGGESTION`; `text` follows board validation. |
+| `board_note` | `noteType`, `text`, optional `detail` (≤8 KiB), `delegation` (≤100) | `noteType` is `FACT`, `OBSERVED`, `FAIL`, `CLAIM`, `PATCH_SUMMARY`, `TEST_RESULT`, or `SUGGESTION`; `text` follows board validation. |
 | `message` | `to`, `text` | `to` is `team` or an `agent-N`; text ≤4000 characters. |
 | `recruit` | `task` | Nonempty task ≤4000 bytes; queued through the normal recruitment budget. |
 | `retire` | `reason`, optional `agent` | Only an agent principal can retire, and only itself: skill/system principals get `skill/system cannot change agent identity`. |
@@ -284,6 +285,47 @@ Liveness skills are off by default. To enable one, add a named entry to `skills`
 Liveness skills have fixed triggers: they ignore `wake.events` and do not accept per-skill `events` filters. `intervalSeconds` and `thresholdSeconds` accept fractional seconds down to 0.001 for periodic skills; set `thresholdSeconds` only for `deadline` and the watchdogs. `publish_nudge` runs on turn completion and does not take a positive interval. `cooldownSeconds` defaults to 60 seconds and, like the other liveness durations, can be at most 86400 seconds. `maxActions` (1–1000000) is a per-skill cap in addition to the global action budget; agent-specific skills track it independently for each agent. Cooldowns also apply independently to each agent and skill.
 
 Reminders and digests are recorded on the board and visible in the dashboard. The idle reminder uses normal review/wake scheduling for the addressed agent; it does not bypass eligibility, turn limits, or agent permissions.
+
+### Specialist test agents (tester skill)
+
+Independent testing is opt-in through the built-in `tester` skill. A run with no `tester` entry (or no `skills`/`hooks`) starts no specialist agents and behaves exactly as before. Add the skill only when you want separate test agents, optionally with a judge:
+
+```json
+{
+  "agent": ["pi", "--print", "--no-session", "--no-approve", "--", "{prompt}"],
+  "maxAgents": 4,
+  "skillAgents": 2,
+  "skills": [
+    { "name": "tester", "builtin": "tester", "maxTurns": 2, "judge": true, "judgeTurns": 1, "turnTimeoutSeconds": 600 }
+  ]
+}
+```
+
+`skillAgents` is a separate cap on concurrently running specialist orchestrations (default 2; range 0–256); each orchestration runs one test agent and, when enabled, one judge in sequence. Specialist agents never count against or consume the regular team's `maxAgents`, and ordinary agents keep the same claims, recruitment, review, merge, and check rules. Setting `skillAgents` to 0 allows the config to parse but starts no specialist agents: the tester logs a skip and emits `skill.skipped`, so the skill degrades to a bounded no-op.
+
+A `skills[]` entry for the tester sets `name` (required, unique, lowercase skill name that cannot imitate `agent-N` or `system`) and `builtin: "tester"` (at most one tester per run). Its optional fields are:
+
+| Field | Bounds and default |
+| --- | --- |
+| `maxTurns` | Turns per specialist test agent (default 1; 1–100). Each specialist agent has its own turn budget independent of `maxTurnsPerAgent`. |
+| `judge` | Whether to start a separate judge agent (boolean, default `false`). |
+| `judgeTurns` | Turns for the judge (default `maxTurns`; 1–100). Requires `judge: true`; it is rejected otherwise. |
+| `turnTimeoutSeconds` | Timeout for one specialist turn (0.01–86400 seconds). If omitted, it inherits the skill's `timeoutSeconds` when set, otherwise the run's `timeoutSeconds`. |
+| `intervalSeconds` / `events` | When the tester scans/starts a testing round, using the normal skill triggers. If both are omitted the tester runs once on `run.started` instead of silently never firing. |
+| `timeoutSeconds` / `maxOutputBytes` | Existing skill bounds (0.01–3600 seconds; 256 bytes–16 MiB). |
+
+Unknown fields, duplicate tester entries, out-of-range values, and tester-only options on another builtin are rejected during config parsing with a clear error. Each specialist agent gets its own identity (`skillName` in `identities.jsonl`), own checkout at `skill-agents/<agent-N>/checkout` cloned from team `main`, own test directory at `skill-agents/<agent-N>/tests`, own turn budget, and its own turn timeout. Push is disabled for that checkout (`remote.origin.pushurl` points at a nonexistent local path). A specialist cannot modify team checkouts or merged `main`, and the CLI blocks `neil claim`, `neil recruit`, `neil review request`, `neil review approve`, `neil review changes`, and `neil merge` for specialist identities (`specialist agent agent-N may only test and report`). Specialist agents may read the repository, run tests, send board notes and messages, use `neil test report`, and retire; they are retired automatically when their bounded turns end. Failures inside the tester skill, including a broken or over-budget specialist turn or an exhausted `skillAgents` cap, are logged and bounded and never stop the regular team run. The tester emits `skill.started`, `skill.finished`, `skill.failed`, and `skill.skipped` events; when a tester runs, `run.json` records `skillAgents`, `skillAgentsUsed`, `skillTurns`, and `skillTurnsByAgent`.
+
+The specialist prompt asks each test agent and judge to keep larger artifacts in its own test directory, publish a structured result with `neil test report` (passing an artifact path relative to the run directory, for example `skill-agents/<agent-N>/tests/result.txt`), and use board notes and messages for additional concise status. Structured test results use the canonical `neil test report` path; an active agent (normally a specialist) runs:
+
+```sh
+neil test report --suite unit --status passed --summary "all packages pass" --artifact logs/unit.txt --skill tester --role tester
+neil test list
+```
+
+`--status` is `passed`, `failed`, `error`, or `skipped`; `--suite` is a nonempty single line up to 120 characters, `--summary` at most 500 characters, and `--artifact` a safe relative path up to 200 bytes. When `--skill` is omitted, an active specialist's identity `skillName` is recorded automatically; an explicit `--skill` overrides it. `--role` stays explicit (the specialist prompt passes `--role tester` or `--role judge`). Results are stored as an index in `shared/test-results.jsonl`; artifact contents stay in the specialist's own test directory and are not copied into shared logs, board messages, or the dashboard. Each report publishes a `TEST_RESULT` board note (`test suite=<name> status=<status> | evidence=<summary|artifact|id>`), broadcasts a team message with the result ID, suite, status, agent, summary, and artifact path, and records a `skill.test_result` event. Missing result files in older runs read as empty.
+
+In the read-only dashboard, a specialist identity is projected with `skillName`, its lane is marked `Skill · <name>`, and it and its turns are excluded from the team's active/total counters; specialist usage remains visible separately in the usage breakdown. A **Test results** panel projects the bounded `shared/test-results.jsonl` index up to the selected timeline position: it shows a summary status (`No results yet`, or passed/failed/unknown with passed/failed/error/skipped counts) and one row per result with suite, status badge, agent, role, skill, short head, result ID, summary, and artifact metadata path. Invalid or out-of-bounds result rows are skipped, the panel respects agent focus, and the metric strip includes the selected result count. Older snapshots without `testResults` and runs without the tester skill render unchanged (`No results yet`); the dashboard never serves artifact contents.
 
 ### Usage and budget
 
@@ -412,7 +454,7 @@ While Neil is working, copy the printed run directory into a second terminal:
 
 Open the printed URL in a browser on the same machine. The server is read-only, binds only to loopback, and needs no internet connection, frontend build, or extra runtime dependencies. Stop it with Ctrl+C; Neil can keep running independently.
 
-The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. It also shows an **Usage & cost** panel with known tokens and cost per agent and cumulatively over time, plus the number of unknown usage records/turns; missing usage is never rendered as zero, and legacy runs without `shared/usage.jsonl` show usage as unknown. Messages show sender → recipient with a protocol pill (`a2a` for a direct message, `broadcast` for the team) and a receipt pill. `Pending` means the message was not yet delivered at the selected time. `Delivered` means it was handed off in the recipient's next recorded turn. `Acked` means the recipient explicitly acknowledged it with `neil msg ack <id>`; `Ack X/Y` counts explicit acknowledgements for a team broadcast. Delivery and acknowledgement times are read from durable logs, with a conservative cursor fallback for older runs. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to read its event and press Escape to close it. Team counts show active and total recorded identities at the selected time, regardless of the agent filter. An idle agent counts as active until its retirement marker, even in a completed replay. Older runs retain their original identities and filters; stable-agent runs without `agentLimitMode` still show a lifetime agent budget, and a legacy run without a finish marker may have an unknown state.
+The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. Specialist test agents from the opt-in tester skill appear as separate lanes marked `Skill · <name>` and are excluded from the team's active and total counters. The read-only **Test results** panel and metric show bounded results from `shared/test-results.jsonl` with their status and metadata; artifact contents stay in the specialist's own directory. It also shows an **Usage & cost** panel with known tokens and cost per agent and cumulatively over time, plus the number of unknown usage records/turns; missing usage is never rendered as zero, and legacy runs without `shared/usage.jsonl` show usage as unknown. Messages show sender → recipient with a protocol pill (`a2a` for a direct message, `broadcast` for the team) and a receipt pill. `Pending` means the message was not yet delivered at the selected time. `Delivered` means it was handed off in the recipient's next recorded turn. `Acked` means the recipient explicitly acknowledged it with `neil msg ack <id>`; `Ack X/Y` counts explicit acknowledgements for a team broadcast. Delivery and acknowledgement times are read from durable logs, with a conservative cursor fallback for older runs. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to read its event and press Escape to close it. Team counts show active and total recorded identities at the selected time, regardless of the agent filter. An idle agent counts as active until its retirement marker, even in a completed replay. Older runs retain their original identities and filters; stable-agent runs without `agentLimitMode` still show a lifetime agent budget, and a legacy run without a finish marker may have an unknown state.
 
 The dashboard shows records, not agent thoughts or process liveness: an abruptly stopped run can leave a turn marked open. It shows the result branch at the completed point in the timeline, if one was published. It doesn't serve patch paths, prompts, adapter output, or repository files. Board entries, messages, and recruitment tasks may still contain sensitive local text, so don't forward the server or share its content indiscriminately.
 
