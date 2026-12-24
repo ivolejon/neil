@@ -39,12 +39,6 @@ let lastFrame = 0;
 let animation;
 const panels = new Map();
 let laneViews = new Map();
-let openMarker;
-const eventPopover = node('div', 'event-popover');
-eventPopover.id = 'timeline-event';
-eventPopover.tabIndex = 0;
-eventPopover.setAttribute('role', 'region');
-eventPopover.setAttribute('aria-labelledby', 'timeline-event-title');
 
 function node(tag, className = '', text) {
   const el = document.createElement(tag);
@@ -196,85 +190,15 @@ const eventActor = e => e.account || e.slot || 'Run';
 const eventTitle = e => `${e.kind} · ${e.label}`;
 const eventTime = e => `${iso(e.time).slice(0, 10)} ${clock(e.time)}`;
 
-function positionEventPopover() {
-  if (!openMarker) return;
-  const rect = openMarker.button.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const root = document.documentElement;
-  const x = viewport?.offsetLeft || 0;
-  const y = viewport?.offsetTop || 0;
-  const width = Math.min(viewport?.width ?? root.clientWidth, root.clientWidth);
-  const height = Math.min(viewport?.height ?? root.clientHeight, root.clientHeight);
-  const gap = 8;
-  const below = y + height - rect.bottom - 2 * gap;
-  const above = rect.top - y - 2 * gap;
-  eventPopover.style.maxWidth = `${Math.max(0, width - 2 * gap)}px`;
-  eventPopover.style.maxHeight = `${Math.max(0, Math.min(height - 2 * gap, Math.max(above, below, 128)))}px`;
-  const box = eventPopover.getBoundingClientRect();
-  const left = rect.left + (rect.width - box.width) / 2;
-  const top = box.height <= below || below >= above ? rect.bottom + gap : rect.top - gap - box.height;
-  eventPopover.style.left = `${Math.max(x + gap, Math.min(left, x + width - gap - box.width))}px`;
-  eventPopover.style.top = `${Math.max(y + gap, Math.min(top, y + height - gap - box.height))}px`;
-}
-
-function fillEventPopover(event) {
-  const title = node('strong', '', eventTitle(event));
-  title.id = 'timeline-event-title';
-  const time = node('time', 'mono', eventTime(event));
-  time.dateTime = event.at;
-  const meta = node('div', 'entry-meta');
-  meta.append(node('span', '', eventActor(event)), time);
-  eventPopover.replaceChildren(title, meta, node('p', 'entry-text', event.text || 'No recorded text.'));
-}
-
-function closeEventPopover(restoreFocus = true) {
-  if (!openMarker) return;
-  const { button } = openMarker;
-  openMarker = null;
-  button.setAttribute('aria-expanded', 'false');
-  button.removeAttribute('aria-controls');
-  if (restoreFocus && eventPopover.contains(document.activeElement)) button.focus({ preventScroll: true });
-  eventPopover.remove();
-}
-
 function makeMarker(event) {
   const anchor = node('div', 'event-anchor');
-  const button = node('button', 'event-dot');
-  button.type = 'button';
-  button.setAttribute('aria-label', `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}`);
-  button.setAttribute('aria-expanded', 'false');
-  anchor.append(button);
-  const marker = { anchor, button, event };
-  button.addEventListener('click', () => {
-    if (openMarker === marker) {
-      closeEventPopover();
-      return;
-    }
-    closeEventPopover(false);
-    openMarker = marker;
-    button.setAttribute('aria-expanded', 'true');
-    button.setAttribute('aria-controls', eventPopover.id);
-    fillEventPopover(marker.event);
-    anchor.append(eventPopover);
-    eventPopover.scrollTop = 0;
-    positionEventPopover();
-  });
-  return marker;
+  const dot = node('span', 'event-dot');
+  dot.setAttribute('role', 'img');
+  dot.setAttribute('aria-label', `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}`);
+  dot.title = `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}\n${event.text || ''}`.trim();
+  anchor.append(dot);
+  return { anchor, event };
 }
-
-document.addEventListener('click', event => {
-  if (openMarker && !openMarker.anchor.contains(event.target)) closeEventPopover();
-});
-document.addEventListener('keydown', event => {
-  if (openMarker && event.key === 'Escape' && !event.defaultPrevented) {
-    event.preventDefault();
-    closeEventPopover();
-  }
-});
-window.addEventListener('resize', positionEventPopover);
-window.addEventListener('scroll', positionEventPopover, { passive: true });
-window.visualViewport?.addEventListener('resize', positionEventPopover);
-window.visualViewport?.addEventListener('scroll', positionEventPopover);
 
 // Keep existing children in place on polling and replay, including the native
 // button between keydown and keyup. Only insert, remove or move changed nodes.
@@ -399,9 +323,11 @@ function renderLanes(identities, turns, events) {
     list.hidden = !entries.length;
     view.markers = new Map(lane.events.map(e => {
       const marker = markers.get(e.markerKey) || makeMarker(e);
-      if (marker === openMarker && marker.event.text !== e.text) fillEventPopover(e);
       marker.event = e;
       marker.anchor.style.left = pct(e.time);
+      const dot = marker.anchor.firstChild;
+      dot.setAttribute('aria-label', `${eventTitle(e)} · ${eventActor(e)} · ${eventTime(e)}`);
+      dot.title = `${eventTitle(e)} · ${eventActor(e)} · ${eventTime(e)}\n${e.text || ''}`.trim();
       return [e.markerKey, marker];
     }));
     syncChildren(markerLayer, [...view.markers.values()].map(marker => marker.anchor));
@@ -409,11 +335,9 @@ function renderLanes(identities, turns, events) {
   });
   laneViews = nextViews;
   syncChildren(container, rows.length ? rows : [empty('No agent activity at this point for this selection.')]);
-  if (openMarker && !openMarker.button.isConnected) closeEventPopover(false);
   if (hadTimelineFocus && document.activeElement !== active) {
     (active.isConnected ? active : $('timeline-title')).focus({ preventScroll: true });
   }
-  positionEventPopover();
 }
 
 function testResultStatusText(status) {
@@ -829,42 +753,28 @@ function messageMeta(event, time) {
   return meta;
 }
 
-const messageWindowMs = 60_000;
-let messageSelection;
-let messageMapSignature;
-const messageRouteViews = new Map();
-const seenMessages = new Set();
-
 function messageRoute(event) {
   const from = event.account || event.slot;
   const to = event.to || event.label?.replace(/^To /, '');
   return from && to ? { from, to, key: JSON.stringify([from, to]) } : null;
 }
 
-function groupMessageRoutes(events, at) {
-  const routes = new Map();
+function messageExchangeData(events, at = Infinity) {
+  const messages = [];
   for (const event of events) {
-    if (event.kind !== 'message' || !(event.time <= at && event.time > at - messageWindowMs)) continue;
+    if (event.kind !== 'message' || !Number.isFinite(event.time) || event.time > at) continue;
     const route = messageRoute(event);
     if (!route) continue;
-    const existing = routes.get(route.key);
-    if (existing) { existing.count++; existing.latest = Math.max(existing.latest, event.time); }
-    else routes.set(route.key, { ...route, count: 1, latest: event.time });
+    messages.push({
+      ...route, time: event.time, at: event.at,
+      text: event.text || '',
+      protocol: event.protocol || (route.to === 'team' ? 'broadcast' : 'a2a'),
+    });
   }
-  return [...routes.values()].sort((a, b) => b.latest - a.latest || a.key.localeCompare(b.key));
-}
-
-function newMessageRoutes(events, seen, animate) {
-  const routes = new Set();
-  for (const event of events) {
-    if (event.kind !== 'message') continue;
-    const key = event.messageId || event.markerKey;
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    const route = messageRoute(event);
-    if (animate && route) routes.add(route.key);
-  }
-  return routes;
+  messages.sort((a, b) => a.time - b.time);
+  const participants = [...new Set(messages.flatMap(message => [message.from, message.to]))]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return { messages, participants };
 }
 
 function svgNode(tag, attributes = {}, text) {
@@ -874,103 +784,89 @@ function svgNode(tag, attributes = {}, text) {
   return el;
 }
 
-function mapButton(key, label, selection, className) {
-  const el = svgNode('g', { class: className, role: 'button', tabindex: 0, 'aria-label': label, 'data-map-key': key });
-  el.append(svgNode('title', {}, label));
-  const activate = () => {
-    messageSelection = messageSelection?.key === key ? undefined : { ...selection, key };
-    render();
-  };
-  el.addEventListener('click', activate);
-  el.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    activate();
+function messageZigzag(input) {
+  const { messages, participants } = messageExchangeData(input);
+  if (!messages.length) return empty('No messages for this selection at this point.');
+  const width = 760, left = 96, right = 24, top = 26, bottom = 34, rowHeight = 42;
+  const plotWidth = width - left - right;
+  const plotHeight = Math.max(1, participants.length) * rowHeight;
+  const height = top + plotHeight + bottom;
+  const xOfIndex = index => left + (messages.length === 1 ? plotWidth / 2 : index / (messages.length - 1) * plotWidth);
+  const yOf = name => top + participants.indexOf(name) * rowHeight + rowHeight / 2;
+  const svg = svgNode('svg', {
+    class: 'message-zigzag-chart', viewBox: `0 0 ${width} ${height}`, role: 'img',
+    'aria-label': `Message exchange: ${messages.length} ${messages.length === 1 ? 'message' : 'messages'} in recorded order between ${participants.length} ${participants.length === 1 ? 'participant' : 'participants'}.`,
   });
-  return el;
-}
-
-function routeCurve(a, b) {
-  if (a === b) {
-    const bend = a.y < 180 ? 1 : -1;
-    return { path: `M${a.x - 19},${a.y + bend * 32} c-63,${bend * 78} 101,${bend * 78} 38,0`, x: a.x, y: a.y + bend * 89 };
+  const defs = svgNode('defs', {});
+  for (const [id, className] of [['message-zigzag-direct-tip', 'message-zigzag-arrow-direct'], ['message-zigzag-broadcast-tip', 'message-zigzag-arrow-broadcast']]) {
+    const marker = svgNode('marker', { id, markerWidth: 10, markerHeight: 10, refX: 9, refY: 5, orient: 'auto', markerUnits: 'userSpaceOnUse' });
+    marker.append(svgNode('path', { d: 'M2 2L9 5L2 8Z', class: className }));
+    defs.append(marker);
   }
-  const distance = Math.hypot(b.x - a.x, b.y - a.y);
-  const x = (b.x - a.x) / distance, y = (b.y - a.y) / distance;
-  const start = { x: a.x + x * 40, y: a.y + y * 40 };
-  const end = { x: b.x - x * 43, y: b.y - y * 43 };
-  const midX = (start.x + end.x) / 2, midY = (start.y + end.y) / 2;
-  const bend = Math.min(42, distance / 4);
-  return { path: `M${start.x},${start.y} Q${midX + y * bend},${midY - x * bend} ${end.x},${end.y}`,
-    x: midX + y * bend / 2, y: midY - x * bend / 2 };
-}
+  svg.append(defs);
 
-function renderMessageMap(events) {
-  const allRoutes = groupMessageRoutes(events, position);
-  const routes = allRoutes.slice(0, 18);
-  const agents = [...new Set(routes.flatMap(r => [r.from, r.to]))].filter(a => a !== 'team');
-  agents.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  const signature = JSON.stringify(routes.map(({ key, count }) => [key, count]).sort());
-  const svg = $('message-map');
-  svg.toggleAttribute('hidden', !routes.length);
-  const status = !routes.length ? 'No recent messages at this point.' : allRoutes.length > routes.length
-    ? `Showing ${routes.length} of ${allRoutes.length} recent routes. The message list includes all routes.` : '';
-  if ($('message-map-status').textContent !== status) $('message-map-status').textContent = status;
-  if (messageMapSignature !== signature) {
-    messageMapSignature = signature;
-    const focused = svg.contains(document.activeElement) ? document.activeElement.dataset.mapKey : null;
-    const positions = new Map(agents.map((agent, index) => {
-      const angle = 2 * Math.PI * index / agents.length - Math.PI / 2;
-      return [agent, { x: 380 + 300 * Math.cos(angle), y: 180 + 126 * Math.sin(angle) }];
+  const grid = svgNode('g', { class: 'message-zigzag-grid-group', 'aria-hidden': 'true' });
+  for (const name of participants) {
+    const y = yOf(name);
+    grid.append(svgNode('line', { class: 'message-zigzag-grid', x1: left, x2: left + plotWidth, y1: y, y2: y }));
+    grid.append(svgNode('text', { class: 'message-zigzag-agent', x: left - 10, y, 'text-anchor': 'end', 'dominant-baseline': 'middle' }, name.length > 12 ? `${name.slice(0, 11)}…` : name));
+  }
+  const tickCount = messages.length === 1 ? 1 : 4;
+  for (let i = 0; i < tickCount; i++) {
+    const index = tickCount === 1 ? 0 : Math.round(i / (tickCount - 1) * (messages.length - 1));
+    const x = xOfIndex(index);
+    grid.append(svgNode('line', { class: 'message-zigzag-grid vertical', x1: x, x2: x, y1: top, y2: top + plotHeight }));
+    grid.append(svgNode('text', {
+      class: 'message-zigzag-time', x, y: height - 12,
+      'text-anchor': tickCount > 1 && i === 0 ? 'start' : tickCount > 1 && i === tickCount - 1 ? 'end' : 'middle',
+    }, `#${index + 1}`));
+  }
+  svg.append(grid);
+
+  const points = messages.map((message, index) => {
+    const x = xOfIndex(index);
+    const edgeOffset = Math.min(5, Math.max(2, plotWidth / Math.max(18, messages.length * 2)));
+    return {
+      message, x1: Math.max(left, x - edgeOffset), x2: Math.min(left + plotWidth, x + edgeOffset),
+      yFrom: yOf(message.from), yTo: yOf(message.to),
+    };
+  });
+  const links = svgNode('g', { class: 'message-zigzag-links', 'aria-hidden': 'true' });
+  for (let i = 1; i < points.length; i++) {
+    links.append(svgNode('line', {
+      class: 'message-zigzag-link', x1: points[i - 1].x2, y1: points[i - 1].yTo,
+      x2: points[i].x1, y2: points[i].yFrom,
     }));
-    if (routes.some(r => r.from === 'team' || r.to === 'team')) positions.set('team', { x: 380, y: 180 });
-    messageRouteViews.clear();
-    for (const route of routes) {
-      const label = `${route.from} → ${route.to}`;
-      const team = route.to === 'team';
-      const curve = routeCurve(positions.get(route.from), positions.get(route.to));
-      const group = mapButton(route.key, `${label}: ${route.count} ${route.count === 1 ? 'message' : 'messages'}`, { route: route.key, label }, 'map-route');
-      group.dataset.team = team;
-      group.append(svgNode('path', { class: 'map-hit', d: curve.path }),
-        svgNode('path', { class: 'map-line', d: curve.path, 'marker-end': `url(#message-${team ? 'team' : 'direct'}-tip)` }),
-        svgNode('circle', { class: 'map-count', cx: curve.x, cy: curve.y, r: 12 }),
-        svgNode('text', { x: curve.x, y: curve.y }, route.count));
-      messageRouteViews.set(route.key, { group, path: curve.path });
-    }
-    $('message-map-routes').replaceChildren(...Array.from(messageRouteViews.values(), view => view.group));
-    $('message-map-agents').replaceChildren(...Array.from(positions, ([agent, { x, y }]) => {
-      const group = mapButton(`agent:${agent}`, `Filter messages involving ${agent}`, { agent, label: agent }, 'map-agent');
-      group.append(svgNode('circle', { cx: x, cy: y, r: 38 }),
-        svgNode('text', { x, y }, agent.length > 10 ? `${agent.slice(0, 9)}…` : agent));
-      return group;
+  }
+  svg.append(links);
+
+  const layer = svgNode('g', { class: 'message-zigzag-messages' });
+  for (const point of points) {
+    const message = point.message;
+    const team = message.to === 'team';
+    const group = svgNode('g', { class: `message-zigzag-message ${team ? 'broadcast' : 'direct'}` });
+    group.append(svgNode('title', {}, `${message.from} → ${message.to} · ${clock(message.time)}${message.text ? ` · ${message.text}` : ''}`));
+    group.append(svgNode('line', {
+      class: 'message-zigzag-edge', x1: point.x1, y1: point.yFrom, x2: point.x2, y2: point.yTo,
+      'marker-end': `url(#message-zigzag-${team ? 'broadcast' : 'direct'}-tip)`,
     }));
-    if (focused) [...svg.querySelectorAll('[data-map-key]')].find(el => el.dataset.mapKey === focused)?.focus();
+    group.append(svgNode('circle', { class: 'message-zigzag-node', cx: point.x1, cy: point.yFrom, r: 2.8 }));
+    group.append(svgNode('circle', { class: 'message-zigzag-node', cx: point.x2, cy: point.yTo, r: 3.2 }));
+    layer.append(group);
   }
-  for (const el of svg.querySelectorAll('[data-map-key]')) el.setAttribute('aria-pressed', el.dataset.mapKey === messageSelection?.key);
-  $('message-map-clear').disabled = !messageSelection;
-  $('message-map-filter').textContent = messageSelection ? `Message list filtered to ${messageSelection.label}.` : '';
-}
+  svg.append(layer);
 
-function animateMessageRoutes(keys) {
-  for (const key of keys) {
-    const view = messageRouteViews.get(key);
-    if (!view) continue;
-    view.group.querySelector('.map-pulse')?.remove();
-    const pulse = svgNode('path', { class: 'map-pulse', d: view.path, pathLength: 100, 'aria-hidden': true });
-    view.group.insertBefore(pulse, view.group.querySelector('.map-count'));
-    setTimeout(() => pulse.remove(), 480);
-  }
-}
-
-function inMessageSelection(event) {
-  if (!messageSelection) return true;
-  const route = messageRoute(event);
-  return route && (messageSelection.route === route.key || messageSelection.agent === route.from || messageSelection.agent === route.to);
+  const wrap = node('div', 'message-zigzag');
+  const legend = node('div', 'message-zigzag-legend');
+  legend.append(node('span', 'message-zigzag-key direct', 'Direct message'), node('span', 'message-zigzag-key broadcast', 'Team broadcast'));
+  const caption = node('p', 'message-zigzag-caption', `${messages.length} ${messages.length === 1 ? 'message' : 'messages'} in recorded order from left to right. Each arrow runs from sender to recipient; the zig-zag connects consecutive messages. Hover an arrow for details. Replay includes only messages up to the selected point.`);
+  wrap.append(legend, svg, caption);
+  return wrap;
 }
 
 function renderEvents(events) {
   for (const [kind, title, noEvents] of eventKinds()) {
-    const group = events.filter(e => e.kind === kind && (kind !== 'message' || inMessageSelection(e))).reverse();
+    const group = events.filter(e => e.kind === kind).reverse();
     const signature = JSON.stringify(kind === 'message' ? [group, group.map(e => e.acks.map(a => [a.deliveredAt <= position, a.ackedAt <= position]))] : group);
     let panel = panels.get(kind);
     if (panel?.signature === signature) continue;
@@ -983,15 +879,20 @@ function renderEvents(events) {
       section.append(heading);
       if (note) section.append(note);
       $('events').append(section);
-      panel = { section, heading, note };
+      panel = { section, heading, note, diagram: null, list: null };
       panels.set(kind, panel);
     }
     panel.signature = signature;
     panel.heading.replaceChildren(document.createTextNode(title), node('span', 'chip', group.length));
     if (!group.length) {
-      panel.section.replaceChildren(panel.heading, ...(panel.note ? [panel.note] : []), empty(`${noEvents} for this selection at this point.`));
+      panel.diagram = null;
       panel.list = null;
+      panel.section.replaceChildren(panel.heading, ...(panel.note ? [panel.note] : []), empty(`${noEvents} for this selection at this point.`));
       continue;
+    }
+    if (kind === 'message') {
+      if (!panel.diagram) panel.diagram = node('div', 'message-zigzag-slot');
+      panel.diagram.replaceChildren(messageZigzag([...group].reverse()));
     }
     const list = node('ol', 'event-list');
     list.tabIndex = 0;
@@ -1018,7 +919,7 @@ function renderEvents(events) {
       panel.list.replaceChildren(...list.childNodes);
       panel.list.scrollTop = scroll;
     } else {
-      panel.section.replaceChildren(panel.heading, ...(panel.note ? [panel.note] : []), list);
+      panel.section.replaceChildren(panel.heading, ...(panel.note ? [panel.note] : []), ...(panel.diagram ? [panel.diagram] : []), list);
       panel.list = list;
     }
   }
@@ -1343,7 +1244,6 @@ function render() {
   renderLanes(identities, turns, events);
   renderTestResults(testResults, position);
   renderUsage(usage, turns, identities);
-  renderMessageMap(coordination);
   renderEvents(coordination);
   renderCode(run.code, position, finished);
 }
@@ -1402,8 +1302,7 @@ $('scrub').addEventListener('keydown', event => {
     seek(position - run.start + step * increments[event.key]);
   }
 });
-$('focus').addEventListener('change', () => { messageSelection = undefined; render(); });
-$('message-map-clear').addEventListener('click', () => { messageSelection = undefined; render(); });
+$('focus').addEventListener('change', render);
 
 function notice(text, isError) {
   const el = $('notice');
@@ -1416,15 +1315,12 @@ async function poll() {
   try {
     const response = await fetch('/api/run', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const next = prepare(await response.json());
-    const pulses = newMessageRoutes(next.events, seenMessages, Boolean(run && follow));
-    run = next;
+    run = prepare(await response.json());
     if (follow) position = run.end;
     else position = Math.max(run.start, Math.min(run.end, position));
     refreshChoices();
     render();
     $('dashboard').hidden = false;
-    if (follow) animateMessageRoutes(pulses);
     notice('', false);
   } catch {
     notice(run ? 'Refresh failed. Showing the last loaded data; retrying…' : 'Could not load the run snapshot. Retrying…', true);
