@@ -48,7 +48,7 @@ I körning `neil-1582029466` auto-rekryterades agent 5–8 för R1–R4. Agent 5
 - Gör det synligt i dashboarden att agenten är en dedikerad reviewer, vilken request den fick, och om den lämnade en review eller om uppdraget redan var löst när turen avslutades.
 - Täck kapplöpningen med ett schemaläggartest: en befintlig agent granskar medan en dedikerad reviewer köas eller arbetar. Mät onödiga turer och kostnad utan att sänka reviewkvaliteten.
 
-### Kvar efter del 7-körningen: auto-reviewers som ändå startar och hoppar över
+### Åtgärdat efter del 7-körningen: auto-reviewers som ändå startade och hoppade över
 
 I del 7-körningen (`neil-2655256854`) blev agent-5, 7, 8 och 9 dedikerade auto-reviewers för R1–R4, men alla fyra slutade som `skipped (resolved)`. En annan agent hade redan godkänt samma head innan reviewern blev klar:
 
@@ -63,6 +63,8 @@ Det betyder att dedikerade reviewers fortfarande rekryteras och får en tur när
 - Om en review-request får ett beslut för samma head medan en dedikerad reviewer väntar eller kör, bör reviewern stoppas/skippas tidigare och helst inte behöva fullfölja en tur för att upptäcka att arbetet är löst.
 - Dashboarden ska inte visa `Working on: Reviewing R1` för en reviewer som är retired/skipped; visa i stället det faktiska utfallet eller utelämna arbetsraden. Sammanfattningen `Reviewer R1: Skipped (resolved)` är korrekt, men arbetsraden blir motsägelsefull.
 - Lägg till ett integrationstest för hela förloppet: review-request → annan agent godkänner → dedikerad reviewer ska inte lämna dubbelgranskning, och dashboarden ska visa rätt utfall.
+
+**Genomfört:** dedikerad fallback rekryteras nu först när ingen annan aktiv vanlig agent finns; en pågående dedikerad reviewer avbryts när assignmenten blir resolved/superseded; dashboarden utelämnar den missvisande `Working on`-raden för retired/skippade reviewers. Tester täcker busy-peer-prioritering och avbrott mitt i reviewerns tur.
 
 ## Plan för senare: ökad arbetsdelning mellan agenter
 

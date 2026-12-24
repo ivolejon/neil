@@ -140,7 +140,6 @@ type roster struct {
 	ids                  *agentAllocator
 	reviewDispatched     map[string]bool
 	autoReviewerBranches map[string]bool
-	reviewPendingSince   map[string]time.Time
 }
 
 func writeJSON(path string, value any) error {
@@ -251,6 +250,15 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	defer cancelTurn(nil)
 	unregister := turns.register(id, cancelTurn, startedAt, turnDir)
 	defer unregister()
+	if review != nil {
+		// A dedicated reviewer is only useful for an open assignment. If another
+		// agent resolves or supersedes it while the adapter runs, stop the turn
+		// promptly instead of waiting for it to finish and recording a skipped
+		// outcome after a full wasted turn.
+		monitorDone := make(chan struct{})
+		defer close(monitorDone)
+		go monitorReviewActionability(turnCtx, cancelTurn, monitorDone, dir, team, review)
+	}
 	emit := func(typ string, payload any) error {
 		if _, err := store.AppendEvent(dir, store.AgentActor(id), typ, payload); err != nil {
 			return fmt.Errorf("record %s event for %s: %w", typ, id, err)
@@ -363,6 +371,29 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	return true, errors.Join(failure, usageErr, eventErr, writeJSON(turnFile, record))
 }
 
+func monitorReviewActionability(ctx context.Context, cancel context.CancelCauseFunc, done <-chan struct{}, dir, team string, review *reviewAssignment) {
+	ticker := time.NewTicker(reviewActionabilityPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-ticker.C:
+			actionable, _, err := integration.RequestState(dir, review.RequestID, review.Branch, review.Head)
+			if err == nil && actionable {
+				head, headErr := integration.LocalHead(team, review.Branch)
+				actionable = headErr != nil || head == review.Head
+			}
+			if err == nil && !actionable {
+				cancel(errTurnStopped)
+				return
+			}
+		}
+	}
+}
+
 // finishTurn runs only after the agent's turn has actually ended and was
 // recorded successfully. An exhausted turn budget or a completed dedicated
 // review assignment is retired immediately so capacity is freed safely.
@@ -469,9 +500,9 @@ func wait(ctx context.Context, delay time.Duration) error {
 
 const (
 	recruitmentPollInterval = 100 * time.Millisecond
-	// A busy peer briefly gets the chance to finish and pick up an open review
-	// before Neil falls back to recruiting a dedicated reviewer.
-	autoReviewerBusyGrace = time.Second
+	// A dedicated reviewer's turn is stopped if its review request is resolved
+	// or superseded while the adapter is still running.
+	reviewActionabilityPollInterval = 250 * time.Millisecond
 )
 
 type reviewerSkip struct {
@@ -634,9 +665,10 @@ func (r *roster) retireSkippedReviewer(p *progress, dir string, a *agentState, r
 }
 
 // hasOtherActiveReviewer reports whether any non-author ordinary agent is
-// still active, even if busy. Busy peers get their chance to pick up the open
-// request when their turn ends; fallback recruitment is only for the case
-// where no other ordinary agent exists at all.
+// still active, even if busy. Active peers are preferred over dedicated
+// fallback reviewers; fallback recruitment is only for the case where no
+// other ordinary agent exists at all. Idle peers are woken for the request
+// and busy peers can pick it up when their turn ends.
 func (r *roster) hasOtherActiveReviewer(req integration.OpenRequest) bool {
 	for _, agent := range r.agents {
 		if agent.retired || agent.reviewOnly {
@@ -703,9 +735,6 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 	}
 	if r.autoReviewerBranches == nil {
 		r.autoReviewerBranches = make(map[string]bool)
-	}
-	if r.reviewPendingSince == nil {
-		r.reviewPendingSince = make(map[string]time.Time)
 	}
 	outcomes := make(chan turnOutcome)
 	gate := &wakeGate{}
@@ -819,11 +848,9 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 					continue
 				}
 				if handler := r.handlingReviewer(req); handler != nil {
-					delete(r.reviewPendingSince, key)
 					continue
 				}
 				if idle := r.eligibleIdleReviewer(req); idle != nil {
-					delete(r.reviewPendingSince, key)
 					if c.wakeIdleEnabled() {
 						r.reviewDispatched[key] = true
 						startTurn(idle, &reviewAssignment{RequestID: req.ID, Branch: req.Branch, Head: req.Head})
@@ -833,43 +860,31 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				// No idle eligible agent exists. Recruit a dedicated reviewer as
 				// fallback when capacity allows; at the cap the request stays
 				// available for active agents without spawning another one.
-				if c.autoReviewerEnabled() && !r.autoReviewerBranches[req.Branch] && r.activeCount() < c.MaxAgents {
-					ready := !r.hasOtherActiveReviewer(req)
-					if !ready {
-						since, seen := r.reviewPendingSince[key]
-						if !seen {
-							r.reviewPendingSince[key] = time.Now()
-						} else if time.Since(since) >= autoReviewerBusyGrace {
-							ready = true
+				if c.autoReviewerEnabled() && !r.autoReviewerBranches[req.Branch] && r.activeCount() < c.MaxAgents && !r.hasOtherActiveReviewer(req) {
+					actionable, reason, checkErr := integration.RequestState(dir, req.ID, req.Branch, req.Head)
+					if checkErr != nil {
+						failureErr = errors.Join(failureErr, fmt.Errorf("check review request %s: %w", req.ID, checkErr))
+						continue
+					}
+					if actionable {
+						head, headErr := integration.LocalHead(team, req.Branch)
+						if headErr != nil {
+							actionable, reason = false, "unavailable"
+						} else if head != req.Head {
+							actionable, reason = false, "superseded"
 						}
 					}
-					if ready {
-						delete(r.reviewPendingSince, key)
-						actionable, reason, checkErr := integration.RequestState(dir, req.ID, req.Branch, req.Head)
-						if checkErr != nil {
-							failureErr = errors.Join(failureErr, fmt.Errorf("check review request %s: %w", req.ID, checkErr))
-							continue
-						}
-						if actionable {
-							head, headErr := integration.LocalHead(team, req.Branch)
-							if headErr != nil {
-								actionable, reason = false, "unavailable"
-							} else if head != req.Head {
-								actionable, reason = false, "superseded"
-							}
-						}
-						if !actionable {
-							r.reviewDispatched[key] = true
-							p.log("Review scheduler: %s branch=%s head=%s no longer actionable (%s); not recruiting\n", req.ID, req.Branch, req.Head, reason)
-							continue
-						}
-						r.autoReviewerBranches[req.Branch] = true
+					if !actionable {
 						r.reviewDispatched[key] = true
-						if err := r.recruitAutoReviewer(ctx, p, c, dir, team, req, func(agent *agentState) {
-							startTurn(agent, nil)
-						}); err != nil {
-							failureErr = errors.Join(failureErr, err)
-						}
+						p.log("Review scheduler: %s branch=%s head=%s no longer actionable (%s); not recruiting\n", req.ID, req.Branch, req.Head, reason)
+						continue
+					}
+					r.autoReviewerBranches[req.Branch] = true
+					r.reviewDispatched[key] = true
+					if err := r.recruitAutoReviewer(ctx, p, c, dir, team, req, func(agent *agentState) {
+						startTurn(agent, nil)
+					}); err != nil {
+						failureErr = errors.Join(failureErr, err)
 					}
 				}
 			}

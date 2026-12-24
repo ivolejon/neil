@@ -338,6 +338,7 @@ test('dedicated reviewer outcomes label submitted, skipped and unrecorded states
 
 test('agent lanes show the latest claim as Working on with reviewer fallback', () => {
   const working = vm.runInContext('workingOnText', context);
+  const label = vm.runInContext('workingOnLabel', context);
   const events = [
     { kind: 'board', label: 'CLAIM', time: 100, text: 'CLAIM first task' },
     { kind: 'board', label: 'FACT', time: 200, text: 'FACT ignore me' },
@@ -347,6 +348,10 @@ test('agent lanes show the latest claim as Working on with reviewer fallback', (
   assert.equal(working([], { requestId: 'R1' }), 'Reviewing R1');
   assert.equal(working([], undefined), 'no claim recorded');
   assert.equal(working([{ kind: 'board', label: 'CLAIM', time: 1, text: 'CLAIM ' + 'x'.repeat(130) }], undefined).length, 120);
+  assert.equal(label(events, undefined, false), 'Working on: handle parser errors');
+  assert.equal(label(events, undefined, true), 'Worked on: handle parser errors');
+  assert.equal(label([], { requestId: 'R1', outcome: 'skipped', reason: 'resolved' }, true), '');
+  assert.equal(label([], { requestId: 'R1' }, false), 'Working on: Reviewing R1');
 });
 
 test('reviewer event kind appears only when reviewer metadata is present', () => {
