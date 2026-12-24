@@ -51,3 +51,33 @@ Inspireras av [Agenshs communications-vy](https://github.com/microsoft/Agensh/ra
 - `unknown`-record och saknade turn-täckningar räknas aldrig som noll; de visas som täckningsmarkeringar under axeln och i förklaringen.
 - Fokusfiltret gäller även diagrammet. En sista punkt markeras för aktuell tokens/kostnad, och diagrammet har en läsbar textbeskrivning för skärmläsare.
 - Tester täcker liveuppdatering, replayavskärning, okänd täckning och skalning.
+
+
+## Genomförande och avstämning (completion note)
+
+Status: implementerad i denna körning (backend, frontend, tester och dokumentation).
+
+### Leverabler och avstämning
+
+- **Budget/usage per agent och över tid:** redan på main (PR #8/#13) med liveuppdatering, kända/okända värden och replayavskärning. Behålls oförändrat.
+- **Teststatus:** redan på main som dedikerad **Test results**-panel och metric från `shared/test-results.jsonl`; artefaktinnehåll visas aldrig. Behålls oförändrat.
+- **Skill-events, hooks och watchdog-åtgärder:** kompletterat. Dashboarden projicerar nu en begränsad, vitlistad delmängd av `shared/events.jsonl` till befintliga `events` med typerna `skill` (skill-/hooklivscykel samt testresultat) och `action` (`action.applied`/`action.rejected`, inklusive watchdog- och hook-åtgärder). Endast kända skalärfält (skill-/hooknamn, roll, agent, resultat-ID, suite/status, antal events/actions, actiontyp, target och bounded reason) används; payloadtext, prompter, stdout/stderr och okända nycklar ignoreras. Äldre körningar utan `shared/events.jsonl` är oförändrade. Watchdog-åtgärder visas i aktivitetsvyerna via skill-aktören och target; `shared/events.jsonl` saknar ett separat builtin-fält, så ingen ny loggning eller gissning införs.
+- **Meddelandekarta och usage-tidsserie:** redan på main enligt avsnitten ovan. Behålls oförändrat.
+- **Opt-in `--show-code` / code-diff:** kompletterat. `neil dashboard [--show-code] <run-directory>` (flaggan får stå före eller efter katalogen) slår på `snapshot.code`. Utan flaggan finns ingen `code`-nyckel i snapshot/API och ingen Git-data läses. Med flaggan visas committed diff från `run.json.base` till `shared/team.git` `refs/heads/main`, filer med status/radantal, commits med författare och filer, contributors per författare samt branches med `main`/`merged`, branch-commits, aggregerade filer och contributors.
+- **Git-/kodinteraktionsvy (Agensh-inspirerad):** committed branches/commits, filer och contributors per agent/merge projiceras från den lokala team-repon; allt är read-only och opt-in.
+- **Host-/CSP-/symlink-skydd:** oförändrade. Servern binder fortfarande endast loopback med exakt Host-kontroll och befintliga säkerhetsheaders. Team-repon läses bara när `shared/team.git` och dess fasta Git-kontrollvägar är riktiga kataloger/filer utan symlinks eller alternates; Git körs med sanerad miljö, `--git-dir`, avstängda hooks/external diff/textconv och begränsad utdata.
+
+### Kontrakt för `snapshot.code`
+
+När flaggan är av: `code` utelämnas helt. När flaggan är på finns `code` alltid:
+
+- `available: false` + säker `reason` (t.ex. saknad/ogiltig team-repo eller base) för legacy/otillgängliga körningar.
+- `available: true` med `base`, `head`, `branch` (resultBranch om inspelad), `truncated`, `diff`, `files`, `commits` (`sha`, `author`, `at`, `subject`, `merge`, `files`), `contributors` (`name`, `commits`, `files`) och `branches` (`name`, `head`, `main`, `merged`, `commits` utan per-commit-filer, `files` aggregerade från base till tip, `contributors`).
+
+### Medvetna beslut och kvarvarande omfattning
+
+- Diffen är `base..team-main` med committeda trädobjekt; resultatbranchen checkas aldrig ut och dess ref i målrepot läses inte. Den visas endast som metadata (`branch`) när `run.json` spelat in den.
+- Replay: kodvyn är helt dold före inspelad finish. Därefter filtreras commits på `at <= position` och branches på motsvarande sätt; aggregerad diff/fillista visas först när alla toppnivå-commits ligger före vald tid. Ingen delvis diff beräknas för ett tidigare skede.
+- Begränsningar: diff 256 KiB, 100 commits, 50 branches, 500 filer och 100 filer per commit; överskridande sätter `truncated: true`. Branchdetaljer beräknas för base..tip och kan därför vara tomma för en branch som pekar på base.
+- Endast committeda objekt läses; working tree, staged/uncommitted filer, prompts, stdout/stderr, artefakter och symlinks serveras aldrig. `--show-code` exponerar committed difftext men inga godtyckliga filer och inga skrivoperationer.
+- Automatiserat Chrome-test finns inte i repot; vyerna täcks av Go-tester (snapshot/API/säkerhetsgränser/CLI) och Node-replaytester (replayavskärning, contributors, DOM-säker rendering, flagg-off). Manuell browser smoke-check kan göras lokalt med `./neil dashboard --show-code <run-directory>`.
