@@ -70,6 +70,21 @@ func (p *budgetPolicy) check(dir string) (store.BudgetEvaluation, error) {
 	return e, nil
 }
 
+// checkTurnBudget enforces run-level token/cost limits before a new turn.
+func (p *budgetPolicy) checkTurnBudget(dir string) error {
+	if !p.enabled() {
+		return nil
+	}
+	evaluation, err := p.check(dir)
+	if err != nil {
+		return err
+	}
+	if evaluation.Exhausted {
+		return &budgetExhaustedError{reason: "budget exhausted: " + evaluation.Reason}
+	}
+	return nil
+}
+
 func (p *budgetPolicy) maybeWarn(dir string, e store.BudgetEvaluation) (bool, error) {
 	if p == nil || !e.Warn {
 		return false, nil
