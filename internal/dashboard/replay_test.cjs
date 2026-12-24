@@ -85,6 +85,30 @@ test('message pills distinguish pending, delivered and explicitly acked receipts
   assert.deepEqual(summary({ ...team, acks: [] }, later), { state: 'none', text: 'No recipients' });
 });
 
+test('message map groups directed routes and counts a broadcast once at replay time', () => {
+  const routesAt = vm.runInContext('groupMessageRoutes', context);
+  const msg = (ms, from, to, extra = {}) => ({ kind: 'message', time: ms, account: from, to, ...extra });
+  const events = [msg(0, 'a', 'b'), msg(20_000, 'a', 'b'), msg(30_000, 'b', 'a'),
+    msg(40_000, 'a', 'b'), msg(50_000, 'a', 'team', { acks: [{ account: 'b' }, { account: 'c' }] }),
+    msg(70_000, 'c', 'a')];
+  const routes = Array.from(routesAt(events, 60_000), ({ from, to, count }) => [from, to, count]);
+  assert.deepEqual(routes, [['a', 'team', 1], ['a', 'b', 2], ['b', 'a', 1]]);
+});
+
+test('live pulses skip initial history, replay arrivals and repeat snapshots, and coalesce by direction', () => {
+  const newRoutes = vm.runInContext('newMessageRoutes', context);
+  const msg = (messageId, from, to) => ({ kind: 'message', messageId, account: from, to });
+  const seen = new Set();
+  const events = [msg('M1', 'a', 'b')];
+  assert.equal(newRoutes(events, seen, false).size, 0);
+  events.push(msg('M2', 'a', 'b'), msg('M3', 'b', 'a'), msg('M4', 'a', 'b'));
+  assert.deepEqual([...newRoutes(events, seen, true)], ['["a","b"]', '["b","a"]']);
+  assert.equal(newRoutes(events.map(e => ({ ...e, acks: [{ account: 'b' }] })), seen, true).size, 0);
+  events.push(msg('M5', 'a', 'team'));
+  assert.equal(newRoutes(events, seen, false).size, 0);
+  assert.equal(newRoutes(events, seen, true).size, 0);
+});
+
 test('usage summaries keep unknown separate from reported zero', () => {
   const summarize = vm.runInContext('summarizeUsageCoverage', context);
   const formatTokens = vm.runInContext('formatUsageTokens', context);
