@@ -86,6 +86,71 @@ func TestConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestReviewConfigDefaults(t *testing.T) {
+	c, err := parseConfig([]byte(`{"agent":["test"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.wakeIdleEnabled() || !c.autoReviewerEnabled() {
+		t.Fatalf("review defaults with peerReview=true: wakeIdle=%v autoReviewer=%v", c.wakeIdleEnabled(), c.autoReviewerEnabled())
+	}
+	c, err = parseConfig([]byte(`{"agent":["test"],"peerReview":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.wakeIdleEnabled() || c.autoReviewerEnabled() {
+		t.Fatalf("review defaults with peerReview=false: wakeIdle=%v autoReviewer=%v", c.wakeIdleEnabled(), c.autoReviewerEnabled())
+	}
+	// Zero-value config literals must retain the same defaults.
+	if !(config{}).wakeIdleEnabled() || (config{}).autoReviewerEnabled() {
+		t.Fatalf("unexpected zero-value review defaults")
+	}
+	if !(config{PeerReview: true}).autoReviewerEnabled() {
+		t.Fatal("autoReviewer should default to peerReview")
+	}
+}
+
+func TestReviewConfigExplicitValues(t *testing.T) {
+	for _, tc := range []struct {
+		input                      string
+		wantWake, wantAutoReviewer bool
+	}{
+		{`{"agent":["test"],"review":{"wakeIdle":false}}`, false, true},
+		{`{"agent":["test"],"review":{"autoReviewer":false}}`, true, false},
+		{`{"agent":["test"],"review":{"wakeIdle":false,"autoReviewer":false}}`, false, false},
+		{`{"agent":["test"],"peerReview":false,"review":{"autoReviewer":true}}`, true, true},
+		{`{"agent":["test"],"review":{}}`, true, true},
+		{`{"agent":["test"],"review":null}`, true, true},
+	} {
+		c, err := parseConfig([]byte(tc.input))
+		if err != nil {
+			t.Fatalf("parseConfig(%s): %v", tc.input, err)
+		}
+		if c.wakeIdleEnabled() != tc.wantWake || c.autoReviewerEnabled() != tc.wantAutoReviewer {
+			t.Fatalf("parseConfig(%s): wakeIdle=%v autoReviewer=%v, want %v/%v", tc.input, c.wakeIdleEnabled(), c.autoReviewerEnabled(), tc.wantWake, tc.wantAutoReviewer)
+		}
+	}
+}
+
+func TestReviewConfigValidation(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`{"agent":["test"],"review":"on"}`, "review must be an object"},
+		{`{"agent":["test"],"review":[]}`, "review must be an object"},
+		{`{"agent":["test"],"review":true}`, "review must be an object"},
+		{`{"agent":["test"],"review":{"wakeidle":false}}`, "unsupported review field"},
+		{`{"agent":["test"],"review":{"unknown":true}}`, "unsupported review field"},
+		{`{"agent":["test"],"review":{"wakeIdle":"false"}}`, "review.wakeIdle must be a boolean"},
+		{`{"agent":["test"],"review":{"wakeIdle":null}}`, "review.wakeIdle must be a boolean"},
+		{`{"agent":["test"],"review":{"autoReviewer":1}}`, "review.autoReviewer must be a boolean"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			if _, err := parseConfig([]byte(tc.input)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("parseConfig(%s): got %v, want %s", tc.input, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRuntimeConfigDefaultsAndOptIn(t *testing.T) {
 	c, err := parseConfig([]byte(`{"agent":["test"]}`))
 	if err != nil {

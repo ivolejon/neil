@@ -219,3 +219,40 @@ func TestMergeWithoutPeerReviewAndConflict(t *testing.T) {
 		t.Fatalf("conflict advanced main: %s vs %s", head, main)
 	}
 }
+
+func TestAutoReviewerMayOnlyAnswerAssignedRequestAndHead(t *testing.T) {
+	runDir, _, worker, _ := fixture(t)
+	result, err := Request(runDir, worker, "worker1", "worker1-g1", branch, "first request")
+	containsResult(t, result, err, "requested R1")
+	req, ok := lookup(mustReadEvents(t, runDir), "request", "R1")
+	if !ok {
+		t.Fatal("R1 not found")
+	}
+	if err := store.AppendAutoReviewer(runDir, store.AutoReviewer{
+		Agent: "agent-9", RequestID: "R1", Branch: req.Branch, Head: req.Head,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The assignment allows exactly this request at this head.
+	result, err = Respond(runDir, worker, "agent-9", "agent-9", "R1", "approve", "verified assigned head")
+	containsResult(t, result, err, "approved R1")
+
+	// A second branch/request cannot be reviewed by that dedicated reviewer.
+	head2 := commitFile(t, worker, "second.txt", "second\n")
+	result, err = Request(runDir, worker, "worker1", "worker1-g1", branch, "second request")
+	containsResult(t, result, err, "requested R2 "+branch+" at "+head2)
+	_, err = Respond(runDir, worker, "agent-9", "agent-9", "R2", "approve", "wrong request")
+	containsError(t, err, "may only review assigned request R1")
+	// The earlier head is superseded and can no longer be approved.
+	_, err = Respond(runDir, worker, "agent-9", "agent-9", "R1", "approve", "stale head")
+	containsError(t, err, "superseded")
+}
+
+func mustReadEvents(t *testing.T, runDir string) []event {
+	t.Helper()
+	events, err := readEvents(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
