@@ -1,9 +1,11 @@
 package cli_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ivolejon/neil/internal/cli"
 	"github.com/ivolejon/neil/internal/store"
@@ -26,6 +28,32 @@ func setupTeamRun(t *testing.T) string {
 func invokeAs(dir, agent string, args ...string) (string, error) {
 	env := map[string]string{"NEIL_RUN": dir, "NEIL_AGENT": agent}
 	return cli.Main(args, func(key string) string { return env[key] }, dir)
+}
+
+// appendLegacyRecruit seeds a pre-existing queued request, mimicking logs
+// written before duplicate rejection or by an external writer.
+func appendLegacyRecruit(t *testing.T, dir, requester, task string) store.RecruitRequest {
+	t.Helper()
+	var request store.RecruitRequest
+	err := store.WithLock(dir, "lifecycle", func() error {
+		requests, err := store.ReadRecruitRequests(dir)
+		if err != nil {
+			return err
+		}
+		seq := 1
+		if len(requests) > 0 {
+			seq = requests[len(requests)-1].Seq + 1
+		}
+		request = store.RecruitRequest{
+			Seq: seq, ID: fmt.Sprintf("RQ%d", seq), Requester: requester, Task: task,
+			CreatedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		}
+		return store.AppendJSONL(store.RunPaths(dir).RecruitRequests, request)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request
 }
 
 func TestClaimRejectsDuplicateAndAllowsDistinctSimilarAreas(t *testing.T) {
@@ -86,11 +114,25 @@ func TestRecruitStatusShowsDuplicatesAndRecommendations(t *testing.T) {
 		t.Fatalf("claim refresh failed: output=%q err=%v", out, err)
 	}
 
-	if out, err := invokeAs(dir, "agent-1", "recruit", "fix parser crash when input is empty"); err != nil || !strings.Contains(out, "queued recruit request RQ1") {
-		t.Fatalf("duplicate recruit queue: output=%q err=%v", out, err)
+	// A new overlapping recruit is stopped immediately with a clear reason.
+	out, err := invokeAs(dir, "agent-1", "recruit", "fix parser crash when input is empty")
+	if err == nil || out != "" || !strings.Contains(err.Error(), "duplicate recruit request") ||
+		!strings.Contains(err.Error(), "active claim") || !strings.Contains(err.Error(), "agent-1") {
+		t.Fatalf("duplicate recruit: output=%q err=%v", out, err)
 	}
-	if out, err := invokeAs(dir, "agent-1", "recruit", "Add version flag regression test"); err != nil || !strings.Contains(out, "queued recruit request RQ2") {
+	// Seed a legacy queued duplicate to exercise status and runner-side conflict display.
+	legacy := appendLegacyRecruit(t, dir, "agent-1", "fix parser crash when input is empty")
+	if out, err := invokeAs(dir, "agent-1", "recruit", "Add version flag"); err != nil || !strings.Contains(out, "queued recruit request RQ2") {
 		t.Fatalf("distinct recruit queue: output=%q err=%v", out, err)
+	}
+	// Distinct scope work with similar words still queues.
+	if out, err := invokeAs(dir, "agent-1", "recruit", "Add version flag tests"); err != nil || !strings.Contains(out, "queued recruit request RQ3") {
+		t.Fatalf("scope variant recruit queue: output=%q err=%v", out, err)
+	}
+	// Overlapping an already queued request is also rejected immediately.
+	out, err = invokeAs(dir, "agent-2", "recruit", "add version flag")
+	if err == nil || out != "" || !strings.Contains(err.Error(), "duplicate recruit request") || !strings.Contains(err.Error(), "RQ2") {
+		t.Fatalf("duplicate of queued recruit: output=%q err=%v", out, err)
 	}
 
 	status, err := invokeAs(dir, "agent-2", "recruit", "--status")
@@ -100,9 +142,10 @@ func TestRecruitStatusShowsDuplicatesAndRecommendations(t *testing.T) {
 	for _, want := range []string{
 		"Team: 2 active / 3 concurrent limit · 1 free",
 		"queued (not accepted) [duplicate of active claim G3 by agent-1]",
-		`[RQ2 agent-1] queued (not accepted) — "Add version flag regression test"`,
+		`[RQ2 agent-1] queued (not accepted) — "Add version flag"`,
+		`[RQ3 agent-1] queued (not accepted) — "Add version flag tests"`,
 		"Duplicates: 1",
-		"- recruit RQ1 by agent-1: duplicate of active claim G3 by agent-1",
+		"- recruit " + legacy.ID + " by agent-1: duplicate of active claim G3 by agent-1",
 		"Recommendations:",
 		"- retire agent-2: no active claim or unique work",
 	} {
@@ -116,7 +159,7 @@ func TestRecruitStatusShowsDuplicatesAndRecommendations(t *testing.T) {
 
 	// The runner records a durable rejection reason that status displays.
 	if err := store.AppendRecruitDecision(dir, store.RecruitDecision{
-		RequestID: "RQ1", Status: "rejected",
+		RequestID: legacy.ID, Status: "rejected",
 		Reason: "duplicate of active claim G3 by agent-1 (\"Fix parser crash on empty input\", similarity 1.00)",
 	}); err != nil {
 		t.Fatal(err)

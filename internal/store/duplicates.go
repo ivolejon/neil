@@ -243,10 +243,33 @@ func AnalyzeDuplicates(dir string, now time.Time) (DuplicateReport, error) {
 	if err != nil {
 		return DuplicateReport{}, err
 	}
+	decisions, err := ReadRecruitDecisions(dir)
+	if err != nil {
+		return DuplicateReport{}, err
+	}
+	decided := make(map[string]RecruitDecision, len(decisions))
+	for _, decision := range decisions {
+		decided[decision.RequestID] = decision
+	}
+	identities, err := ReadIdentities(dir)
+	if err != nil {
+		return DuplicateReport{}, err
+	}
+	latestIdentity := LatestIdentityRecords(identities)
 	var earlier []RecruitRequest
 	for _, request := range requests {
 		if request.Requester == SystemActor().ID {
 			continue
+		}
+		if decision, ok := decided[request.ID]; ok {
+			switch decision.Status {
+			case "rejected":
+				continue
+			case "accepted":
+				if identity, found := latestIdentity[decision.Agent]; found && identity.Status != "active" {
+					continue
+				}
+			}
 		}
 		if conflict := bestConflict(request.Task, claims, earlier); conflict != nil {
 			report.Requests = append(report.Requests, RequestDuplicate{Request: request, Conflict: *conflict})

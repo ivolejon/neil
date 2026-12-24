@@ -24,6 +24,8 @@ var taskLeadingVerbs = map[string]bool{
 	"add": true, "implement": true, "create": true, "make": true, "write": true,
 	"fix": true, "update": true, "improve": true, "refactor": true, "ensure": true,
 	"introduce": true, "provide": true, "build": true, "remove": true, "delete": true,
+	"handle": true, "check": true, "verify": true, "document": true, "review": true,
+	"inspect": true,
 }
 
 var taskScopeQualifiers = map[string]bool{

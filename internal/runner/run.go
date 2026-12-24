@@ -505,13 +505,20 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				recordError(err)
 			}
 		}
+		wakeIdleNow := wakeAtBoundary
 		// Keep regular recruitment on its own poll during active turns. A
 		// completed turn can free capacity while a failed outcome is in flight.
 		if failureErr == nil && policyStop == nil && (wakeAtBoundary || recruitPoll) {
+			beforeAgents := len(r.agents)
 			if err := r.processAvailableRecruitments(ctx, p, c.MaxAgents, dir, team, func(agent *agentState) {
 				startTurn(agent, nil)
 			}); err != nil {
 				failureErr = errors.Join(failureErr, err)
+			}
+			if len(r.agents) > beforeAgents {
+				// A new onboarding note is fresh context for idle peers; let
+				// them observe it even if they are not woken for other reasons.
+				wakeIdleNow = true
 			}
 		}
 
@@ -571,7 +578,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				}
 			}
 
-			if failureErr == nil && (c.wakeIdleEnabled() || wakeAtBoundary) {
+			if failureErr == nil && (c.wakeIdleEnabled() || wakeIdleNow) {
 				for _, agent := range r.agents {
 					if failureErr != nil {
 						break

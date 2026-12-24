@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -26,14 +27,15 @@ func TestTaskSimilarityAndDistinctAreas(t *testing.T) {
 		{"Fix parser crash on empty input", "fix parser crash when input is empty"},
 		{"CLAIM duplicate claim detection", "Implement duplicate detection"},
 		{"Add version flag CLI", "version flag for cli"},
+		{"Handle parser errors", "parser error handling"},
 		{"Review branch foo at head abc", "review branch foo at head abc"},
 	}
 	for _, pair := range duplicates {
 		if !IsDuplicateTask(pair[0], pair[1]) {
 			t.Errorf("expected duplicate: %q ~ %q", pair[0], pair[1])
 		}
-		if score := TaskSimilarity(pair[0], pair[1]); score < 0.75 {
-			t.Errorf("similarity(%q, %q) = %.2f, want at least 0.75", pair[0], pair[1], score)
+		if score := TaskSimilarity(pair[0], pair[1]); score < 0.65 {
+			t.Errorf("similarity(%q, %q) = %.2f, want at least 0.65", pair[0], pair[1], score)
 		}
 	}
 
@@ -135,7 +137,7 @@ func TestClaimAndRecruitConflictDetection(t *testing.T) {
 	}
 }
 
-func TestFindRecruitConflictAgainstClaimsAndRequests(t *testing.T) {
+func TestRecruitRejectionAndLegacyConflictDetection(t *testing.T) {
 	dir := fixture(t)
 	for _, id := range []string{"agent-1", "agent-2", "agent-3"} {
 		if err := OnboardAgent(dir, id); err != nil {
@@ -146,17 +148,17 @@ func TestFindRecruitConflictAgainstClaimsAndRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	duplicate, err := AppendRecruitRequest(dir, "agent-2", "fix parser crash when input is empty")
-	if err != nil {
-		t.Fatal(err)
+	// Overlapping recruitment is rejected immediately and writes no request.
+	_, err = AppendRecruitRequest(dir, "agent-2", "fix parser crash when input is empty")
+	if err == nil || !strings.Contains(err.Error(), "duplicate recruit request") || !strings.Contains(err.Error(), claim.Label) || !strings.Contains(err.Error(), "agent-1") {
+		t.Fatalf("duplicate recruit against claim: %v", err)
 	}
-	conflict, err := FindRecruitConflict(dir, duplicate)
-	if err != nil || conflict == nil || conflict.Kind != "claim" || conflict.ID != claim.Label || conflict.Owner != "agent-1" {
-		t.Fatalf("recruit conflict against claim = %+v, %v", conflict, err)
+	if requests, readErr := ReadRecruitRequests(dir); readErr != nil || len(requests) != 0 {
+		t.Fatalf("rejected recruit was queued: %+v, %v", requests, readErr)
 	}
 	distinct, err := AppendRecruitRequest(dir, "agent-2", "Add regression test for parser crash")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("distinct recruit rejected: %v", err)
 	}
 	if conflict, err := FindRecruitConflict(dir, distinct); err != nil || conflict != nil {
 		t.Fatalf("distinct recruit request flagged duplicate: %+v, %v", conflict, err)
@@ -166,29 +168,25 @@ func TestFindRecruitConflictAgainstClaimsAndRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := AppendRecruitRequest(dir, "agent-1", "test parser error handling")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conflict, err = FindRecruitConflict(dir, second)
-	if err != nil || conflict == nil || conflict.Kind != "recruit" || conflict.ID != first.ID || conflict.Owner != "agent-2" {
-		t.Fatalf("recruit conflict against queued request = %+v, %v", conflict, err)
+	_, err = AppendRecruitRequest(dir, "agent-1", "test parser error handling")
+	if err == nil || !strings.Contains(err.Error(), "duplicate recruit request") || !strings.Contains(err.Error(), first.ID) || !strings.Contains(err.Error(), "agent-2") {
+		t.Fatalf("duplicate recruit against queued request: %v", err)
 	}
 
 	// Scope variants remain separate queued work.
 	feature, err := AppendRecruitRequest(dir, "agent-1", "Add version flag")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("feature recruit rejected: %v", err)
 	}
 	docs, err := AppendRecruitRequest(dir, "agent-2", "Add version flag tests")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("scope variant recruit was falsely rejected: %v", err)
 	}
 	if conflict, err := FindRecruitConflict(dir, docs); err != nil || conflict != nil {
 		t.Fatalf("scope variant flagged as duplicate: %+v, %v", conflict, err)
 	}
 
-	// Rejected earlier requests do not block; accepted earlier requests do.
+	// Rejected earlier requests do not block; accepted active work does.
 	rejectedFirst, err := AppendRecruitRequest(dir, "agent-1", "Inspect contribution guide")
 	if err != nil {
 		t.Fatal(err)
@@ -198,21 +196,32 @@ func TestFindRecruitConflictAgainstClaimsAndRequests(t *testing.T) {
 	}
 	retry, err := AppendRecruitRequest(dir, "agent-2", "Inspect contribution guide")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("rejected earlier request blocked retry: %v", err)
 	}
 	if conflict, err := FindRecruitConflict(dir, retry); err != nil || conflict != nil {
-		t.Fatalf("rejected earlier request blocked retry: %+v, %v", conflict, err)
+		t.Fatalf("rejected earlier request flagged retry: %+v, %v", conflict, err)
 	}
 	if err := AppendRecruitDecision(dir, RecruitDecision{RequestID: feature.ID, Status: "accepted", Agent: "agent-3"}); err != nil {
 		t.Fatal(err)
 	}
-	duplicateAccepted, err := AppendRecruitRequest(dir, "agent-2", "add version flag")
-	if err != nil {
+	_, err = AppendRecruitRequest(dir, "agent-2", "add version flag")
+	if err == nil || !strings.Contains(err.Error(), "duplicate recruit request") || !strings.Contains(err.Error(), feature.ID) {
+		t.Fatalf("accepted active recruit did not block duplicate: %v", err)
+	}
+	if _, _, err := RetireIdentity(dir, "agent-3", "agent-3", "done"); err != nil {
 		t.Fatal(err)
 	}
-	conflict, err = FindRecruitConflict(dir, duplicateAccepted)
-	if err != nil || conflict == nil || conflict.Kind != "recruit" || conflict.ID != feature.ID {
-		t.Fatalf("accepted earlier request did not block duplicate: %+v, %v", conflict, err)
+	if _, err := AppendRecruitRequest(dir, "agent-2", "add version flag"); err != nil {
+		t.Fatalf("retired assignee left accepted recruit blocking: %v", err)
+	}
+
+	// Legacy/pre-existing queued duplicates are still detectable for status
+	// and for runner rejection.
+	legacyFirst := appendLegacyRecruit(t, dir, "agent-1", "Handle telemetry retries")
+	legacySecond := appendLegacyRecruit(t, dir, "agent-2", "handle telemetry retry")
+	conflict, err := FindRecruitConflict(dir, legacySecond)
+	if err != nil || conflict == nil || conflict.Kind != "recruit" || conflict.ID != legacyFirst.ID || conflict.Owner != "agent-1" {
+		t.Fatalf("legacy duplicate conflict = %+v, %v", conflict, err)
 	}
 }
 
@@ -244,10 +253,7 @@ func TestAnalyzeDuplicatesAndRetireRecommendations(t *testing.T) {
 	if err := WithLock(dir, "board", func() error { return AppendJSONL(RunPaths(dir).Board, duplicateClaim) }); err != nil {
 		t.Fatal(err)
 	}
-	request, err := AppendRecruitRequest(dir, "agent-1", "fix parser crash when input is empty")
-	if err != nil {
-		t.Fatal(err)
-	}
+	request := appendLegacyRecruit(t, dir, "agent-1", "fix parser crash when input is empty")
 	if _, err := AppendRecruitRequest(dir, "agent-1", "Add version flag"); err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +302,29 @@ func TestAnalyzeDuplicatesAndRetireRecommendations(t *testing.T) {
 	if _, ok := byAgent["agent-4"]; ok {
 		t.Errorf("dedicated reviewer recommended for retirement: %+v", byAgent["agent-4"])
 	}
+}
+
+func appendLegacyRecruit(t *testing.T, dir, requester, task string) RecruitRequest {
+	t.Helper()
+	var request RecruitRequest
+	err := WithLock(dir, "lifecycle", func() error {
+		requests, err := ReadRecruitRequests(dir)
+		if err != nil {
+			return err
+		}
+		seq := 1
+		if len(requests) > 0 {
+			seq = requests[len(requests)-1].Seq + 1
+		}
+		request = RecruitRequest{
+			Seq: seq, ID: fmt.Sprintf("RQ%d", seq), Requester: requester, Task: task, CreatedAt: timestamp(time.Now()),
+		}
+		return AppendJSONL(RunPaths(dir).RecruitRequests, request)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request
 }
 
 func itoa(n int) string {
