@@ -143,6 +143,18 @@ func Respond(runDir, cwd, slot, account, id, decision, note string) (string, err
 		if req.AuthorAccount == account {
 			return fmt.Errorf("cannot review your own branch")
 		}
+		if reviewer, err := store.AutoReviewerFor(runDir, account); err != nil {
+			return err
+		} else if reviewer != nil {
+			if reviewer.RequestID != req.ID || reviewer.Branch != req.Branch || reviewer.Head != req.Head {
+				return fmt.Errorf("auto-recruited reviewer may only review assigned request %s for branch %s at head %s", reviewer.RequestID, reviewer.Branch, reviewer.Head)
+			}
+			for _, later := range events {
+				if later.Kind == "request" && later.Branch == req.Branch && later.Seq > req.Seq && later.Head != req.Head {
+					return fmt.Errorf("review request %s was superseded by %s", req.ID, later.ID)
+				}
+			}
+		}
 		head, err := remoteHead(cwd, req.Branch)
 		if err != nil {
 			return err
