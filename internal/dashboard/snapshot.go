@@ -34,14 +34,15 @@ type runRecord struct {
 
 type snapshot struct {
 	runRecord
-	Name         string        `json:"name"`
-	ObservedAt   time.Time     `json:"observedAt"`
-	Identities   []identity    `json:"identities"`
-	Turns        []turn        `json:"turns"`
-	Events       []event       `json:"events"`
-	Usage        []usageRecord `json:"usage,omitempty"`
-	UsageByAgent []agentUsage  `json:"usageByAgent,omitempty"`
-	UsageSummary usageSummary  `json:"usageSummary"`
+	Name         string              `json:"name"`
+	ObservedAt   time.Time           `json:"observedAt"`
+	Identities   []identity          `json:"identities"`
+	Turns        []turn              `json:"turns"`
+	Events       []event             `json:"events"`
+	Usage        []usageRecord       `json:"usage,omitempty"`
+	UsageByAgent []agentUsage        `json:"usageByAgent,omitempty"`
+	UsageSummary usageSummary        `json:"usageSummary"`
+	Reviewers    []dedicatedReviewer `json:"reviewers,omitempty"`
 }
 
 type identity struct {
@@ -120,6 +121,21 @@ type eventAck struct {
 	Account     string     `json:"account"`
 	DeliveredAt *time.Time `json:"deliveredAt,omitempty"`
 	AckedAt     *time.Time `json:"ackedAt,omitempty"`
+}
+
+// dedicatedReviewer is the read-only projection of one auto-recruited reviewer
+// assignment and its recorded outcome. It intentionally carries only the
+// assignment metadata and terminal status, never prompts or process output.
+type dedicatedReviewer struct {
+	Agent      string     `json:"agent"`
+	RequestID  string     `json:"requestId"`
+	Branch     string     `json:"branch"`
+	Head       string     `json:"head"`
+	AssignedAt time.Time  `json:"assignedAt"`
+	Outcome    string     `json:"outcome,omitempty"`
+	Decision   string     `json:"decision,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	RecordedAt *time.Time `json:"recordedAt,omitempty"`
 }
 
 // runFiles only receives fixed artifact paths and runner-generated directory
@@ -357,6 +373,9 @@ func (r runFiles) snapshot() (snapshot, error) {
 		return snapshot{}, err
 	}
 	if err := r.collectEvents(&s); err != nil {
+		return snapshot{}, err
+	}
+	if err := r.collectReviewers(&s); err != nil {
 		return snapshot{}, err
 	}
 	s.ObservedAt = time.Now().UTC()
@@ -828,6 +847,169 @@ func (r runFiles) collectRecruitEvents(s *snapshot) error {
 			e.Text += " · " + d.Reason
 		}
 		s.Events = append(s.Events, e)
+	}
+	return nil
+}
+
+type reviewerRecord struct {
+	Seq       int
+	Agent     string
+	RequestID string
+	Branch    string
+	Head      string
+	CreatedAt time.Time
+}
+
+type reviewerOutcomeRecord struct {
+	Seq       int
+	Agent     string
+	RequestID string
+	Branch    string
+	Head      string
+	Outcome   string
+	Decision  string
+	Reason    string
+	CreatedAt time.Time
+}
+
+// collectReviewers joins the fixed auto-reviewer assignment/outcome artifacts
+// with recorded review decisions. Older runs have neither file and stay empty.
+func (r runFiles) collectReviewers(s *snapshot) error {
+	var assignments []dedicatedReviewer
+	byAgent := make(map[string]int)
+	err := readLog(r, "auto-reviewers.jsonl", func(raw reviewerRecord) {
+		if !agentName.MatchString(raw.Agent) || strings.TrimSpace(raw.RequestID) == "" ||
+			strings.TrimSpace(raw.Branch) == "" || strings.TrimSpace(raw.Head) == "" || raw.CreatedAt.IsZero() {
+			return
+		}
+		at := raw.CreatedAt.UTC()
+		record := dedicatedReviewer{
+			Agent: raw.Agent, RequestID: strings.TrimSpace(raw.RequestID),
+			Branch: strings.TrimSpace(raw.Branch), Head: strings.TrimSpace(raw.Head), AssignedAt: at,
+		}
+		if i, ok := byAgent[record.Agent]; ok {
+			assignments[i] = record
+			return
+		}
+		byAgent[record.Agent] = len(assignments)
+		assignments = append(assignments, record)
+	})
+	if err != nil {
+		return err
+	}
+	var outcomes []reviewerOutcomeRecord
+	if err := readLog(r, "auto-reviewer-outcomes.jsonl", func(raw reviewerOutcomeRecord) {
+		if !agentName.MatchString(raw.Agent) || strings.TrimSpace(raw.RequestID) == "" ||
+			strings.TrimSpace(raw.Branch) == "" || strings.TrimSpace(raw.Head) == "" || raw.CreatedAt.IsZero() {
+			return
+		}
+		outcomes = append(outcomes, raw)
+	}); err != nil {
+		return err
+	}
+	// A review decision recorded for the exact assigned request and head is an
+	// outcome even when an older runner did not write the outcome log.
+	type reviewDecision struct {
+		decision string
+		at       time.Time
+	}
+	decisions := make(map[string]reviewDecision)
+	if err := readLog(r, "reviews.jsonl", func(rec reviewRecord) {
+		if rec.Kind != "review" || rec.ReviewerAccount == "" || rec.RequestID == "" || rec.CreatedAt.IsZero() {
+			return
+		}
+		if rec.Decision != "approve" && rec.Decision != "changes" {
+			return
+		}
+		key := rec.ReviewerAccount + "\n" + rec.RequestID + "\n" + rec.Branch + "\n" + rec.Head
+		if prior, ok := decisions[key]; !ok || !rec.CreatedAt.Before(prior.at) {
+			decisions[key] = reviewDecision{decision: rec.Decision, at: rec.CreatedAt.UTC()}
+		}
+	}); err != nil {
+		return err
+	}
+	for _, raw := range outcomes {
+		agent := strings.TrimSpace(raw.Agent)
+		outcome := strings.ToLower(strings.TrimSpace(raw.Outcome))
+		if outcome != "submitted" && outcome != "skipped" {
+			continue
+		}
+		decision := strings.ToLower(strings.TrimSpace(raw.Decision))
+		reason := strings.ToLower(strings.TrimSpace(raw.Reason))
+		if outcome == "submitted" && decision != "approve" && decision != "changes" {
+			continue
+		}
+		if outcome == "skipped" && reason == "" {
+			continue
+		}
+		at := raw.CreatedAt.UTC()
+		i, ok := byAgent[agent]
+		if !ok {
+			// Keep a terminal outcome even if the assignment artifact is missing.
+			record := dedicatedReviewer{
+				Agent: agent, RequestID: strings.TrimSpace(raw.RequestID),
+				Branch: strings.TrimSpace(raw.Branch), Head: strings.TrimSpace(raw.Head), AssignedAt: at,
+			}
+			byAgent[agent] = len(assignments)
+			assignments = append(assignments, record)
+			i = byAgent[agent]
+		}
+		current := assignments[i]
+		if current.RecordedAt != nil && at.Before(*current.RecordedAt) {
+			continue
+		}
+		current.Outcome = outcome
+		current.RecordedAt = &at
+		if outcome == "submitted" {
+			current.Decision, current.Reason = decision, ""
+		} else {
+			current.Decision, current.Reason = "", reason
+		}
+		assignments[i] = current
+	}
+	for i := range assignments {
+		record := &assignments[i]
+		if record.Outcome != "" {
+			continue
+		}
+		key := record.Agent + "\n" + record.RequestID + "\n" + record.Branch + "\n" + record.Head
+		if decision, ok := decisions[key]; ok {
+			at := decision.at
+			record.Outcome, record.Decision, record.RecordedAt = "submitted", decision.decision, &at
+		}
+	}
+	if len(assignments) == 0 {
+		return nil
+	}
+	sort.SliceStable(assignments, func(i, j int) bool {
+		if !assignments[i].AssignedAt.Equal(assignments[j].AssignedAt) {
+			return assignments[i].AssignedAt.Before(assignments[j].AssignedAt)
+		}
+		return assignments[i].Agent < assignments[j].Agent
+	})
+	s.Reviewers = assignments
+	for _, record := range assignments {
+		assignmentText := fmt.Sprintf("%s · %s · %s at %s", record.Agent, record.RequestID, record.Branch, record.Head)
+		s.Events = append(s.Events, event{
+			At: record.AssignedAt, Slot: record.Agent, Account: record.Agent,
+			Kind: "reviewer", Label: "Dedicated reviewer assigned", Text: assignmentText,
+		})
+		if record.RecordedAt == nil {
+			continue
+		}
+		label := "Dedicated reviewer skipped (unavailable)"
+		switch {
+		case record.Outcome == "submitted" && record.Decision == "approve":
+			label = "Dedicated reviewer approved"
+		case record.Outcome == "submitted" && record.Decision == "changes":
+			label = "Dedicated reviewer requested changes"
+		case record.Outcome == "skipped":
+			label = "Dedicated reviewer skipped (" + record.Reason + ")"
+		}
+		s.Events = append(s.Events, event{
+			At: *record.RecordedAt, Slot: record.Agent, Account: record.Agent,
+			Kind: "reviewer", Label: label, Text: assignmentText,
+		})
 	}
 	return nil
 }

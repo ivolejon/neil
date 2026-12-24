@@ -8,7 +8,11 @@ const legacyKinds = [
   ['merge', 'Merges', 'No merge events yet'],
 ];
 const recruitmentKind = ['recruit', 'Recruitment', 'No recruitment activity yet'];
-const eventKinds = () => run.initialAgents ? [...legacyKinds, recruitmentKind] : legacyKinds;
+const reviewerKind = ['reviewer', 'Dedicated reviewers', 'No dedicated reviewer activity yet'];
+const eventKinds = (current = run) => [
+  ...(current.initialAgents ? [...legacyKinds, recruitmentKind] : legacyKinds),
+  ...((current.reviewers || []).length ? [reviewerKind] : []),
+];
 const palette = ['#7bdcc9', '#b9afff', '#91baff', '#f9bb80', '#eba8d0', '#bedb8b'];
 const stamp = Date.parse;
 const iso = ms => new Date(ms).toISOString();
@@ -40,6 +44,17 @@ function node(tag, className = '', text) {
   if (className) el.className = className;
   if (text !== undefined) el.textContent = text;
   return el;
+}
+
+function reviewerOutcomeText(reviewer) {
+  if (!reviewer) return '';
+  if (reviewer.outcome === 'submitted') {
+    if (reviewer.decision === 'approve') return 'Approved';
+    if (reviewer.decision === 'changes') return 'Changes requested';
+    return 'Submitted';
+  }
+  if (reviewer.outcome === 'skipped') return `Skipped (${reviewer.reason || 'unavailable'})`;
+  return 'Outcome not recorded';
 }
 
 function agentColor(slot) {
@@ -265,6 +280,7 @@ function makeLane(slot) {
 
 function renderLanes(identities, turns, events) {
   const lanes = new Map();
+  const reviewerByAgent = new Map((run.reviewers || []).map(reviewer => [reviewer.agent, reviewer]));
   const include = (slot, account) => {
     const key = identityKey(slot, account);
     if (!lanes.has(key)) lanes.set(key, { slot, account, turns: [], events: [] });
@@ -300,13 +316,21 @@ function renderLanes(identities, turns, events) {
     const label = account && account !== slot ? `${slot} / ${account}` : slot;
     title.append(node('span', 'agent-mark'), node('span', '', label));
     if (!run.initialAgents && identity?.generation) title.append(node('span', 'chip', `G${identity.generation}`));
+    const reviewer = reviewerByAgent.get(account);
+    if (reviewer) {
+      const badge = node('span', 'chip reviewer-chip', `Dedicated reviewer · ${reviewer.requestId}`);
+      badge.title = `${reviewer.branch} at ${reviewer.head}`;
+      title.append(badge);
+    }
     const failed = lane.turns.filter(t => turnState(t)[0] === 'failed').length;
     const open = lane.turns.filter(t => turnState(t)[0] === 'open').length;
     const retired = identity?.retired <= position;
-    const summary = !account ? 'Waiting for first record' : [
+    const summaryParts = !account ? ['Waiting for first record'] : [
       `${lane.turns.length} ${lane.turns.length === 1 ? 'turn' : 'turns'}`,
       retired ? 'Retired' : '', open ? `${open} open` : '', failed ? `${failed} failed` : '',
-    ].filter(Boolean).join(' · ');
+    ].filter(Boolean);
+    if (reviewer) summaryParts.push(`Reviewer ${reviewer.requestId}: ${reviewerOutcomeText(reviewer)}`);
+    const summary = summaryParts.join(' · ');
     desc.replaceChildren(title, node('span', 'lane-summary', summary));
     const bars = [];
     const entries = [];

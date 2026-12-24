@@ -287,3 +287,26 @@ test('replay accumulates Pi events in the same model and turn before turn comple
   assert.equal(points[2].summary.totalTokens, 30);
   assert.equal(points[2].summary.costUsd, 0.375);
 });
+
+test('dedicated reviewer outcomes label submitted, skipped and unrecorded states', () => {
+  const outcome = vm.runInContext('reviewerOutcomeText', context);
+  assert.equal(outcome({ outcome: 'submitted', decision: 'approve' }), 'Approved');
+  assert.equal(outcome({ outcome: 'submitted', decision: 'changes' }), 'Changes requested');
+  assert.equal(outcome({ outcome: 'submitted' }), 'Submitted');
+  assert.equal(outcome({ outcome: 'skipped', reason: 'resolved' }), 'Skipped (resolved)');
+  assert.equal(outcome({ outcome: 'skipped', reason: 'superseded' }), 'Skipped (superseded)');
+  assert.equal(outcome({ outcome: 'skipped', reason: 'unavailable' }), 'Skipped (unavailable)');
+  assert.equal(outcome({ outcome: 'skipped' }), 'Skipped (unavailable)');
+  assert.equal(outcome({}), 'Outcome not recorded');
+  assert.equal(outcome(undefined), '');
+});
+
+test('reviewer event kind appears only when reviewer metadata is present', () => {
+  const kinds = vm.runInContext('eventKinds', context);
+  const names = run => kinds(run).map(([kind]) => kind);
+  assert.ok(!names({ initialAgents: 1 }).includes('reviewer'));
+  assert.ok(names({ initialAgents: 1, reviewers: [{ agent: 'agent-3' }] }).includes('reviewer'));
+  assert.ok(!names({ initialAgents: 1, reviewers: [] }).includes('reviewer'));
+  // Legacy worker runs keep their original event groups even if extra fields exist.
+  assert.deepEqual([...names({ workers: 1 })], ['board', 'message', 'review', 'merge']);
+});
