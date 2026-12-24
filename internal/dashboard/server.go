@@ -18,9 +18,23 @@ type asset struct {
 	data              []byte
 }
 
-// Serve prints its loopback URL and serves until ctx is canceled. It reads no
-// repository contents and exposes only the dashboard projection and assets.
+// Options controls optional read-only projections of the dashboard.
+type Options struct {
+	// ShowCode opts in to the committed code/Git view. Without it no code,
+	// diff or repository contents are read or exposed.
+	ShowCode bool
+}
+
+// Serve prints its loopback URL and serves until ctx is canceled. It exposes
+// only the dashboard projection and static assets, never code by default.
 func Serve(ctx context.Context, dir string, out io.Writer, assets fs.FS) error {
+	return ServeWithOptions(ctx, dir, out, assets, Options{})
+}
+
+// ServeWithOptions is Serve with optional projections. Code/Git data is only
+// read from committed objects in the run's team repository when ShowCode is
+// explicitly enabled.
+func ServeWithOptions(ctx context.Context, dir string, out io.Writer, assets fs.FS, opts Options) error {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -51,7 +65,7 @@ func Serve(ctx context.Context, dir string, out io.Writer, assets fs.FS) error {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           handler(run, host, pages),
+		Handler:           handlerWithOptions(run, host, pages, opts),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -78,6 +92,10 @@ func Serve(ctx context.Context, dir string, out io.Writer, assets fs.FS) error {
 }
 
 func handler(run runFiles, host string, assets map[string]asset) http.Handler {
+	return handlerWithOptions(run, host, assets, Options{})
+}
+
+func handlerWithOptions(run runFiles, host string, assets map[string]asset, opts Options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -99,7 +117,7 @@ func handler(run runFiles, host string, assets map[string]asset) http.Handler {
 		path := r.URL.EscapedPath()
 		if path == "/api/run" {
 			h.Set("Content-Type", "application/json; charset=utf-8")
-			snapshot, err := run.snapshot()
+			snapshot, err := run.snapshotWithOptions(snapshotOptions{ShowCode: opts.ShowCode})
 			if err != nil {
 				// Filesystem and decode errors can contain private paths or
 				// snippets. Do not return them to the browser.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/ivolejon/neil/internal/cli"
@@ -92,18 +93,31 @@ func execute(args []string) int {
 			err = onboarding.Quickstart(ctx, args[1:], os.Stdin, os.Stdout, executable, cwd, os.Getenv)
 		}
 	case len(args) > 0 && args[0] == "dashboard":
-		const usage = "Usage: neil dashboard <run-directory>"
-		switch {
-		case len(args) == 2 && (args[1] == "--help" || args[1] == "-h"):
-			fmt.Println(usage)
-			return 0
-		case len(args) != 2:
+		const usage = "Usage: neil dashboard [--show-code] <run-directory>"
+		var dir string
+		var showCode bool
+		for _, arg := range args[1:] {
+			switch arg {
+			case "--help", "-h":
+				fmt.Println(usage)
+				return 0
+			case "--show-code":
+				showCode = true
+			default:
+				if strings.HasPrefix(arg, "-") || dir != "" {
+					fmt.Fprintln(os.Stderr, usage)
+					return 2
+				}
+				dir = arg
+			}
+		}
+		if dir == "" {
 			fmt.Fprintln(os.Stderr, usage)
 			return 2
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		err = dashboard.Serve(ctx, args[1], os.Stdout, webassets.FS)
+		err = dashboard.ServeWithOptions(ctx, dir, os.Stdout, webassets.FS, dashboard.Options{ShowCode: showCode})
 	default:
 		var cwd string
 		cwd, err = os.Getwd()
