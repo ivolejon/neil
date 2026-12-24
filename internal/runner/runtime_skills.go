@@ -45,6 +45,10 @@ type skillSubscriber struct {
 	progress           progressLivenessState
 	cursor             int
 	next               time.Time
+	maxTurns           int
+	judge              bool
+	judgeTurns         int
+	turnTimeout        time.Duration
 }
 
 type skillRuntime struct {
@@ -59,6 +63,22 @@ type skillRuntime struct {
 	hookRuns       int
 	actionsApplied int
 	once           map[string]bool
+	// Specialist skill state. slots bounds concurrently running skill
+	// orchestrations; agentCtx outlives the periodic loop so an in-flight test
+	// agent can finish after regular rounds drain.
+	task              string
+	team              string
+	bin               string
+	budget            *budgetPolicy
+	ids               *agentAllocator
+	slots             chan struct{}
+	agentCtx          context.Context
+	agentCancel       context.CancelFunc
+	agentWG           sync.WaitGroup
+	specialistMu      sync.Mutex
+	skillAgentsUsed   int
+	skillTurns        int
+	skillTurnsByAgent map[string]int
 }
 
 type hookInput struct {
@@ -68,13 +88,22 @@ type hookInput struct {
 	Events []store.Event `json:"events"`
 }
 
-func newSkillRuntime(c config, dir, repo string, p *progress, turns *turnRegistry) *skillRuntime {
-	rt := &skillRuntime{c: c, dir: dir, repo: repo, p: p, turns: turns, once: make(map[string]bool)}
+func newSkillRuntime(ctx context.Context, c config, dir, repo, task, team, bin string, p *progress, turns *turnRegistry, budget *budgetPolicy, ids *agentAllocator) *skillRuntime {
+	agentCtx, agentCancel := context.WithCancel(ctx)
+	rt := &skillRuntime{
+		c: c, dir: dir, repo: repo, p: p, turns: turns, once: make(map[string]bool),
+		task: task, team: team, bin: bin, budget: budget, ids: ids,
+		agentCtx: agentCtx, agentCancel: agentCancel, skillTurnsByAgent: make(map[string]int),
+	}
+	if c.SkillAgents > 0 {
+		rt.slots = make(chan struct{}, c.SkillAgents)
+	}
 	for _, entry := range c.Skills.Entries {
 		rt.subs = append(rt.subs, &skillSubscriber{
 			kind: "skill", name: entry.Name, events: entry.Events, command: entry.Command,
 			builtin: entry.Builtin, interval: entry.Interval, timeout: entry.Timeout, maxOutputBytes: entry.MaxOutputBytes,
 			livenessThreshold: entry.Threshold, livenessCooldown: entry.Cooldown, livenessMaxActions: entry.MaxActions,
+			maxTurns: entry.MaxTurns, judge: entry.Judge, judgeTurns: entry.JudgeTurns, turnTimeout: entry.TurnTimeout,
 		})
 	}
 	for _, entry := range c.Hooks {
@@ -119,6 +148,10 @@ func (rt *skillRuntime) finalDrain(ctx context.Context) {
 	var jobs []job
 	for _, sub := range rt.subs {
 		if _, isLiveness := livenessBuiltins[sub.builtin]; isLiveness {
+			continue
+		}
+		if sub.builtin == "tester" {
+			// Do not start new specialist work during shutdown.
 			continue
 		}
 		batch, cursor := rt.pendingFor(sub, events)
@@ -355,6 +388,8 @@ func (rt *skillRuntime) invokeBuiltin(principal store.Principal, sub *skillSubsc
 			Action:  "log",
 			Message: fmt.Sprintf("skill %s ran with %d event(s)", sub.name, len(events)),
 		})
+	case "tester":
+		rt.startTester(principal, sub)
 	case "idle_watchdog", "silence_watchdog":
 		if err := rt.runWatchdog(principal, sub, events, now); err != nil {
 			rt.logOnce("watchdog:"+sub.name, "Skill %s: %v\n", sub.name, err)

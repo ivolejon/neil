@@ -18,6 +18,10 @@ type Identity struct {
 	ReviewRequestID string `json:"reviewRequestId,omitempty"`
 	ReviewBranch    string `json:"reviewBranch,omitempty"`
 	ReviewHead      string `json:"reviewHead,omitempty"`
+	// SkillName marks a specialist agent started by an opt-in skill. These
+	// agents have their own checkout/test directory and turn budget, are not
+	// counted against the regular team's maxAgents, and may only test/report.
+	SkillName string `json:"skillName,omitempty"`
 }
 
 // OnboardOptions marks a dedicated reviewer that may inspect and report but
@@ -27,6 +31,7 @@ type OnboardOptions struct {
 	ReviewRequestID string
 	ReviewBranch    string
 	ReviewHead      string
+	SkillName       string
 }
 
 func ReadIdentities(dir string) ([]Identity, error) {
@@ -87,6 +92,11 @@ func OnboardAgentWithOptions(dir, id string, opts OnboardOptions) error {
 	if !ValidAgentID(id) {
 		return fmt.Errorf("invalid agent ID %q; expected agent-N", id)
 	}
+	if opts.SkillName != "" {
+		if _, err := SkillActor(opts.SkillName); err != nil {
+			return fmt.Errorf("invalid skill name for specialist agent: %w", err)
+		}
+	}
 	return WithLock(dir, "lifecycle", func() error {
 		current, err := GetIdentity(dir, id)
 		if err != nil {
@@ -109,7 +119,7 @@ func OnboardAgentWithOptions(dir, id string, opts OnboardOptions) error {
 		identity := Identity{
 			Slot: id, Account: id, Status: "active", CreatedAt: timestamp(time.Now()),
 			ReviewOnly: opts.ReviewOnly, ReviewRequestID: opts.ReviewRequestID,
-			ReviewBranch: opts.ReviewBranch, ReviewHead: opts.ReviewHead,
+			ReviewBranch: opts.ReviewBranch, ReviewHead: opts.ReviewHead, SkillName: opts.SkillName,
 		}
 		if err := AppendJSONL(RunPaths(dir).Identities, identity); err != nil {
 			return err
