@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ivolejon/neil/internal/integration"
@@ -523,8 +524,18 @@ func (w session) recruit(args recruitArgs, config runConfig) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if len(requests) == 0 {
-			return team + "\n(no recruit requests)", nil
+		now := time.Now()
+		report, err := store.AnalyzeDuplicates(w.runDir, now)
+		if err != nil {
+			return "", err
+		}
+		recommendations, err := store.RetireRecommendations(w.runDir, now)
+		if err != nil {
+			return "", err
+		}
+		duplicateRequests := make(map[string]store.DuplicateConflict, len(report.Requests))
+		for _, duplicate := range report.Requests {
+			duplicateRequests[duplicate.Request.ID] = duplicate.Conflict
 		}
 		decisions, err := store.ReadRecruitDecisions(w.runDir)
 		if err != nil {
@@ -534,21 +545,48 @@ func (w session) recruit(args recruitArgs, config runConfig) (string, error) {
 		for _, decision := range decisions {
 			byRequest[decision.RequestID] = decision
 		}
-		var lines []string
-		for _, request := range requests {
-			status := "queued (not accepted)"
-			if decision, ok := byRequest[request.ID]; ok {
-				status = decision.Status
-				if decision.Agent != "" {
-					status += " as " + decision.Agent
+		lines := []string{team}
+		if len(requests) == 0 {
+			lines = append(lines, "(no recruit requests)")
+		} else {
+			for _, request := range requests {
+				status := "queued (not accepted)"
+				if decision, ok := byRequest[request.ID]; ok {
+					status = decision.Status
+					if decision.Agent != "" {
+						status += " as " + decision.Agent
+					}
+					if decision.Reason != "" {
+						status += ": " + decision.Reason
+					}
+				} else if conflict, ok := duplicateRequests[request.ID]; ok {
+					status += " [duplicate of " + conflict.Target() + "]"
 				}
-				if decision.Reason != "" {
-					status += ": " + decision.Reason
-				}
+				lines = append(lines, fmt.Sprintf("[%s %s] %s — %q", request.ID, request.Requester, status, request.Task))
 			}
-			lines = append(lines, fmt.Sprintf("[%s %s] %s — %q", request.ID, request.Requester, status, request.Task))
 		}
-		return team + "\n" + strings.Join(lines, "\n"), nil
+		var duplicateLines []string
+		for _, duplicate := range report.Claims {
+			duplicateLines = append(duplicateLines, fmt.Sprintf("- claim %s by %s: %s", duplicate.Claim.Label, duplicate.Claim.Account, duplicate.Conflict.Describe()))
+		}
+		for _, duplicate := range report.Requests {
+			duplicateLines = append(duplicateLines, fmt.Sprintf("- recruit %s by %s: %s", duplicate.Request.ID, duplicate.Request.Requester, duplicate.Conflict.Describe()))
+		}
+		if len(duplicateLines) == 0 {
+			lines = append(lines, "Duplicates: none")
+		} else {
+			lines = append(lines, fmt.Sprintf("Duplicates: %d", len(duplicateLines)))
+			lines = append(lines, duplicateLines...)
+		}
+		if len(recommendations) == 0 {
+			lines = append(lines, "Recommendations: none")
+		} else {
+			lines = append(lines, "Recommendations:")
+			for _, recommendation := range recommendations {
+				lines = append(lines, fmt.Sprintf("- retire %s: %s", recommendation.Agent, recommendation.Reason))
+			}
+		}
+		return strings.Join(lines, "\n"), nil
 	}
 	request, err := store.AppendRecruitRequest(w.runDir, w.account, args.task)
 	if err != nil {

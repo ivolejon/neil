@@ -381,7 +381,7 @@ case "$NEIL_AGENT" in
     wait_for first-request
     neil recruit "Check checks" &
     p=$!
-    neil recruit "Check checks" &
+    neil recruit "Inspect greeting output" &
     q=$!
     wait "$p"; wait "$q"
     ;;
@@ -400,8 +400,12 @@ esac`, map[string]any{"maxAgents": 3})
 		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
 	requests, err := store.ReadRecruitRequests(dir)
-	if err != nil || len(requests) != 3 || requests[0].Requester != "agent-2" || requests[1].Task != "Check checks" || requests[2].Task != "Check checks" {
+	if err != nil || len(requests) != 3 || requests[0].Requester != "agent-2" {
 		t.Fatalf("unexpected request log: %+v, %v", requests, err)
+	}
+	tasks := map[string]bool{requests[1].Task: true, requests[2].Task: true}
+	if !tasks["Check checks"] || !tasks["Inspect greeting output"] {
+		t.Fatalf("concurrent requests were not both queued: %+v", requests)
 	}
 	decisions, err := store.ReadRecruitDecisions(dir)
 	if err != nil || len(decisions) != 3 || decisions[0].Status != "accepted" || decisions[0].Agent != "agent-3" {

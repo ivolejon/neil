@@ -68,20 +68,35 @@ func appendRecruitRequest(dir string, actor Actor, task string, requireActive bo
 				return err
 			}
 		}
-		entries, err := ReadRecruitRequests(dir)
-		if err != nil {
+		// Shared innermost coordination lock makes recruit and claim conflict
+		// checks atomic with respect to each other.
+		return WithLock(dir, "coordination", func() error {
+			entries, err := ReadRecruitRequests(dir)
+			if err != nil {
+				return err
+			}
+			seq := 1
+			if len(entries) != 0 {
+				seq = entries[len(entries)-1].Seq + 1
+			}
+			id := fmt.Sprintf("RQ%d", seq)
+			if actor.Kind != "system" {
+				prospective := RecruitRequest{Seq: seq, ID: id, Requester: actor.ID, Task: task, CreatedAt: timestamp(time.Now())}
+				conflict, err := FindRecruitConflict(dir, prospective)
+				if err != nil {
+					return err
+				}
+				if conflict != nil {
+					return fmt.Errorf("duplicate recruit request rejected: %s; choose a distinct task or coordinate with %s", conflict.Describe(), conflict.Owner)
+				}
+			}
+			request = RecruitRequest{Seq: seq, ID: id, Requester: actor.ID, Task: task, CreatedAt: timestamp(time.Now())}
+			if err := AppendJSONL(RunPaths(dir).RecruitRequests, request); err != nil {
+				return err
+			}
+			_, err = AppendEvent(dir, actor, "recruit.requested", map[string]any{"requestId": request.ID})
 			return err
-		}
-		seq := 1
-		if len(entries) != 0 {
-			seq = entries[len(entries)-1].Seq + 1
-		}
-		request = RecruitRequest{Seq: seq, ID: fmt.Sprintf("RQ%d", seq), Requester: actor.ID, Task: task, CreatedAt: timestamp(time.Now())}
-		if err := AppendJSONL(RunPaths(dir).RecruitRequests, request); err != nil {
-			return err
-		}
-		_, err = AppendEvent(dir, actor, "recruit.requested", map[string]any{"requestId": request.ID})
-		return err
+		})
 	})
 	if err != nil {
 		return RecruitRequest{}, err

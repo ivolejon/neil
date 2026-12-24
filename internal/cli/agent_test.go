@@ -62,7 +62,7 @@ func TestAgentCommands(t *testing.T) {
 	checkError("agent-1", "one concrete", "recruit", "two", "args")
 	checkError("agent-1", "must not be empty", "recruit", "  \n ")
 	check("agent-2", "queued recruit request RQ1 (not accepted yet)", "recruit", "check error handling")
-	check("agent-2", "queued recruit request RQ2 (not accepted yet)", "recruit", "check error handling")
+	check("agent-2", "queued recruit request RQ2 (not accepted yet)", "recruit", "verify greeting output")
 	check("agent-1", `[RQ1 agent-2] queued (not accepted) — "check error handling"`, "recruit", "--status")
 	check("agent-2", "retired agent-2", "retire", "--reason", "done")
 	check("agent-2", "already retired", "retire")

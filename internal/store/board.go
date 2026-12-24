@@ -122,29 +122,46 @@ func AppendNote(dir string, note Note) (Note, error) {
 		}
 		note.Label = fmt.Sprintf("G%d", note.Seq)
 		now := time.Now()
-		if note.Type == "CLAIM" && note.ExpiresAt == "" {
-			ttl, err := claimTTL(dir)
-			if err != nil {
+		writeNote := func() error {
+			if note.Type == "CLAIM" && note.ExpiresAt == "" {
+				ttl, err := claimTTL(dir)
+				if err != nil {
+					return err
+				}
+				note.ExpiresAt = timestamp(now.Add(ttl))
+			}
+			if note.CreatedAt == "" {
+				note.CreatedAt = timestamp(now)
+			}
+			if err := AppendJSONL(path, note); err != nil {
 				return err
 			}
-			note.ExpiresAt = timestamp(now.Add(ttl))
-		}
-		if note.CreatedAt == "" {
-			note.CreatedAt = timestamp(now)
-		}
-		if err := AppendJSONL(path, note); err != nil {
-			return err
-		}
-		if actor, ok := ActorFromIdentity(note.Slot, note.Account); ok {
-			payload := map[string]any{"label": note.Label, "noteType": note.Type}
-			if note.DelegationID != "" {
-				payload["delegation"] = note.DelegationID
+			if actor, ok := ActorFromIdentity(note.Slot, note.Account); ok {
+				payload := map[string]any{"label": note.Label, "noteType": note.Type}
+				if note.DelegationID != "" {
+					payload["delegation"] = note.DelegationID
+				}
+				if _, err := AppendEvent(dir, actor, "board.note", payload); err != nil {
+					return err
+				}
 			}
-			if _, err := AppendEvent(dir, actor, "board.note", payload); err != nil {
-				return err
-			}
+			return nil
 		}
-		return nil
+		if note.Type == "CLAIM" {
+			// Shared innermost coordination lock makes claim and recruit
+			// conflict checks atomic with respect to each other.
+			return WithLock(dir, "coordination", func() error {
+				conflict, err := findClaimConflict(dir, entries, note.Account, note.Text, now)
+				if err != nil {
+					return err
+				}
+				if conflict != nil {
+					return fmt.Errorf("duplicate claim rejected: %s; choose a distinct area or coordinate with %s", conflict.Describe(), conflict.Owner)
+				}
+				return writeNote()
+			})
+		}
+		return writeNote()
 	}); err != nil {
 		return Note{}, err
 	}

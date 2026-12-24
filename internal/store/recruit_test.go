@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -73,7 +74,7 @@ func TestConcurrentRecruitQueueAndTerminalDecisions(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if _, err := AppendRecruitRequest(dir, fmt.Sprintf("agent-%d", i%2+1), "  check error handling  "); err != nil {
+			if _, err := AppendRecruitRequest(dir, fmt.Sprintf("agent-%d", i%2+1), fmt.Sprintf("  check error handling case %d  ", i)); err != nil {
 				t.Error(err)
 			}
 		}(i)
@@ -83,13 +84,45 @@ func TestConcurrentRecruitQueueAndTerminalDecisions(t *testing.T) {
 	if err != nil || len(requests) != count {
 		t.Fatalf("queue len %d, %v", len(requests), err)
 	}
+	tasks := make(map[string]bool, count)
 	for i, request := range requests {
-		if request.Seq != i+1 || request.ID != fmt.Sprintf("RQ%d", i+1) || request.Task != "check error handling" || !ValidAgentID(request.Requester) {
+		if request.Seq != i+1 || request.ID != fmt.Sprintf("RQ%d", i+1) || !strings.HasPrefix(request.Task, "check error handling case ") || strings.TrimSpace(request.Task) != request.Task || !ValidAgentID(request.Requester) {
 			t.Errorf("request %d = %+v", i, request)
 		}
+		tasks[request.Task] = true
 		if _, err := time.Parse(time.RFC3339Nano, request.CreatedAt); err != nil {
 			t.Error(err)
 		}
+	}
+	if len(tasks) != count {
+		t.Errorf("distinct tasks = %d, want %d", len(tasks), count)
+	}
+
+	// Concurrent duplicates serialize on the lifecycle lock: exactly one wins.
+	var dupWG sync.WaitGroup
+	var dupAccepted atomic.Int32
+	var dupRejected atomic.Int32
+	for i := 0; i < 20; i++ {
+		dupWG.Add(1)
+		go func(i int) {
+			defer dupWG.Done()
+			_, err := AppendRecruitRequest(dir, fmt.Sprintf("agent-%d", i%2+1), "Duplicate concurrent task")
+			switch {
+			case err == nil:
+				dupAccepted.Add(1)
+			case strings.Contains(err.Error(), "duplicate recruit request"):
+				dupRejected.Add(1)
+			default:
+				t.Error(err)
+			}
+		}(i)
+	}
+	dupWG.Wait()
+	if dupAccepted.Load() != 1 || dupRejected.Load() != 19 {
+		t.Fatalf("concurrent duplicates accepted=%d rejected=%d, want 1/19", dupAccepted.Load(), dupRejected.Load())
+	}
+	if requests, err = ReadRecruitRequests(dir); err != nil || len(requests) != count+1 || requests[count].Task != "Duplicate concurrent task" {
+		t.Fatalf("queue after duplicate rejection = %d entries, %v", len(requests), err)
 	}
 	requester := requests[0].Requester
 	if _, _, err := RetireIdentity(dir, requester, requester, "done"); err != nil {
