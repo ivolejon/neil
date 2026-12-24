@@ -479,3 +479,132 @@ func TestRuntimeConfigEventsFilterValidation(t *testing.T) {
 		t.Fatal("expected internal event namespace to be rejected in wake.events")
 	}
 }
+
+func TestHookEnvironmentContractAndTrustedConfigWarning(t *testing.T) {
+	f := setup(t)
+	// Sentinels in the runner's environment must never leak into hooks.
+	t.Setenv("NEIL_RUN", "/tmp/outer-run-secret")
+	t.Setenv("NEIL_AGENT", "agent-99")
+	t.Setenv("NEIL_SLOT", "outer-slot")
+	t.Setenv("NEIL_ACCOUNT", "outer-account")
+	t.Setenv("NEIL_USAGE_FILE", "/tmp/outer-usage-secret")
+	t.Setenv("NEIL_CONFIG", "/tmp/outer-config-secret")
+	t.Setenv("NEIL_SKILL", "outer-skill")
+
+	capture := filepath.Join(f.dir, "hook-env.txt")
+	hook := filepath.Join(f.dir, "env-hook.sh")
+	f.write(hook, `#!/bin/sh
+set -eu
+env > '`+capture+`'
+printf '%s\n' '{"action":"log","level":"info","message":"env hook ran"}'
+`, 0700)
+	dir, output, err := f.run(`
+sleep 0.1
+neil retire --reason "env checked"
+`, map[string]any{
+		"peerReview": false, "maxAgents": 1, "timeoutSeconds": 10, "runTimeoutSeconds": 20,
+		"wake":  map[string]any{"tickerSeconds": 0.01},
+		"hooks": []any{map[string]any{"name": "envhook", "events": []any{"run"}, "command": []any{hook}, "timeoutSeconds": 2}},
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, output, "Warning: external hooks/skills execute local commands")
+	data, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := make(map[string]string)
+	for _, line := range strings.Split(string(data), "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			env[key] = value
+		}
+	}
+	repoRoot, err := filepath.EvalSymlinks(f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, value := range map[string]string{
+		"NEIL_SKILL": "envhook",
+		"NEIL_HOOK":  "envhook",
+		"NEIL_REPO":  repoRoot,
+		"PWD":        repoRoot,
+	} {
+		if env[want] != value {
+			t.Errorf("hook env %s = %q, want %q", want, env[want], value)
+		}
+	}
+	for _, forbidden := range []string{"NEIL_RUN", "NEIL_AGENT", "NEIL_SLOT", "NEIL_ACCOUNT", "NEIL_USAGE_FILE", "NEIL_CONFIG"} {
+		if _, present := env[forbidden]; present {
+			t.Errorf("hook inherited forbidden env %s=%q", forbidden, env[forbidden])
+		}
+	}
+	events := readEvents(t, dir)
+	if countEvents(events, "hook.completed", "hook", "envhook") == 0 {
+		t.Fatalf("missing hook.completed:\n%s", read(t, dir, "shared/events.jsonl"))
+	}
+	if countEvents(events, "action.applied", "action", "log") == 0 {
+		t.Fatalf("hook action not applied:\n%s", read(t, dir, "shared/events.jsonl"))
+	}
+
+	// A run without external hooks or commands must not print the trusted-config warning.
+	plain := setup(t)
+	_, plainOutput, err := plain.run(`neil retire --reason "no hooks"`, map[string]any{"peerReview": false, "maxAgents": 1})
+	if err != nil {
+		t.Fatalf("plain run: %v\n%s", err, plainOutput)
+	}
+	if strings.Contains(plainOutput, "Warning: external hooks/skills") {
+		t.Errorf("default run printed external-hook warning: %s", plainOutput)
+	}
+}
+
+func TestHookObservesFinalRetireEventWithFilter(t *testing.T) {
+	f := setup(t)
+	capture := filepath.Join(f.dir, "retire-input.jsonl")
+	hook := filepath.Join(f.dir, "retire-hook.sh")
+	f.write(hook, `#!/bin/sh
+set -eu
+cat >> '`+capture+`'
+printf '\n' >> '`+capture+`'
+printf '%s\n' '{"action":"log","level":"info","message":"retire hook ran"}'
+`, 0700)
+	dir, output, err := f.run(`
+sleep 0.2
+neil retire --reason "final event checked"
+`, map[string]any{
+		"peerReview": false, "maxAgents": 1, "timeoutSeconds": 10, "runTimeoutSeconds": 20,
+		// A long ticker guarantees the final drain, not a periodic cycle,
+		// delivers the retire event emitted just before the round drained.
+		"wake":  map[string]any{"tickerSeconds": 10},
+		"hooks": []any{map[string]any{"name": "retirehook", "events": []any{"retire.recorded"}, "command": []any{hook}, "timeoutSeconds": 2}},
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	data, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := string(data)
+	if !strings.Contains(input, `"type":"retire.recorded"`) {
+		t.Fatalf("hook did not receive final retire event: %s", input)
+	}
+	for _, filtered := range []string{`"type":"run.started"`, `"type":"turn.started"`, `"type":"turn.finished"`} {
+		if strings.Contains(input, filtered) {
+			t.Errorf("hook event filter leaked %s: %s", filtered, input)
+		}
+	}
+	events := readEvents(t, dir)
+	if got := countEvents(events, "hook.completed", "hook", "retirehook"); got != 1 {
+		t.Fatalf("hook.completed = %d, want 1:\n%s", got, read(t, dir, "shared/events.jsonl"))
+	}
+	applied := false
+	for _, event := range events {
+		if event.Type == "action.applied" && event.Actor.ID == "skill:retirehook" && eventPayload(t, event)["action"] == "log" {
+			applied = true
+		}
+	}
+	if !applied {
+		t.Fatalf("final-drain hook action missing:\n%s", read(t, dir, "shared/events.jsonl"))
+	}
+}

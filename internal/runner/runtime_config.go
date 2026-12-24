@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ivolejon/neil/internal/store"
 )
 
 // Runtime configuration is strictly opt-in: when skills and hooks are absent
@@ -390,7 +392,7 @@ func parseRuntimeEvents(v any, path string) ([]string, error) {
 	var events []string
 	for _, raw := range list {
 		kind, ok := raw.(string)
-		if !ok || !runtimeEventKinds[kind] {
+		if !ok || !validRuntimeEventFilter(kind) {
 			return nil, fmt.Errorf("%s contains invalid event kind %v", path, raw)
 		}
 		if !seen[kind] {
@@ -402,6 +404,18 @@ func parseRuntimeEvents(v any, path string) ([]string, error) {
 		return nil, nil
 	}
 	return events, nil
+}
+
+// validRuntimeEventFilter accepts a domain namespace (for example "turn") or
+// an exact event type in a domain namespace (for example "turn.finished").
+// Internal action/hook/skill namespaces stay unsubscribable so hooks cannot
+// trigger themselves.
+func validRuntimeEventFilter(filter string) bool {
+	if runtimeEventKinds[filter] {
+		return true
+	}
+	namespace, _, ok := strings.Cut(filter, ".")
+	return ok && runtimeEventKinds[namespace] && store.ValidEventFilter(filter)
 }
 
 func parseRuntimeCommand(v any, path string) ([]string, error) {

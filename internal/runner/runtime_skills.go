@@ -83,6 +83,12 @@ func newSkillRuntime(c config, dir, repo string, p *progress, turns *turnRegistr
 			timeout: entry.Timeout, maxOutputBytes: entry.MaxOutputBytes,
 		})
 	}
+	for _, sub := range rt.subs {
+		if sub.builtin == "" {
+			p.log("Warning: external hooks/skills execute local commands from your config with your user permissions; only enable them from trusted config\n")
+			break
+		}
+	}
 	return rt
 }
 
@@ -90,6 +96,50 @@ func newSkillRuntime(c config, dir, repo string, p *progress, turns *turnRegistr
 // (the event subscription) and drives due skills; every cycle dispatches
 // matching pending events to subscribed skills and hooks. Context
 // cancellation from the runner ends the loop.
+// finalDrain delivers event batches already recorded once the loop goroutine
+// has stopped. It performs one event-driven pass without periodic ticks or
+// liveness builtins, so events emitted at the end of the last round (for
+// example merge, review, retire or turn completion) are still observed by
+// event-driven hooks. Actions produced during this pass are not fed back into
+// another pass.
+func (rt *skillRuntime) finalDrain(ctx context.Context) {
+	if ctx.Err() != nil || rt.cycles >= rt.c.Budget.MaxCycles {
+		return
+	}
+	events, err := store.ReadEvents(rt.dir)
+	if err != nil {
+		rt.logOnce("read-error", "Skill loop: read events: %v\n", err)
+		return
+	}
+	type job struct {
+		sub    *skillSubscriber
+		events []store.Event
+		cursor int
+	}
+	var jobs []job
+	for _, sub := range rt.subs {
+		if _, isLiveness := livenessBuiltins[sub.builtin]; isLiveness {
+			continue
+		}
+		batch, cursor := rt.pendingFor(sub, events)
+		if len(batch) == 0 {
+			continue
+		}
+		jobs = append(jobs, job{sub: sub, events: batch, cursor: cursor})
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	rt.cycles++
+	for _, j := range jobs {
+		if ctx.Err() != nil {
+			return
+		}
+		j.sub.cursor = j.cursor
+		rt.invoke(ctx, j.sub, j.events, false)
+	}
+}
+
 func (rt *skillRuntime) run(ctx context.Context) {
 	interval := rt.c.Wake.Ticker
 	if interval <= 0 {
@@ -398,20 +448,27 @@ func (rt *skillRuntime) runSubscriber(ctx context.Context, sub *skillSubscriber,
 	return nil, "exit"
 }
 
-// hookEnvironment does not expose NEIL_RUN or NEIL_AGENT to hooks: they cannot
-// invoke agent CLI commands that mutate shared logs directly. Actions returned
-// on stdout are applied by the runner under the hook's skill identity.
+// hookEnvironment exposes only safe identifiers: NEIL_SKILL/NEIL_REPO plus the
+// legacy NEIL_HOOK alias. It deliberately strips every inherited NEIL_*
+// variable, including NEIL_RUN, NEIL_AGENT, NEIL_SLOT, NEIL_ACCOUNT and
+// NEIL_USAGE_FILE: a hook cannot invoke the agent CLI or write shared run state
+// directly. Actions returned on stdout are applied by the runner under the
+// hook's skill identity.
 func hookEnvironment(name, repo string) []string {
-	env := make([]string, 0, len(gitutil.Env())+2)
+	env := make([]string, 0, len(gitutil.Env())+4)
 	for _, entry := range gitutil.Env() {
 		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "NEIL_RUN", "NEIL_AGENT", "NEIL_SLOT", "NEIL_ACCOUNT", "NEIL_HOOK", "PWD":
+		if strings.HasPrefix(key, "NEIL_") || key == "PWD" {
 			continue
 		}
 		env = append(env, entry)
 	}
-	return append(env, "NEIL_HOOK="+name, "PWD="+repo)
+	return append(env,
+		"NEIL_SKILL="+name,
+		"NEIL_HOOK="+name, // preserved alias for existing hook scripts.
+		"NEIL_REPO="+repo,
+		"PWD="+repo,
+	)
 }
 
 func (rt *skillRuntime) emit(actor store.Actor, typ string, payload any) error {
