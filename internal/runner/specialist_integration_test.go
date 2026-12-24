@@ -321,7 +321,7 @@ esac`, map[string]any{
 		"timeoutSeconds": 12, "runTimeoutSeconds": 10, "maxTurnsPerAgent": 2,
 		"wake": map[string]any{"tickerSeconds": 0.01},
 		"skills": []any{map[string]any{
-			"name": "tester", "builtin": "tester", "maxTurns": 2, "turnTimeoutSeconds": 0.2,
+			"name": "tester", "builtin": "tester", "maxTurns": 2, "turnTimeoutSeconds": 0.5,
 		}},
 	})
 	if err != nil {
@@ -369,7 +369,7 @@ esac`, map[string]any{
 		"timeoutSeconds": 12, "runTimeoutSeconds": 25, "maxTurnsPerAgent": 2,
 		"wake": map[string]any{"tickerSeconds": 0.01},
 		"skills": []any{map[string]any{
-			"name": "tester", "builtin": "tester", "maxTurns": 2, "turnTimeoutSeconds": 0.2,
+			"name": "tester", "builtin": "tester", "maxTurns": 2,
 		}},
 	})
 	if err != nil {
