@@ -168,11 +168,19 @@ func runGit(parent context.Context, dir string, limit int, args ...string) ([]by
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	cmdArgs := append([]string{"--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
+	gitDir := filepath.Clean(dir)
+	if abs, err := filepath.Abs(gitDir); err == nil {
+		gitDir = abs
+	}
+	cmdArgs := append([]string{
+		"--no-pager", "--git-dir=" + gitDir,
+		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+	}, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	cmd.Dir = dir
+	cmd.Dir = gitDir
 	cmd.Env = append(gitutil.Env(),
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_PAGER=cat", "LC_ALL=C",
 	)
@@ -234,38 +242,75 @@ func runGit(parent context.Context, dir string, limit int, args ...string) ([]by
 
 var errUnsafeTeamRepo = errors.New("unsafe team repository layout")
 
-// safeTeamRepoLayout rejects symlinks in the control files and refs tree of
-// the bare team repository before Git reads them. Object files are only read
-// by Git's own content-addressed parser, never served as arbitrary files.
+// safeTeamRepoLayout rejects symlinks, alternate object stores and Git
+// worktree indirection in the bare team repository before Git reads it.
 func safeTeamRepoLayout(team string) bool {
-	for _, name := range []string{"HEAD", "packed-refs", "config", "objects/info/alternates"} {
-		p := filepath.Join(team, filepath.FromSlash(name))
-		info, err := os.Lstat(p)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+	top, err := os.ReadDir(team)
+	if err != nil {
+		return false
+	}
+	for _, entry := range top {
+		if entry.Type()&os.ModeSymlink != 0 {
+			return false
 		}
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		switch entry.Name() {
+		case "commondir", "gitdir":
 			return false
 		}
 	}
-	refs := filepath.Join(team, "refs")
-	info, err := os.Lstat(refs)
-	if errors.Is(err, os.ErrNotExist) {
-		return true
+	for _, dir := range []string{"objects", "refs"} {
+		info, err := os.Lstat(filepath.Join(team, dir))
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return false
+		}
 	}
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+	for _, name := range []string{"HEAD", "packed-refs", "config"} {
+		info, err := os.Lstat(filepath.Join(team, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	// Alternates would let Git read objects from outside the run's repository.
+	if _, err := os.Lstat(filepath.Join(team, "objects", "info", "alternates")); err == nil {
+		return false
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	err = filepath.WalkDir(refs, func(_ string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
+	objects, err := os.ReadDir(filepath.Join(team, "objects"))
+	if err != nil {
+		return false
+	}
+	for _, entry := range objects {
 		if entry.Type()&os.ModeSymlink != 0 {
-			return errUnsafeTeamRepo
+			return false
 		}
-		return nil
-	})
-	return err == nil
+	}
+	for _, sub := range []string{"refs", filepath.Join("objects", "info"), filepath.Join("objects", "pack")} {
+		root := filepath.Join(team, sub)
+		info, err := os.Lstat(root)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return false
+		}
+		err = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return errUnsafeTeamRepo
+			}
+			return nil
+		})
+		if err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveGitCommit(ctx context.Context, team, rev string) (string, bool) {

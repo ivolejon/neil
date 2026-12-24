@@ -255,6 +255,58 @@ func TestCodeViewSymlinkAndPathSafety(t *testing.T) {
 			t.Errorf("symlinked ref snapshot leaked code: %s", body)
 		}
 	})
+	t.Run("symlinked objects dir is rejected", func(t *testing.T) {
+		fixture, _, _ := makeCodeFixture(t)
+		objects := filepath.Join(fixture, "shared", "team.git", "objects")
+		moved := filepath.Join(t.TempDir(), "objects")
+		if err := os.Rename(objects, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(moved, objects); err != nil {
+			t.Fatal(err)
+		}
+		s, err := runFiles(fixture).snapshotWithOptions(snapshotOptions{ShowCode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Code == nil || s.Code.Available {
+			t.Fatalf("symlinked objects dir was accepted: %+v", s.Code)
+		}
+		body, _ := json.Marshal(s)
+		if strings.Contains(string(body), "PRIVATE_COMMITTED_CONTENT") {
+			t.Errorf("symlinked objects snapshot leaked code: %s", body)
+		}
+	})
+	t.Run("alternates file is rejected", func(t *testing.T) {
+		fixture, _, _ := makeCodeFixture(t)
+		writeTestFile(t, filepath.Join(fixture, "shared", "team.git", "objects", "info", "alternates"), "/tmp/other\n")
+		s, err := runFiles(fixture).snapshotWithOptions(snapshotOptions{ShowCode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Code == nil || s.Code.Available {
+			t.Fatalf("alternates file was accepted: %+v", s.Code)
+		}
+	})
+	t.Run("symlinked control file is rejected", func(t *testing.T) {
+		fixture, _, main := makeCodeFixture(t)
+		outside := filepath.Join(t.TempDir(), "head")
+		writeTestFile(t, outside, main+"\n")
+		head := filepath.Join(fixture, "shared", "team.git", "HEAD")
+		if err := os.Remove(head); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, head); err != nil {
+			t.Fatal(err)
+		}
+		s, err := runFiles(fixture).snapshotWithOptions(snapshotOptions{ShowCode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Code == nil || s.Code.Available {
+			t.Fatalf("symlinked control file was accepted: %+v", s.Code)
+		}
+	})
 	t.Run("missing team repository stays unavailable", func(t *testing.T) {
 		dir := t.TempDir()
 		writeTestFile(t, filepath.Join(dir, "run.json"),
