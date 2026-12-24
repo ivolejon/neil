@@ -96,7 +96,7 @@ neil retire --reason "slow adapter completed normally"
 				t.Errorf("watchdog changed the turn lifecycle: %+v", m)
 			}
 
-			notes := watchdogBoardNotes(t, dir, actor)
+			notes := livenessBoardNotes(t, dir, actor)
 			if !enabled {
 				if len(notes) != 0 {
 					t.Fatalf("disabled watchdog wrote notes: %+v", notes)
@@ -138,7 +138,7 @@ esac`, map[string]any{
 	})
 
 	const actor = "skill:test-idle"
-	notes := watchdogBoardNotes(t, dir, actor)
+	notes := livenessBoardNotes(t, dir, actor)
 	if len(notes) != 1 || notes[0].Type != "OBSERVED" {
 		t.Fatalf("expected one idle watchdog note, got %+v", notes)
 	}
@@ -149,7 +149,37 @@ esac`, map[string]any{
 	}
 }
 
-func watchdogBoardNotes(t *testing.T, dir, actor string) []store.Note {
+func TestPublishNudgeSeesFinalTurnWithoutWaitingForTick(t *testing.T) {
+	f := setup(t)
+	// Use a ticker longer than the entire run. The log skill marks the first
+	// cycle so the adapter ends its turn only after that cycle has read events.
+	dir := f.runOK(`
+i=0
+while ! grep -q '"id":"skill:first-cycle"' "$NEIL_RUN/shared/events.jsonl"; do
+  sleep 0.02
+  i=$((i+1))
+  if [ "$i" -gt 300 ]; then echo "missing skill cycle marker" >&2; exit 92; fi
+done
+`, map[string]any{
+		"peerReview": false, "maxAgents": 1, "maxTurnsPerAgent": 1,
+		"wake": map[string]any{"tickerSeconds": 60, "events": []any{"merge"}},
+		"skills": []any{
+			map[string]any{"name": "first-cycle", "builtin": "log", "intervalSeconds": 1},
+			map[string]any{"name": "test-publish", "builtin": "publish_nudge"},
+		},
+	})
+
+	notes := livenessBoardNotes(t, dir, "skill:test-publish")
+	if len(notes) != 1 || notes[0].Type != "OBSERVED" {
+		t.Fatalf("expected one publish nudge for the final turn, got %+v", notes)
+	}
+	contains(t, notes[0].Text, "agent-1", "turn 1", "without a board note")
+	if m := readMetrics(t, dir); m.Status != "completed" || m.Turns != 1 {
+		t.Errorf("unexpected run lifecycle: %+v", m)
+	}
+}
+
+func livenessBoardNotes(t *testing.T, dir, actor string) []store.Note {
 	t.Helper()
 	notes, err := store.ReadJSONL[store.Note](store.RunPaths(dir).Board)
 	if err != nil {
