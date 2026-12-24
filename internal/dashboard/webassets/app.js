@@ -860,14 +860,11 @@ function messageZigzag(input) {
   const plotWidth = width - left - right;
   const plotHeight = Math.max(1, participants.length) * rowHeight;
   const height = top + plotHeight + bottom;
-  const minTime = messages[0].time;
-  const maxTime = messages[messages.length - 1].time;
-  const span = Math.max(1, maxTime - minTime);
-  const xOf = time => left + (maxTime === minTime ? plotWidth / 2 : (time - minTime) / span * plotWidth);
+  const xOfIndex = index => left + (messages.length === 1 ? plotWidth / 2 : index / (messages.length - 1) * plotWidth);
   const yOf = name => top + participants.indexOf(name) * rowHeight + rowHeight / 2;
   const svg = svgNode('svg', {
     class: 'message-zigzag-chart', viewBox: `0 0 ${width} ${height}`, role: 'img',
-    'aria-label': `Message exchange over time: ${messages.length} ${messages.length === 1 ? 'message' : 'messages'} between ${participants.length} ${participants.length === 1 ? 'participant' : 'participants'}.`,
+    'aria-label': `Message exchange: ${messages.length} ${messages.length === 1 ? 'message' : 'messages'} in recorded order between ${participants.length} ${participants.length === 1 ? 'participant' : 'participants'}.`,
   });
   const defs = svgNode('defs', {});
   for (const [id, className] of [['message-zigzag-direct-tip', 'message-zigzag-arrow-direct'], ['message-zigzag-broadcast-tip', 'message-zigzag-arrow-broadcast']]) {
@@ -883,21 +880,20 @@ function messageZigzag(input) {
     grid.append(svgNode('line', { class: 'message-zigzag-grid', x1: left, x2: left + plotWidth, y1: y, y2: y }));
     grid.append(svgNode('text', { class: 'message-zigzag-agent', x: left - 10, y, 'text-anchor': 'end', 'dominant-baseline': 'middle' }, name.length > 12 ? `${name.slice(0, 11)}…` : name));
   }
-  const tickCount = maxTime === minTime ? 1 : 4;
+  const tickCount = messages.length === 1 ? 1 : 4;
   for (let i = 0; i < tickCount; i++) {
-    const fraction = tickCount === 1 ? 0.5 : i / (tickCount - 1);
-    const time = minTime + span * fraction;
-    const x = left + plotWidth * fraction;
+    const index = tickCount === 1 ? 0 : Math.round(i / (tickCount - 1) * (messages.length - 1));
+    const x = xOfIndex(index);
     grid.append(svgNode('line', { class: 'message-zigzag-grid vertical', x1: x, x2: x, y1: top, y2: top + plotHeight }));
     grid.append(svgNode('text', {
       class: 'message-zigzag-time', x, y: height - 12,
       'text-anchor': tickCount > 1 && i === 0 ? 'start' : tickCount > 1 && i === tickCount - 1 ? 'end' : 'middle',
-    }, iso(time).slice(11, 19)));
+    }, `#${index + 1}`));
   }
   svg.append(grid);
 
-  const points = messages.map(message => {
-    const x = xOf(message.time);
+  const points = messages.map((message, index) => {
+    const x = xOfIndex(index);
     const edgeOffset = Math.min(5, Math.max(2, plotWidth / Math.max(18, messages.length * 2)));
     return {
       message, x1: Math.max(left, x - edgeOffset), x2: Math.min(left + plotWidth, x + edgeOffset),
@@ -932,7 +928,7 @@ function messageZigzag(input) {
   const wrap = node('div', 'message-zigzag');
   const legend = node('div', 'message-zigzag-legend');
   legend.append(node('span', 'message-zigzag-key direct', 'Direct message'), node('span', 'message-zigzag-key broadcast', 'Team broadcast'));
-  const caption = node('p', 'message-zigzag-caption', `${messages.length} ${messages.length === 1 ? 'message' : 'messages'} in time order. Each arrow runs from sender to recipient; the zig-zag connects consecutive messages. Hover an arrow for details. Replay cuts the diagram off at the selected time.`);
+  const caption = node('p', 'message-zigzag-caption', `${messages.length} ${messages.length === 1 ? 'message' : 'messages'} in recorded order from left to right. Each arrow runs from sender to recipient; the zig-zag connects consecutive messages. Hover an arrow for details. Replay includes only messages up to the selected point.`);
   wrap.append(legend, svg, caption);
   return wrap;
 }
