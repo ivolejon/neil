@@ -1445,15 +1445,6 @@ function render() {
     !inFocus(e) && messageRoute(e)?.to === $('focus').value) : [];
   const coordination = received.length ? [...events, ...received].sort((a, b) => a.time - b.time) : events;
   const usage = run.usage.filter(u => Number.isFinite(u.time) && u.time <= position && inUsageFocus(u));
-  const { active, total } = teamCounts(run.identities, run.turns, position);
-  const metrics = [['Team active at selected time', active], ['Team total by selected time', total], ['Turns started', turns.length],
-    ['Failed turns', turns.filter(t => turnState(t)[0] === 'failed').length],
-    ...eventKinds().map(([kind, title]) => [title, events.filter(e => e.kind === kind).length])];
-  $('metrics').replaceChildren(...metrics.map(([label, count]) => {
-    const card = node('div', 'metric');
-    card.append(node('strong', '', count), node('span', '', label));
-    return card;
-  }));
   renderLanes(identities, turns, events);
   renderUsage(usage, turns, identities);
   renderEvents(coordination);
