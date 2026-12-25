@@ -81,6 +81,26 @@ func remoteHead(cwd, branch string) (string, error) {
 	return "", fmt.Errorf("branch %s not found on origin; push it first", branch)
 }
 
+// RequestDelegation returns the author claim delegation captured on the
+// latest review request for branch, or an empty string when none was recorded.
+func RequestDelegation(runDir, branch string) string {
+	delegation := ""
+	_ = store.WithLock(runDir, "reviews", func() error {
+		events, err := readEvents(runDir)
+		if err != nil {
+			return err
+		}
+		for i := len(events) - 1; i >= 0; i-- {
+			if events[i].Kind == "request" && events[i].Branch == branch {
+				delegation = events[i].DelegationID
+				return nil
+			}
+		}
+		return nil
+	})
+	return delegation
+}
+
 func Request(runDir, cwd, slot, account, branch, note string) (string, error) {
 	head, err := remoteHead(cwd, branch)
 	if err != nil {

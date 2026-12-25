@@ -275,7 +275,10 @@ func (w session) finish(args []string, config runConfig) (string, error) {
 	if idea == "" {
 		idea = "Finished " + branch
 	}
-	delegation := store.LatestOpenDelegation(w.runDir, w.account)
+	delegation := integration.RequestDelegation(w.runDir, branch)
+	if delegation == "" {
+		delegation = store.LatestOpenDelegation(w.runDir, w.account)
+	}
 	note, err := store.AppendNote(w.runDir, store.Note{
 		Type: "PATCH_SUMMARY", Text: store.PatchSummaryText(result.Files, idea, config.Checks),
 		Slot: w.slot, Account: w.account, DelegationID: delegation,
