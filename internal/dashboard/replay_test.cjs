@@ -144,6 +144,16 @@ test('message exchange data orders messages and participants for the zigzag diag
   assert.deepEqual(Array.from(afterFuture.messages, m => m.text), ['First', 'Second', 'Broadcast', 'Future']);
 });
 
+test('prepare extends the replay range with committed code timestamps', () => {
+  context.snapshot = {
+    startedAt: time(0), observedAt: time(10),
+    identities: [], turns: [], events: [],
+    code: { available: true, commits: [{ at: time(15) }], branches: [{ commits: [{ at: time(20) }] }] },
+  };
+  const prepared = vm.runInContext('prepare(snapshot)', context);
+  assert.equal(prepared.end, Date.parse(time(20)));
+});
+
 test('usage summaries keep unknown separate from reported zero', () => {
   const summarize = vm.runInContext('summarizeUsageCoverage', context);
   const formatTokens = vm.runInContext('formatUsageTokens', context);
@@ -500,7 +510,6 @@ test('code helpers filter commits, branches, contributors and aggregate diff by 
   assert.deepEqual(Array.from(partialBranch.contributors), ['agent-1']);
 
   const early = codeAt(code, at(5), at(5));
-  assert.equal(early.cutoff, false);
   assert.equal(early.partial, true);
   assert.equal(early.filesOmitted, true);
   assert.equal(early.diff, '');
@@ -520,7 +529,7 @@ test('code helpers filter commits, branches, contributors and aggregate diff by 
   assert.deepEqual(Array.from(full.branches, b => b.name), ['main', 'agent-3/topic']);
 });
 
-test('code view hides all content before recorded finish and cuts off future commit times', () => {
+test('code view shows live commits before finish and cuts off future commit times', () => {
   const codeAt = vm.runInContext('codeAt', context);
   const at = ms => Date.parse(time(ms));
   const code = {
@@ -533,21 +542,33 @@ test('code view hides all content before recorded finish and cuts off future com
         files: [{ path: 'y', status: 'A', additions: 1, deletions: 0 }] },
     ],
     contributors: [{ name: 'agent-1', commits: 1, files: ['x'] }, { name: 'agent-2', commits: 1, files: ['y'] }],
-    branches: [{ name: 'main', head: 'b'.repeat(40), main: true, merged: true,
-      commits: [
-        { sha: 'a'.repeat(40), subject: 'early commit', author: 'agent-1', at: time(2), merge: false },
-        { sha: 'b'.repeat(40), subject: 'later commit', author: 'agent-2', at: time(12), merge: false },
-      ],
-      files: [{ path: 'x', status: 'M', additions: 1, deletions: 0 }, { path: 'y', status: 'A', additions: 1, deletions: 0 }],
-      contributors: ['agent-1', 'agent-2'] }],
+    branches: [
+      { name: 'main', head: 'b'.repeat(40), main: true, merged: true,
+        commits: [
+          { sha: 'a'.repeat(40), subject: 'early commit', author: 'agent-1', at: time(2), merge: false },
+          { sha: 'b'.repeat(40), subject: 'later commit', author: 'agent-2', at: time(12), merge: false },
+        ],
+        files: [{ path: 'x', status: 'M', additions: 1, deletions: 0 }, { path: 'y', status: 'A', additions: 1, deletions: 0 }],
+        contributors: ['agent-1', 'agent-2'] },
+      { name: 'feat/live', head: 'c'.repeat(40), main: false, merged: false,
+        commits: [{ sha: 'c'.repeat(40), subject: 'live branch change', author: 'agent-3', at: time(3), merge: false }],
+        files: [{ path: 'live.txt', status: 'A', additions: 2, deletions: 0 }],
+        diff: 'diff --git a/live.txt b/live.txt\n+LIVE_BRANCH_CODE',
+        contributors: ['agent-3'] },
+    ],
   };
   const before = codeAt(code, at(9), at(10));
-  assert.deepEqual({ ...before }, { available: true, cutoff: true, truncated: false });
-  const beforeText = JSON.stringify(before);
-  assert.ok(!beforeText.includes('CODE_SECRET'));
-  assert.ok(!beforeText.includes('early commit'));
+  assert.equal(before.partial, true);
+  assert.equal(before.diff, '');
+  assert.equal(before.files.length, 0);
+  assert.ok(!JSON.stringify(before).includes('CODE_SECRET'));
+  assert.ok(!JSON.stringify(before).includes('later commit'));
+  const liveBranch = before.branches.find(branch => branch.name === 'feat/live');
+  assert.ok(liveBranch);
+  assert.equal(liveBranch.diff, 'diff --git a/live.txt b/live.txt\n+LIVE_BRANCH_CODE');
+  assert.equal(liveBranch.files[0].path, 'live.txt');
+  assert.equal(liveBranch.partial, false);
   const cut = codeAt(code, at(10), at(10));
-  assert.equal(cut.cutoff, false);
   assert.equal(cut.partial, true);
   assert.equal(cut.diff, '');
   assert.equal(cut.files.length, 0);
@@ -616,9 +637,8 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
   };
 
   renderCode(undefined, 100, 100);
-  assert.equal(panel.hidden, true);
-  assert.equal(panel.children.length, 0);
-  assert.equal(textOf(panel), '');
+  assert.equal(panel.hidden, false);
+  assert.ok(textOf(panel).includes('--show-code'));
 
   renderCode({
     available: false, reason: 'No team repository recorded.',
@@ -642,10 +662,8 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
       files: [{ path: 'one.txt', status: 'M', additions: 1, deletions: 1 }], contributors: ['agent-1'] }],
   };
   renderCode(code, Date.parse(time(5)), Date.parse(time(10)));
-  const cutText = textOf(panel);
-  assert.ok(cutText.includes('until the replay reaches the recorded finish'));
-  assert.ok(!cutText.includes('DIFF_SECRET'));
-  assert.ok(!cutText.includes('COMMIT_SECRET'));
+  const liveText = textOf(panel);
+  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Read-only live view']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
 
   renderCode(code, Date.parse(time(10)), Date.parse(time(10)));
   const fullText = textOf(panel);

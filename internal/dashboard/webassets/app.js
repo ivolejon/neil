@@ -38,6 +38,7 @@ let playing = false;
 let lastFrame = 0;
 let animation;
 const panels = new Map();
+let mergeTab = 'merges';
 let laneViews = new Map();
 
 function node(tag, className = '', text) {
@@ -109,6 +110,19 @@ function prepare(snapshot) {
   for (const e of events) if (Number.isFinite(e.time)) end = Math.max(end, e.time);
   for (const u of usage) if (Number.isFinite(u.time)) end = Math.max(end, u.time);
   for (const r of testResults) if (Number.isFinite(r.time)) end = Math.max(end, r.time);
+  const code = snapshot.code;
+  if (code && code.available === true) {
+    for (const commit of Array.isArray(code.commits) ? code.commits : []) {
+      const time = stamp(commit?.at);
+      if (Number.isFinite(time)) end = Math.max(end, time);
+    }
+    for (const branch of Array.isArray(code.branches) ? code.branches : []) {
+      for (const commit of Array.isArray(branch?.commits) ? branch.commits : []) {
+        const time = stamp(commit?.at);
+        if (Number.isFinite(time)) end = Math.max(end, time);
+      }
+    }
+  }
   return { ...snapshot, start, end, finished, identities, turns, events, usage, testResults };
 }
 
@@ -835,10 +849,113 @@ function messageZigzag(input) {
   return wrap;
 }
 
+function applyMergeTab(panel) {
+  const merges = mergeTab === 'merges';
+  panel.mergeTabBtn.setAttribute('aria-selected', merges ? 'true' : 'false');
+  panel.codeTabBtn.setAttribute('aria-selected', merges ? 'false' : 'true');
+  panel.mergeTabBtn.tabIndex = merges ? 0 : -1;
+  panel.codeTabBtn.tabIndex = merges ? -1 : 0;
+  panel.mergePanelSection.hidden = !merges;
+  panel.codePanelSection.hidden = merges;
+}
+
+function mergeEventEntry(event) {
+  const entry = node('li', 'entry');
+  if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
+  const time = node('time', 'mono', clock(event.time));
+  time.dateTime = event.at;
+  time.title = event.at;
+  const meta = node('div', 'entry-meta');
+  meta.append(node('strong', '', event.label), node('span', '', event.account || event.slot || 'Run'), time);
+  entry.append(meta);
+  if (event.text) entry.append(node('p', 'entry-text', event.text));
+  return entry;
+}
+
+function renderMergeCodePanel(group, noEvents, signature) {
+  let panel = panels.get('merge');
+  if (!panel) {
+    const section = node('section', 'panel merge-code-panel');
+    section.setAttribute('aria-labelledby', 'heading-merge');
+    const head = node('div', 'panel-head');
+    const titleBox = node('div');
+    const heading = node('h3', '', 'Git & code');
+    heading.id = 'heading-merge';
+    titleBox.append(node('p', 'eyebrow', 'CODE & GIT'), heading);
+    const tabs = node('div', 'merge-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'Repository activity view');
+    const mergeBtn = node('button', 'merge-tab');
+    mergeBtn.type = 'button';
+    mergeBtn.id = 'merge-tab-merges';
+    mergeBtn.setAttribute('role', 'tab');
+    mergeBtn.setAttribute('aria-controls', 'merge-tab-panel');
+    const chip = node('span', 'chip', '0');
+    mergeBtn.append(document.createTextNode('Merges '), chip);
+    const codeBtn = node('button', 'merge-tab', 'Code & Git');
+    codeBtn.type = 'button';
+    codeBtn.id = 'merge-tab-code';
+    codeBtn.setAttribute('role', 'tab');
+    codeBtn.setAttribute('aria-controls', 'code-panel');
+    tabs.append(mergeBtn, codeBtn);
+    head.append(titleBox, tabs);
+    const mergePanelSection = node('div', 'merge-tab-panel');
+    mergePanelSection.id = 'merge-tab-panel';
+    mergePanelSection.setAttribute('role', 'tabpanel');
+    mergePanelSection.setAttribute('aria-labelledby', 'merge-tab-merges');
+    const codePanelSection = node('div', 'code-tab-panel');
+    codePanelSection.id = 'code-panel';
+    codePanelSection.setAttribute('role', 'tabpanel');
+    codePanelSection.setAttribute('aria-labelledby', 'merge-tab-code');
+    section.append(head, mergePanelSection, codePanelSection);
+    $('events').append(section);
+    panel = { signature: null, section, heading, mergeTabBtn: mergeBtn, codeTabBtn: codeBtn, mergeChip: chip, mergePanelSection, codePanelSection, list: null };
+    panels.set('merge', panel);
+    mergeBtn.addEventListener('click', () => { mergeTab = 'merges'; render(); });
+    codeBtn.addEventListener('click', () => { mergeTab = 'code'; render(); });
+    tabs.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      mergeTab = (event.key === 'ArrowLeft' || event.key === 'Home') ? 'merges' : 'code';
+      applyMergeTab(panel);
+      render();
+      (mergeTab === 'merges' ? mergeBtn : codeBtn).focus();
+    });
+  }
+  if (panel.signature === signature) {
+    applyMergeTab(panel);
+    return;
+  }
+  panel.signature = signature;
+  panel.mergeChip.textContent = String(group.length);
+  if (!group.length) {
+    panel.list = null;
+    panel.mergePanelSection.replaceChildren(empty(`${noEvents} for this selection at this point.`));
+  } else {
+    const list = node('ol', 'event-list');
+    list.tabIndex = 0;
+    list.setAttribute('aria-labelledby', 'heading-merge');
+    for (const event of group) list.append(mergeEventEntry(event));
+    if (panel.list) {
+      const scroll = panel.list.scrollTop;
+      panel.list.replaceChildren(...list.childNodes);
+      panel.list.scrollTop = scroll;
+    } else {
+      panel.mergePanelSection.replaceChildren(list);
+      panel.list = list;
+    }
+  }
+  applyMergeTab(panel);
+}
+
 function renderEvents(events) {
   for (const [kind, title, noEvents] of eventKinds()) {
     const group = events.filter(e => e.kind === kind).reverse();
     const signature = JSON.stringify(kind === 'message' ? [group, group.map(e => e.acks.map(a => [a.deliveredAt <= position, a.ackedAt <= position]))] : group);
+    if (kind === 'merge') {
+      renderMergeCodePanel(group, noEvents, signature);
+      continue;
+    }
     let panel = panels.get(kind);
     if (panel?.signature === signature) continue;
     if (!panel) {
@@ -928,6 +1045,7 @@ function codeVisibleBranches(branches, at) {
       commits,
       partial,
       files: partial ? [] : (Array.isArray(branch.files) ? branch.files : []),
+      diff: partial ? '' : (typeof branch.diff === 'string' ? branch.diff : ''),
       contributors,
     });
   }
@@ -950,9 +1068,6 @@ function codeAt(code, position, finished) {
   if (code.available !== true) {
     return { available: false, reason: typeof code.reason === 'string' ? code.reason : '' };
   }
-  if (Number.isFinite(finished) && position < finished) {
-    return { available: true, cutoff: true, truncated: Boolean(code.truncated) };
-  }
   const allCommits = Array.isArray(code.commits)
     ? code.commits.filter(commit => commit && typeof commit === 'object') : [];
   const commits = codeVisibleCommits(allCommits, position);
@@ -960,7 +1075,6 @@ function codeAt(code, position, finished) {
   const files = Array.isArray(code.files) ? code.files.filter(file => file && typeof file === 'object') : [];
   return {
     available: true,
-    cutoff: false,
     truncated: Boolean(code.truncated),
     base: typeof code.base === 'string' ? code.base : '',
     head: typeof code.head === 'string' ? code.head : '',
@@ -1038,6 +1152,16 @@ function codeCommitRow(commit, includeFiles = true) {
   return item;
 }
 
+function codeDiffPre(diff) {
+  const pre = node('pre', 'code-diff');
+  const lines = codeDiffLines(diff);
+  lines.forEach((line, index) => {
+    pre.append(node('span', `diff-line ${line.cls}`, line.text));
+    if (index < lines.length - 1) pre.append(document.createTextNode('\n'));
+  });
+  return pre;
+}
+
 function codeBranchList(branches) {
   const list = node('ul', 'code-branch-list');
   for (const branch of branches) {
@@ -1058,6 +1182,12 @@ function codeBranchList(branches) {
       item.append(commits);
     }
     if (branch.files?.length) item.append(codeFileList(branch.files));
+    if (branch.diff) {
+      const details = node('details', 'code-branch-diff');
+      if (!branch.merged) details.open = true;
+      details.append(node('summary', '', 'Diff'), codeDiffPre(branch.diff));
+      item.append(details);
+    }
     list.append(item);
   }
   if (!branches.length) list.append(node('li', 'empty', 'No committed branches recorded.'));
@@ -1067,30 +1197,19 @@ function codeBranchList(branches) {
 function renderCode(code, position, finished) {
   const panel = $('code-panel');
   if (!panel) return;
+  const scroll = panel.scrollTop || 0;
   const view = codeAt(code, position, finished);
   if (!view) {
-    panel.hidden = true;
-    panel.replaceChildren();
+    panel.replaceChildren(node('p', 'muted hint', 'Start the dashboard with --show-code to inspect committed files, branches and code changes in real time.'));
+    panel.scrollTop = scroll;
     return;
   }
-  panel.hidden = false;
-  const head = node('div', 'panel-head');
-  const titleBox = node('div');
-  const heading = node('h2', '', 'Code & Git review');
-  heading.id = 'code-title';
-  titleBox.append(node('p', 'eyebrow', '07 / CODE & GIT · OPT-IN'), heading);
-  const chip = node('span', 'chip', view.available === false ? 'Unavailable'
-    : view.cutoff ? 'Cut off' : view.truncated ? 'Read-only · truncated' : 'Read-only');
-  head.append(titleBox, chip);
   if (view.available === false) {
-    panel.replaceChildren(head, node('p', 'muted hint', view.reason || 'Committed code is unavailable for this run.'));
+    panel.replaceChildren(node('p', 'muted hint', view.reason || 'Committed code is unavailable for this run.'));
+    panel.scrollTop = scroll;
     return;
   }
-  if (view.cutoff) {
-    panel.replaceChildren(head, node('p', 'muted hint', 'Committed code stays hidden until the replay reaches the recorded finish.'));
-    return;
-  }
-  const children = [head];
+  const children = [];
   const summary = node('div', 'code-summary');
   const addSummary = (label, value, title) => {
     const item = node('span', 'code-summary-item');
@@ -1104,10 +1223,10 @@ function renderCode(code, position, finished) {
   addSummary('Head', view.head ? codeShortSha(view.head) : 'unknown', view.head);
   if (view.truncated) summary.append(node('span', 'chip', 'Truncated response'));
   children.push(summary);
+  children.push(node('p', 'muted hint', 'Read-only live view of committed objects from the run base, branches and team main. No working-tree files, prompts, stdout, stderr, symlinks or uncommitted files are read.'));
   if (view.partial) {
-    children.push(node('p', 'muted hint', 'Showing commits up to the selected time. The aggregate diff and file list appear once every committed change is included.'));
+    children.push(node('p', 'muted hint', 'Showing commits up to the selected time. Active branch diffs and files appear once all their commits are included; the aggregate base-to-main file list and diff appear once all main commits are included.'));
   }
-  children.push(node('p', 'muted hint', 'Read-only view of committed objects from the run base and team main. No working-tree files, prompts, stdout, stderr, symlinks or uncommitted files are read.'));
   if (view.branches.length) {
     const section = node('div', 'code-section');
     section.append(node('h3', '', 'Branches'), codeBranchList(view.branches));
@@ -1117,7 +1236,7 @@ function renderCode(code, position, finished) {
   for (const commit of view.commits) commitList.append(codeCommitRow(commit, true));
   if (!view.commits.length) commitList.append(node('li', 'empty', 'No committed changes at this point.'));
   const commitsSection = node('div', 'code-section');
-  commitsSection.append(node('h3', '', 'Committed changes'), commitList);
+  commitsSection.append(node('h3', '', 'Committed changes on main'), commitList);
   children.push(commitsSection);
   if (view.contributors.length) {
     const contributors = node('ul', 'code-contributors');
@@ -1140,20 +1259,12 @@ function renderCode(code, position, finished) {
     children.push(filesSection);
     const diffSection = node('div', 'code-section');
     diffSection.append(node('h3', '', 'Unified diff'));
-    if (view.diff) {
-      const pre = node('pre', 'code-diff');
-      const lines = codeDiffLines(view.diff);
-      lines.forEach((line, index) => {
-        pre.append(node('span', `diff-line ${line.cls}`, line.text));
-        if (index < lines.length - 1) pre.append(document.createTextNode('\n'));
-      });
-      diffSection.append(pre);
-    } else {
-      diffSection.append(node('p', 'empty', 'No committed diff recorded.'));
-    }
+    if (view.diff) diffSection.append(codeDiffPre(view.diff));
+    else diffSection.append(node('p', 'empty', 'No committed diff recorded.'));
     children.push(diffSection);
   }
   panel.replaceChildren(...children);
+  panel.scrollTop = scroll;
 }
 
 function runStatusText(run, position) {

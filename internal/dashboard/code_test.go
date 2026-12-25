@@ -174,6 +174,13 @@ func TestCodeViewProjectsCommittedHistoryAndDiff(t *testing.T) {
 	}
 	if pending := branches["feat/agent-2"]; pending.Main || pending.Merged || len(pending.Commits) != 1 || len(pending.Files) != 1 || pending.Files[0].Path != "agent2.txt" {
 		t.Errorf("unexpected unmerged branch: %+v", pending)
+	} else if !strings.Contains(pending.Diff, "PRIVATE_UNMERGED_BRANCH_CONTENT") || !strings.Contains(pending.Diff, "agent2.txt") {
+		t.Errorf("missing live unmerged branch diff: %+v", pending)
+	}
+	for _, branch := range code.Branches {
+		if branch.Main && branch.Diff != "" {
+			t.Errorf("main branch duplicated the root diff: %+v", branch)
+		}
 	}
 	body, err := json.Marshal(s)
 	if err != nil {

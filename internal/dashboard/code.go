@@ -23,17 +23,18 @@ import (
 // the run's own bare team repository. It never reads working-tree files,
 // prompts, process output, or anything outside shared/team.git.
 const (
-	maxCodeCommits    = 64
-	maxBranchCommits  = 32
-	maxCodeBranches   = 24
-	maxCodeFiles      = 200
-	maxCommitFiles    = 80
-	maxCodeDiffBytes  = 256 << 10
-	maxCodeLogBytes   = 512 << 10
-	maxCodeRefsBytes  = 128 << 10
-	maxCodePathLen    = 300
-	maxCodeSubjectLen = 200
-	maxCodeAuthorLen  = 80
+	maxCodeCommits         = 64
+	maxBranchCommits       = 32
+	maxCodeBranches        = 24
+	maxCodeFiles           = 200
+	maxCommitFiles         = 80
+	maxCodeDiffBytes       = 256 << 10
+	maxCodeBranchDiffBytes = 64 << 10
+	maxCodeLogBytes        = 512 << 10
+	maxCodeRefsBytes       = 128 << 10
+	maxCodePathLen         = 300
+	maxCodeSubjectLen      = 200
+	maxCodeAuthorLen       = 80
 )
 
 var (
@@ -86,6 +87,7 @@ type codeBranch struct {
 	Merged       bool         `json:"merged,omitempty"`
 	Commits      []codeCommit `json:"commits,omitempty"`
 	Files        []codeFile   `json:"files,omitempty"`
+	Diff         string       `json:"diff,omitempty"`
 	Contributors []string     `json:"contributors,omitempty"`
 }
 
@@ -523,7 +525,11 @@ func commitFiles(ctx context.Context, team, sha string) ([]codeFile, bool, error
 }
 
 func committedDiff(ctx context.Context, team, from, to string) (string, bool, error) {
-	out, truncated, code, err := runGit(ctx, team, maxCodeDiffBytes,
+	return committedDiffLimited(ctx, team, from, to, maxCodeDiffBytes)
+}
+
+func committedDiffLimited(ctx context.Context, team, from, to string, limit int) (string, bool, error) {
+	out, truncated, code, err := runGit(ctx, team, limit,
 		"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=3", from, to, "--")
 	if err != nil {
 		return "", false, err
@@ -671,6 +677,19 @@ func listCodeBranches(ctx context.Context, team, base, main string) ([]codeBranc
 			Main:    entry.name == "main",
 			Merged:  entry.name == "main" || isAncestor(ctx, team, entry.sha, main),
 			Commits: commits, Files: files, Contributors: branchContributors(commits),
+		}
+		if !branch.Main && !branch.Merged {
+			// Active branches are the live code surface before merge. Keep each
+			// branch diff bounded; root main diff is still the final result.
+			diff, cut, diffErr := committedDiffLimited(ctx, team, base, entry.sha, maxCodeBranchDiffBytes)
+			if diffErr != nil {
+				truncated = true
+			} else {
+				branch.Diff = diff
+				if cut {
+					truncated = true
+				}
+			}
 		}
 		branches = append(branches, branch)
 	}
