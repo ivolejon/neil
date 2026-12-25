@@ -39,7 +39,6 @@ let lastFrame = 0;
 let animation;
 const panels = new Map();
 let deliveryTab = 'reviews';
-let teamTab = 'recruitments';
 let messageTab = 'messages';
 let laneViews = new Map();
 
@@ -986,82 +985,43 @@ function renderDeliveryPanel(reviews, merges, reviewNoEvents, mergeNoEvents, sig
   renderTabEventList(views.get('merges'), merges, mergeNoEvents);
 }
 
-function renderTeamPanel(recruitments, reviewers, recruitNoEvents, reviewerNoEvents, signature) {
+function renderTeamPanel(recruitments, noEvents, signature) {
   let panel = panels.get('team');
   if (!panel) {
-    panel = createTabbedPanel({
-      key: 'team', headingId: 'heading-team', eyebrow: 'TEAM', title: 'Team', ariaLabel: 'Team views',
-      active: teamTab, onSelect: key => { teamTab = key; },
-      tabs: [
-        { key: 'recruitments', label: 'Recruitment', tabId: 'team-tab-recruitments', panelId: 'team-recruitments-panel', counted: true, bodyClass: 'merge-tab-panel' },
-        { key: 'reviewers', label: 'Reviewers', tabId: 'team-tab-reviewers', panelId: 'team-reviewers-panel', counted: true, bodyClass: 'merge-tab-panel' },
-      ],
-    });
+    const section = node('section', 'panel merge-code-panel');
+    section.setAttribute('aria-labelledby', 'heading-team');
+    const head = node('div', 'panel-head');
+    const titleBox = node('div');
+    const heading = node('h3', '');
+    heading.id = 'heading-team';
+    titleBox.append(node('p', 'eyebrow', 'TEAM'), heading);
+    head.append(titleBox);
+    const body = node('div', 'merge-tab-panel');
+    section.append(head, body);
+    $('events').append(section);
+    panel = { signature: null, section, heading, body, list: null };
     panels.set('team', panel);
   }
-  panel.active = teamTab;
-  applyPanelTab(panel);
   if (panel.signature === signature) return;
   panel.signature = signature;
-  const views = new Map(panel.tabs.map(view => [view.key, view]));
-  views.get('recruitments').chip.textContent = String(recruitments.length);
-  views.get('reviewers').chip.textContent = String(reviewers.length);
-  renderTabEventList(views.get('recruitments'), recruitments, recruitNoEvents);
-  renderTabEventList(views.get('reviewers'), reviewers, reviewerNoEvents);
-}
-
-function messageEventEntry(event) {
-  const entry = node('li', 'entry');
-  if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
-  const time = node('time', 'mono', clock(event.time));
-  time.dateTime = event.at;
-  time.title = event.at;
-  entry.append(messageMeta(event, time));
-  if (event.text) entry.append(node('p', 'entry-text', event.text));
-  return entry;
-}
-
-function renderMessagePanel(group, noEvents, signature) {
-  let panel = panels.get('message');
-  if (!panel) {
-    panel = createTabbedPanel({
-      key: 'message', headingId: 'heading-message', eyebrow: '', title: 'Messages', ariaLabel: 'Message views',
-      active: messageTab, onSelect: key => { messageTab = key; },
-      tabs: [
-        { key: 'messages', label: 'Messages', tabId: 'message-tab-messages', panelId: 'message-messages-panel', counted: true, bodyClass: 'merge-tab-panel' },
-        { key: 'diagram', label: 'Diagram', tabId: 'message-tab-diagram', panelId: 'message-diagram-panel', counted: false, bodyClass: 'merge-tab-panel' },
-      ],
-    });
-    panel.note = node('p', 'muted panel-note', 'Sender → recipient. a2a is direct, broadcast is to the team. Ack means explicitly acknowledged with neil msg ack; Delivered means included in the recipient\'s next recorded turn; Pending means not delivered yet at this point.');
-    panels.set('message', panel);
-  }
-  panel.active = messageTab;
-  applyPanelTab(panel);
-  if (panel.signature === signature) return;
-  panel.signature = signature;
-  const views = new Map(panel.tabs.map(view => [view.key, view]));
-  const listView = views.get('messages');
-  const diagramView = views.get('diagram');
-  listView.chip.textContent = String(group.length);
-  if (!group.length) {
+  panel.heading.replaceChildren(document.createTextNode('Recruitment'), node('span', 'chip', String(recruitments.length)));
+  if (!recruitments.length) {
     panel.list = null;
-    listView.body.replaceChildren(panel.note, empty(`${noEvents} for this selection at this point.`));
-    diagramView.body.replaceChildren(empty(`${noEvents} for this selection at this point.`));
+    panel.body.replaceChildren(empty(`${noEvents} for this selection at this point.`));
     return;
   }
   const list = node('ol', 'event-list');
   list.tabIndex = 0;
-  list.setAttribute('aria-labelledby', 'message-tab-messages');
-  for (const event of group) list.append(messageEventEntry(event));
+  list.setAttribute('aria-labelledby', 'heading-team');
+  for (const event of recruitments) list.append(plainEventEntry(event));
   if (panel.list) {
     const scroll = panel.list.scrollTop;
     panel.list.replaceChildren(...list.childNodes);
     panel.list.scrollTop = scroll;
   } else {
-    listView.body.replaceChildren(panel.note, list);
+    panel.body.replaceChildren(list);
     panel.list = list;
   }
-  diagramView.body.replaceChildren(messageZigzag([...group].reverse()));
 }
 
 function renderEvents(events) {
@@ -1084,8 +1044,7 @@ function renderEvents(events) {
       if (!teamRendered) {
         teamRendered = true;
         const recruitments = groups.get('recruit') || [];
-        const reviewers = groups.get('reviewer') || [];
-        renderTeamPanel(recruitments, reviewers, meta.get('recruit')?.noEvents || 'No recruitment activity yet', meta.get('reviewer')?.noEvents || 'No dedicated reviewer activity yet', JSON.stringify([recruitments, reviewers]));
+        renderTeamPanel(recruitments, meta.get('recruit')?.noEvents || 'No recruitment activity yet', JSON.stringify(recruitments));
       }
       continue;
     }
