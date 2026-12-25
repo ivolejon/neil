@@ -23,17 +23,18 @@ import (
 // the run's own bare team repository. It never reads working-tree files,
 // prompts, process output, or anything outside shared/team.git.
 const (
-	maxCodeCommits    = 64
-	maxBranchCommits  = 32
-	maxCodeBranches   = 24
-	maxCodeFiles      = 200
-	maxCommitFiles    = 80
-	maxCodeDiffBytes  = 256 << 10
-	maxCodeLogBytes   = 512 << 10
-	maxCodeRefsBytes  = 128 << 10
-	maxCodePathLen    = 300
-	maxCodeSubjectLen = 200
-	maxCodeAuthorLen  = 80
+	maxCodeCommits         = 64
+	maxBranchCommits       = 32
+	maxCodeBranches        = 24
+	maxCodeFiles           = 200
+	maxCommitFiles         = 80
+	maxCodeDiffBytes       = 256 << 10
+	maxCodeBranchDiffBytes = 64 << 10
+	maxCodeLogBytes        = 512 << 10
+	maxCodeRefsBytes       = 128 << 10
+	maxCodePathLen         = 300
+	maxCodeSubjectLen      = 200
+	maxCodeAuthorLen       = 80
 )
 
 var (
@@ -43,17 +44,19 @@ var (
 )
 
 type codeView struct {
-	Available    bool              `json:"available"`
-	Reason       string            `json:"reason,omitempty"`
-	Base         string            `json:"base,omitempty"`
-	Head         string            `json:"head,omitempty"`
-	Branch       string            `json:"branch,omitempty"`
-	Truncated    bool              `json:"truncated,omitempty"`
-	Diff         string            `json:"diff,omitempty"`
-	Files        []codeFile        `json:"files,omitempty"`
-	Commits      []codeCommit      `json:"commits,omitempty"`
-	Contributors []codeContributor `json:"contributors,omitempty"`
-	Branches     []codeBranch      `json:"branches,omitempty"`
+	Available     bool              `json:"available"`
+	Reason        string            `json:"reason,omitempty"`
+	Base          string            `json:"base,omitempty"`
+	Head          string            `json:"head,omitempty"`
+	Branch        string            `json:"branch,omitempty"`
+	Truncated     bool              `json:"truncated,omitempty"`
+	Diff          string            `json:"diff,omitempty"`
+	Files         []codeFile        `json:"files,omitempty"`
+	Commits       []codeCommit      `json:"commits,omitempty"`
+	Contributors  []codeContributor `json:"contributors,omitempty"`
+	Branches      []codeBranch      `json:"branches,omitempty"`
+	LiveEdits     []codeLiveEdit    `json:"liveEdits,omitempty"`
+	LiveTruncated bool              `json:"liveTruncated,omitempty"`
 }
 
 type codeFile struct {
@@ -86,6 +89,7 @@ type codeBranch struct {
 	Merged       bool         `json:"merged,omitempty"`
 	Commits      []codeCommit `json:"commits,omitempty"`
 	Files        []codeFile   `json:"files,omitempty"`
+	Diff         string       `json:"diff,omitempty"`
 	Contributors []string     `json:"contributors,omitempty"`
 }
 
@@ -155,6 +159,10 @@ func collectCodeView(r runFiles, run runRecord) *codeView {
 		v.Truncated = true
 	}
 	v.Branches = branches
+	v.LiveEdits, v.LiveTruncated = collectLiveEdits(r)
+	if v.LiveTruncated {
+		v.Truncated = true
+	}
 	return v
 }
 
@@ -163,21 +171,36 @@ func collectCodeView(r runFiles, run runRecord) *codeView {
 // Standard output is bounded; a truncated result is reported instead of being
 // allowed to grow without limit.
 func runGit(parent context.Context, dir string, limit int, args ...string) ([]byte, bool, int, error) {
+	return runGitAt(parent, dir, "", limit, args...)
+}
+
+func runGitAt(parent context.Context, gitDir, workTree string, limit int, args ...string) ([]byte, bool, int, error) {
 	if limit <= 0 {
 		limit = 4096
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	gitDir := filepath.Clean(dir)
+	gitDir = filepath.Clean(gitDir)
 	if abs, err := filepath.Abs(gitDir); err == nil {
 		gitDir = abs
 	}
-	cmdArgs := append([]string{
+	cmdArgs := []string{
 		"--no-pager", "--git-dir=" + gitDir,
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-	}, args...)
+	}
+	if workTree != "" {
+		workTree = filepath.Clean(workTree)
+		if abs, err := filepath.Abs(workTree); err == nil {
+			workTree = abs
+		}
+		cmdArgs = append(cmdArgs, "--work-tree="+workTree)
+	}
+	cmdArgs = append(cmdArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
 	cmd.Dir = gitDir
+	if workTree != "" {
+		cmd.Dir = workTree
+	}
 	cmd.Env = append(gitutil.Env(),
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1",
@@ -523,7 +546,11 @@ func commitFiles(ctx context.Context, team, sha string) ([]codeFile, bool, error
 }
 
 func committedDiff(ctx context.Context, team, from, to string) (string, bool, error) {
-	out, truncated, code, err := runGit(ctx, team, maxCodeDiffBytes,
+	return committedDiffLimited(ctx, team, from, to, maxCodeDiffBytes)
+}
+
+func committedDiffLimited(ctx context.Context, team, from, to string, limit int) (string, bool, error) {
+	out, truncated, code, err := runGit(ctx, team, limit,
 		"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=3", from, to, "--")
 	if err != nil {
 		return "", false, err
@@ -671,6 +698,19 @@ func listCodeBranches(ctx context.Context, team, base, main string) ([]codeBranc
 			Main:    entry.name == "main",
 			Merged:  entry.name == "main" || isAncestor(ctx, team, entry.sha, main),
 			Commits: commits, Files: files, Contributors: branchContributors(commits),
+		}
+		if !branch.Main && !branch.Merged {
+			// Active branches are the live code surface before merge. Keep each
+			// branch diff bounded; root main diff is still the final result.
+			diff, cut, diffErr := committedDiffLimited(ctx, team, base, entry.sha, maxCodeBranchDiffBytes)
+			if diffErr != nil {
+				truncated = true
+			} else {
+				branch.Diff = diff
+				if cut {
+					truncated = true
+				}
+			}
 		}
 		branches = append(branches, branch)
 	}

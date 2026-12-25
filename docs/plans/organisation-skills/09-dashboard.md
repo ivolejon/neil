@@ -81,3 +81,18 @@ När flaggan är av: `code` utelämnas helt. När flaggan är på finns `code` a
 - Begränsningar: diff 256 KiB, 64 toppnivå-commits, 32 commits per branch, 24 branches, 200 filer och 80 filer per commit; överskridande sätter `truncated: true`. Branchdetaljer beräknas för base..tip och kan därför vara tomma för en branch som pekar på base.
 - Endast committeda objekt läses; working tree, staged/uncommitted filer, prompts, stdout/stderr, artefakter och symlinks serveras aldrig. `--show-code` exponerar committed difftext men inga godtyckliga filer och inga skrivoperationer.
 - Testtäckning i repot: Go-tester för snapshot/API, flagg-off/no-leak, symlink-/path-säkerhet, CLI-parsing och runtime-events, samt Node-replaytester för replayavskärning, contributors, DOM-säker rendering och flagg-off. Chrome smoke (flagg off = dold/ingen läcka, flagg on = renderas) är verifierad men är inte ett automatiserat test i repot; manuell smoke kan göras med `./neil dashboard --show-code <run-directory>`.
+
+
+## Live code/Git-flik
+
+Opt-in `--show-code` visas nu som en **Code & Git**-flik bredvid **Merges** i **Git & code**-panelen. Fliken uppdateras live med committade brancher, commits, filer, contributors samt bounded diffar för aktiva brancher och main; utan flaggan visas bara en opt-in-hint och ingen `code`-projektion.
+
+
+## Live file changes
+
+Med `--show-code` visas nu även en samlad **Live file changes**-logg i **Code & Git**-fliken: uncommitted filer från validerade `agents/agent-N/checkout` (spårade diffar och untracked filer), sorterade nyast först med fil, status, `+/-`, tid och bounded diff. Ingen per-agent-gruppering görs. Loggen uppdateras vid varje snapshot-poll medan agenterna skriver och filtreras av replaytiden; symlänkar, prompts, stdout/stderr och filer utanför agent-checkouts läses aldrig. Utan `--show-code` exponeras fortfarande ingen `code`-projektion.
+
+
+## Paneldelning i Coordination
+
+Coordination & repository visar **Context** (board notes/claims), **Messages**, **Delivery** med flikarna **Reviews**, **Merges** och **Code & Git**, samt **Team** med flikarna **Recruitment** och **Reviewers**. Skill/hook- och watchdog-paneler visas fortsatt bara när sådana events finns.

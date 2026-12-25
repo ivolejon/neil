@@ -44,7 +44,7 @@
         <input type="range" id="scrub" min="0" max="0" value="0">
         <div class="scrub-ends mono" aria-hidden="true"><span id="start-time"></span><span id="end-time"></span></div>
         <div class="toolbar">
-          <div class="field"><label for="speed">Playback speed</label><select id="speed"><option value="1">1×</option><option value="10" selected>10×</option><option value="60">60×</option><option value="300">300×</option></select></div>
+          <div class="field"><label for="speed">Playback speed</label><select id="speed"><option value="1">1×</option><option value="3">3×</option><option value="5">5×</option><option value="10" selected>10×</option><option value="60">60×</option><option value="300">300×</option></select></div>
           <div class="field"><label for="focus" id="focus-label">Focus agent</label><select id="focus"><option value="">All agents</option></select></div>
         </div>
       </section>
@@ -90,18 +90,6 @@
         <div id="lanes"></div>
       </section>
 
-      <section class="panel test-results" aria-labelledby="test-results-title">
-        <div class="panel-head">
-          <div>
-            <p class="eyebrow">03 / SPECIALIST TESTS</p>
-            <h2 id="test-results-title">Test results</h2>
-          </div>
-          <span class="chip" id="test-results-status" data-state="unknown">No results yet</span>
-        </div>
-        <p class="muted hint">Read-only bounded results from shared/test-results.jsonl, cut off at the selected time. Artifact contents stay in the specialist's own directory.</p>
-        <ul class="test-results-list" id="test-results"></ul>
-      </section>
-
       <section aria-labelledby="coord-title" class="coordination">
         <div class="section-head">
           <p class="eyebrow">05 / RECORDED ACTIVITY</p>
@@ -111,7 +99,6 @@
         <div class="event-grid" id="events"></div>
       </section>
 
-      <section class="panel code-panel" id="code-panel" aria-labelledby="code-title" hidden></section>
     </div>
     <footer>Read-only view of local Neil records. Board entries, messages, and recruitment tasks may contain sensitive text. Code and Git details appear only when the dashboard is started with --show-code.</footer>
   </main>
