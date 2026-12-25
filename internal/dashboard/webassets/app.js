@@ -46,7 +46,7 @@ eventToast.setAttribute('role', 'status');
 eventToast.setAttribute('aria-live', 'polite');
 eventToast.setAttribute('aria-atomic', 'true');
 let activityTab = 'turns';
-let deliveryTab = 'reviews';
+let deliveryTab = 'code';
 let messageTab = 'messages';
 let laneViews = new Map();
 
@@ -1061,9 +1061,9 @@ function renderDeliveryPanel(reviews, merges, reviewNoEvents, mergeNoEvents, sig
       key: 'delivery', headingId: 'heading-delivery', eyebrow: 'DELIVERY', ariaLabel: 'Delivery views',
       active: deliveryTab, onSelect: key => { deliveryTab = key; },
       tabs: [
+        { key: 'code', label: 'Code & Git', tabId: 'delivery-tab-code', panelId: 'code-panel', counted: false, bodyClass: 'code-tab-panel' },
         { key: 'reviews', label: 'Reviews', tabId: 'delivery-tab-reviews', panelId: 'delivery-reviews-panel', counted: true, bodyClass: 'merge-tab-panel' },
         { key: 'merges', label: 'Merges', tabId: 'delivery-tab-merges', panelId: 'delivery-merges-panel', counted: true, bodyClass: 'merge-tab-panel' },
-        { key: 'code', label: 'Code & Git', tabId: 'delivery-tab-code', panelId: 'code-panel', counted: false, bodyClass: 'code-tab-panel' },
       ],
     });
     panels.set('delivery', panel);
