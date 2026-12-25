@@ -61,6 +61,7 @@ Peer review and merge:
   neil review approve <id> [--note <text>]
   neil review changes <id> --note <text>
   neil merge <branch>
+  neil finish <branch> [--idea <text>]
 
 Specialist test reporting:
   neil test report --suite <name> --status <passed|failed|error|skipped> [--summary <text>] [--artifact <path>]
@@ -233,9 +234,124 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 			return "", errors.New("merge requires <branch>")
 		}
 		return integration.Merge(w.runDir, w.cwd, w.slot, w.account, pos[0], config.PeerReview == nil || *config.PeerReview, config.Checks)
+	case "finish":
+		return w.finish(args, config)
 	default:
 		return "", fmt.Errorf("unknown command: %s", command)
 	}
+}
+
+// finish performs the safe end-of-review path in one call. Merge still
+// enforces the current head's peer approval and configured checks; only after
+// that succeeds does it publish a factual patch summary, close the agent's
+// claimed work items and retire the identity.
+func (w session) finish(args []string, config runConfig) (string, error) {
+	if err := w.assertActive(); err != nil {
+		return "", err
+	}
+	if err := w.assertMayModify(); err != nil {
+		return "", err
+	}
+	pos, flags, err := parseOptions(args, "idea")
+	if err != nil {
+		return "", err
+	}
+	if len(pos) != 1 {
+		return "", errors.New("finish requires <branch> [--idea <text>]")
+	}
+	branch := pos[0]
+	peerReview := config.PeerReview == nil || *config.PeerReview
+	result, err := integration.MergeWithResult(w.runDir, w.cwd, w.slot, w.account, branch, peerReview, config.Checks)
+	if err != nil {
+		return "", err
+	}
+	idea := strings.TrimSpace(flags["idea"])
+	if idea == "" {
+		idea = "Finished " + branch
+	}
+	delegation := w.latestOpenDelegation()
+	note, err := store.AppendNote(w.runDir, store.Note{
+		Type: "PATCH_SUMMARY", Text: patchSummaryText(result.Files, idea, config.Checks),
+		Slot: w.slot, Account: w.account, DelegationID: delegation,
+	})
+	if err != nil {
+		return "", fmt.Errorf("merged %s, but recording the patch summary failed: %w", branch, err)
+	}
+	var completed []string
+	items, workErr := store.ReadWorkItems(w.runDir)
+	if workErr == nil {
+		for _, item := range items {
+			if item.Status != store.WorkItemClaimed || item.Owner != w.account {
+				continue
+			}
+			if _, err := store.CompleteWorkItem(w.runDir, store.AgentActor(w.account), item.ID); err != nil {
+				workErr = errors.Join(workErr, fmt.Errorf("complete work item %s: %w", item.ID, err))
+				continue
+			}
+			completed = append(completed, item.ID)
+		}
+	}
+	_, _, retireErr := store.RetireIdentity(w.runDir, w.slot, w.account, "Finished "+branch)
+	if retireErr != nil {
+		return "", errors.Join(fmt.Errorf("merged %s and recorded %s, but retirement failed: %w", branch, note.Label, retireErr), workErr)
+	}
+	var lines []string
+	lines = append(lines, result.Summary)
+	lines = append(lines, fmt.Sprintf("patch summary %s; retired %s", note.Label, w.account))
+	if len(completed) > 0 {
+		lines = append(lines, "completed work items: "+strings.Join(completed, ", "))
+	}
+	if workErr != nil {
+		lines = append(lines, "work item warnings: "+workErr.Error())
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// latestOpenDelegation keeps a finished agent's patch summary attached to its
+// latest open claim so the claim folds instead of lingering until its TTL.
+func (w session) latestOpenDelegation() string {
+	entries, err := store.ReadJSONL[store.Note](store.RunPaths(w.runDir).Board)
+	if err != nil {
+		return ""
+	}
+	claims := store.OpenClaims(entries, time.Now())
+	for i := len(claims) - 1; i >= 0; i-- {
+		if claims[i].Account == w.account && claims[i].DelegationID != "" {
+			return claims[i].DelegationID
+		}
+	}
+	return ""
+}
+
+// patchSummaryText fits a factual patch summary into the bounded board gist
+// without ever leaving a required field empty or over the 300-character cap.
+func patchSummaryText(files []string, idea, checks string) string {
+	fileText := "(none)"
+	if len(files) > 0 {
+		fileText = strings.Join(files, ",")
+	}
+	evidence := "merged without configured checks"
+	if checks = strings.TrimSpace(checks); checks != "" {
+		evidence = "checks passed: " + checks
+	}
+	clip := func(value string, limit int) string {
+		runes := []rune(strings.TrimSpace(value))
+		if len(runes) <= limit {
+			return string(runes)
+		}
+		if limit <= 1 {
+			return string(runes[:limit])
+		}
+		return string(runes[:limit-1]) + "…"
+	}
+	// Leave room for the field names and separators inside the 300-rune cap.
+	for _, limits := range [][3]int{{130, 90, 40}, {90, 70, 30}, {50, 40, 20}} {
+		text := fmt.Sprintf("files=%s | idea=%s | evidence=%s", clip(fileText, limits[0]), clip(idea, limits[1]), clip(evidence, limits[2]))
+		if len([]rune(text)) <= 300 {
+			return text
+		}
+	}
+	return clip(fmt.Sprintf("files=%s | idea=%s | evidence=merged", clip(fileText, 50), clip(idea, 40)), 300)
 }
 
 func loadRunConfig(dir string) (runConfig, error) {

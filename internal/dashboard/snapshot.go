@@ -30,6 +30,19 @@ type runRecord struct {
 	PullRequestURL string         `json:"pullRequestUrl,omitempty"`
 	StartedAt      time.Time      `json:"startedAt"`
 	FinishedAt     *time.Time     `json:"finishedAt,omitempty"`
+	Phases         *phaseSummary  `json:"phases,omitempty"`
+}
+
+type phaseSummary struct {
+	QueueMs      int64 `json:"queueMs"`
+	AdapterMs    int64 `json:"adapterMs"`
+	ModelMs      int64 `json:"modelMs"`
+	ToolMs       int64 `json:"toolMs"`
+	CheckMs      int64 `json:"checkMs"`
+	ReviewWaitMs int64 `json:"reviewWaitMs"`
+	MergeMs      int64 `json:"mergeMs"`
+	ModelRounds  int   `json:"modelRounds"`
+	ToolCalls    int   `json:"toolCalls"`
 }
 
 type snapshot struct {

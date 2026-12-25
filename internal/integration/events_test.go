@@ -36,21 +36,13 @@ func eventsOfType(events []store.Event, typ string) []store.Event {
 	return matched
 }
 
-func eventMap(t *testing.T, event store.Event) map[string]string {
+func eventMap(t *testing.T, event store.Event) map[string]any {
 	t.Helper()
 	var raw map[string]any
 	if err := json.Unmarshal(event.Payload, &raw); err != nil {
 		t.Fatalf("payload %s: %v", event.Payload, err)
 	}
-	out := make(map[string]string, len(raw))
-	for key, value := range raw {
-		text, ok := value.(string)
-		if !ok {
-			t.Fatalf("payload field %s is not a string: %T", key, value)
-		}
-		out[key] = text
-	}
-	return out
+	return raw
 }
 
 func TestReviewAndMergeEmitAgentEventsWithBoundedPayloads(t *testing.T) {
@@ -99,8 +91,14 @@ func TestReviewAndMergeEmitAgentEventsWithBoundedPayloads(t *testing.T) {
 		t.Fatalf("merge.completed = %+v", merged)
 	}
 	mergePayload := eventMap(t, merged[0])
-	if len(mergePayload) != 3 || mergePayload["branch"] != branch || mergePayload["commit"] != mergedCommit || mergePayload["reviewId"] != "R1" {
+	if len(mergePayload) != 5 || mergePayload["branch"] != branch || mergePayload["commit"] != mergedCommit || mergePayload["reviewId"] != "R1" {
 		t.Errorf("unexpected merge.completed payload: %v", mergePayload)
+	}
+	if _, ok := mergePayload["durationMs"].(float64); !ok {
+		t.Errorf("merge.completed missing durationMs: %v", mergePayload)
+	}
+	if _, ok := mergePayload["checkMs"].(float64); !ok {
+		t.Errorf("merge.completed missing checkMs: %v", mergePayload)
 	}
 	if mergePayload["commit"] != head {
 		t.Errorf("merge commit = %q, want branch head %q", mergePayload["commit"], head)

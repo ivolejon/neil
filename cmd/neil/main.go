@@ -20,7 +20,7 @@ import (
 
 func isAgentCommand(name string) bool {
 	switch name {
-	case "board", "msg", "claim", "recruit", "retire", "review", "merge":
+	case "board", "msg", "claim", "recruit", "retire", "review", "merge", "finish":
 		return true
 	}
 	return false

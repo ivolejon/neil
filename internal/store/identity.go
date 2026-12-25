@@ -124,14 +124,9 @@ func OnboardAgentWithOptions(dir, id string, opts OnboardOptions) error {
 		if err := AppendJSONL(RunPaths(dir).Identities, identity); err != nil {
 			return err
 		}
-		// A dedicated reviewer's onboarding is informational: ordinary idle
-		// agents wake from the review decision, not from seeing a reviewer
-		// appear. Waking them on onboarding burns a turn before the review exists.
-		note := Note{Type: "ONBOARD", Slot: id, Account: id, Text: id + " is onboard."}
-		if opts.ReviewOnly {
-			note.WakeTarget = NoBoardWake
-		}
-		_, err = AppendNote(dir, note)
+		// Onboarding is informational. Idle agents see it in their next turn
+		// instead of burning a turn just because another agent appeared.
+		_, err = AppendNote(dir, Note{Type: "ONBOARD", Slot: id, Account: id, Text: id + " is onboard.", WakeTarget: NoBoardWake})
 		return err
 	})
 }
@@ -143,7 +138,7 @@ func OnboardGeneration(dir, slot string, generation int) (string, error) {
 		if err := AppendJSONL(RunPaths(dir).Identities, id); err != nil {
 			return err
 		}
-		_, err := AppendNote(dir, Note{Type: "ONBOARD", Slot: slot, Account: account, Text: account + " is onboard."})
+		_, err := AppendNote(dir, Note{Type: "ONBOARD", Slot: slot, Account: account, Text: account + " is onboard.", WakeTarget: NoBoardWake})
 		return err
 	}); err != nil {
 		return "", err
@@ -175,7 +170,7 @@ func RetireIdentity(dir, slot, account, reason string) (bool, Note, error) {
 		if err := AppendJSONL(RunPaths(dir).Identities, current); err != nil {
 			return err
 		}
-		note, err = AppendNote(dir, Note{Type: "RETIRE", Slot: slot, Account: account, Text: account + " is retiring.", Detail: reason})
+		note, err = AppendNote(dir, Note{Type: "RETIRE", Slot: slot, Account: account, Text: account + " is retiring.", Detail: reason, WakeTarget: NoBoardWake})
 		if err != nil {
 			return err
 		}

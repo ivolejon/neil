@@ -52,6 +52,7 @@ case "$NEIL_AGENT" in
     wait_for_file a-done-t1
     neil recruit "Hold a long peer turn"
     wait_for_file agent-3-started
+    neil msg send agent-1 "wake for early check"
     wait_for_file a-early-done
     make_branch agent-2/work agent-2.txt
     neil review request agent-2/work --note "please review mid-round"

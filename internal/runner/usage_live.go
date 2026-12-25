@@ -16,6 +16,11 @@ const piUsagePollInterval = 50 * time.Millisecond
 type piUsageResult struct {
 	reported bool
 	err      error
+
+	modelMs     int64
+	toolMs      int64
+	modelRounds int
+	toolCalls   int
 }
 
 // followPiUsage tails the real stdout file without putting a pipe between Pi
@@ -26,7 +31,19 @@ func followPiUsage(path string, meta UsageMeta, publish func(store.UsageRecord) 
 	done := make(chan piUsageResult, 1)
 	go func() {
 		var state piUsageResult
-		defer func() { done <- state }()
+		lastAt := time.Now()
+		toolStart := lastAt
+		activeTools := 0
+		defer func() {
+			if state.err == nil {
+				if activeTools == 0 {
+					state.modelMs += time.Since(lastAt).Milliseconds()
+				} else {
+					state.toolMs += time.Since(toolStart).Milliseconds()
+				}
+			}
+			done <- state
+		}()
 		var file *os.File
 		defer func() {
 			if file != nil {
@@ -61,7 +78,30 @@ func followPiUsage(path string, meta UsageMeta, publish func(store.UsageRecord) 
 					return nil
 				}
 				partial = nil
-				if usage, ok := parser.parseLine(line, meta); ok {
+				usage, ok, info := parser.parseLineWithInfo(line, meta)
+				now := time.Now()
+				switch info.kind {
+				case "message_end":
+					if info.role == "assistant" {
+						state.modelRounds++
+					}
+				case "tool_execution_start":
+					if activeTools == 0 {
+						state.modelMs += now.Sub(lastAt).Milliseconds()
+						toolStart = now
+					}
+					activeTools++
+					state.toolCalls++
+				case "tool_execution_end":
+					if activeTools > 0 {
+						activeTools--
+						if activeTools == 0 {
+							state.toolMs += now.Sub(toolStart).Milliseconds()
+							lastAt = now
+						}
+					}
+				}
+				if ok {
 					if err := publish(usage); err != nil {
 						return err
 					}

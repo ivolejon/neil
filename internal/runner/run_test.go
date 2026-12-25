@@ -205,6 +205,17 @@ type metrics struct {
 	Error          string
 	StartedAt      time.Time
 	FinishedAt     time.Time
+	Phases         *struct {
+		QueueMs      int64
+		AdapterMs    int64
+		ModelMs      int64
+		ToolMs       int64
+		CheckMs      int64
+		ReviewWaitMs int64
+		MergeMs      int64
+		ModelRounds  int
+		ToolCalls    int
+	}
 }
 
 func readMetrics(t *testing.T, dir string) metrics {
@@ -477,8 +488,12 @@ case "$NEIL_AGENT" in
         wait_for agent-4-started
         neil msg send agent-4 "Please try to recruit while peers are idle"
       fi
-    elif [ ! -e "$NEIL_RUN/turns/agent-1/t2/turn.json" ]; then
+    elif [ ! -e "$NEIL_RUN/agent-1-t1-done" ]; then
+      touch "$NEIL_RUN/agent-1-t1-done"
       neil recruit "Check the first change"
+      wait_for agent-3-started
+      neil msg send agent-2 "please take over the review and retire"
+      neil msg send agent-3 "observe retirement"
     fi
     ;;
   agent-2)
@@ -492,6 +507,7 @@ case "$NEIL_AGENT" in
     ;;
   agent-3)
     if [ ! -e "$NEIL_RUN/turns/agent-3/t2/turn.json" ]; then
+      touch "$NEIL_RUN/agent-3-started"
       wait_for agent-2-retired
       test ! -e "$NEIL_RUN/agents/agent-4"
       touch "$NEIL_RUN/agent-3-saw-retirement"
@@ -502,11 +518,12 @@ case "$NEIL_AGENT" in
       neil recruit "This request exceeds the cap"
     else
       touch "$NEIL_RUN/agent-4-started"
+      neil msg send agent-1 "agent-4 started"
       if neil msg send agent-2 "already retired" > "$NEIL_RUN/retired-msg" 2>&1; then exit 13; fi
     fi
     ;;
   *) exit 12 ;;
-esac`, map[string]any{"maxAgents": 3, "review": map[string]any{"wakeIdle": false}})
+esac`, map[string]any{"maxAgents": 3})
 	if err != nil {
 		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
@@ -923,11 +940,81 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 		"a small edit or test in several files is still one quick pass for one agent",
 		"do not recruit for it",
 		"On approval, merge and finish promptly",
-		"When woken by an approval, merge and finish promptly",
-		"when those IDs are already known",
+		"neil finish <branch>",
 		"smallest verification",
 		"Stop when done",
 	)
+}
+
+func TestFinishCommandMergesApprovedBranchWithSummaryAndRetirement(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    if [ ! -e "$NEIL_RUN/requested" ]; then
+      neil work add "Update greeting" --files greeting.txt > /dev/null
+      neil work claim W1 > /dev/null
+      neil claim "update greeting" --delegation greeting-work > /dev/null
+      make_branch agent-1/work agent-1.txt
+      if neil finish agent-1/work --idea "Early finish" > "$NEIL_RUN/premature-finish" 2>&1; then exit 10; fi
+      neil review request agent-1/work --note "ready for finish"
+      touch "$NEIL_RUN/requested"
+    else
+      neil finish agent-1/work --idea "Add reviewed greeting file" > "$NEIL_RUN/finish-output"
+    fi
+    ;;
+  agent-2)
+    wait_for requested
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "reviewed before finish"
+    touch "$NEIL_RUN/approved"
+    neil retire --reason "review complete"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "checks": `test -f agent-1.txt`,
+		"output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "premature-finish"), "review request")
+	contains(t, read(t, dir, "finish-output"), "merged agent-1/work", "patch summary", "retired agent-1", "completed work items: W1")
+	items, err := store.ReadWorkItems(dir)
+	if err != nil || len(items) != 1 || items[0].Status != store.WorkItemDone {
+		t.Fatalf("work items after finish = %+v, %v", items, err)
+	}
+	notes, err := store.ReadJSONL[store.Note](store.RunPaths(dir).Board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSummary := false
+	for _, note := range notes {
+		if note.Type == "PATCH_SUMMARY" {
+			foundSummary = true
+			contains(t, note.Text, "files=agent-1.txt", "idea=Add reviewed greeting file", "evidence=checks passed")
+			if note.DelegationID != "greeting-work" {
+				t.Errorf("patch summary delegation = %q, want greeting-work", note.DelegationID)
+			}
+		}
+	}
+	if !foundSummary {
+		t.Fatal("finish did not record a patch summary")
+	}
+	identity, err := store.GetIdentity(dir, "agent-1")
+	if err != nil || identity == nil || identity.Status != "retired" {
+		t.Fatalf("agent-1 identity after finish = %+v, %v", identity, err)
+	}
+	m := readMetrics(t, dir)
+	if m.Status != "completed" || m.TurnsByAgent["agent-1"] != 2 || m.Main == f.base {
+		t.Fatalf("unexpected metrics after finish: %+v", m)
+	}
+	if m.Phases == nil || m.Phases.CheckMs <= 0 || m.Phases.AdapterMs <= 0 || m.Phases.ReviewWaitMs <= 0 {
+		t.Fatalf("missing phase timings: %+v", m.Phases)
+	}
+	f.sourceUntouched()
 }
 
 func TestRecruitedAgentIsToldToOwnItsClaim(t *testing.T) {
@@ -993,7 +1080,7 @@ esac`, map[string]any{"maxAgents": 2})
 		t.Fatalf("unexpected acks: %+v, %v", acks, err)
 	}
 	contains(t, read(t, dir, "ack-reply"), "acknowledged M1")
-	contains(t, read(t, dir, "turns/agent-2/t2/prompt.md"), "[M1 agent-1 -> agent-2] check the greeting", "neil msg ack <id>", "## Continuing your work", "Do not re-read unchanged files, repeat a check that already passed", "If the new message is a review approval", "merge and finish promptly")
+	contains(t, read(t, dir, "turns/agent-2/t2/prompt.md"), "[M1 agent-1 -> agent-2] check the greeting", "neil msg ack <id>", "## Continuing your work", "Do not re-read unchanged files, repeat a check that already passed", "If the new message is a review approval", "neil finish <branch>")
 }
 
 func TestRecruitmentStartsWhilePeerTurnIsStillRunning(t *testing.T) {

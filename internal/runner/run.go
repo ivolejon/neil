@@ -59,6 +59,7 @@ type runRecord struct {
 	SkillTurnsByAgent map[string]int      `json:"skillTurnsByAgent,omitempty"`
 	StopReason        string              `json:"stopReason,omitempty"`
 	Usage             *store.UsageSummary `json:"usage,omitempty"`
+	Phases            *phaseSummary       `json:"phases,omitempty"`
 	Budget            *budgetRunSummary   `json:"budget,omitempty"`
 	Error             string              `json:"error,omitempty"`
 	FinishedAt        string              `json:"finishedAt,omitempty"`
@@ -67,6 +68,21 @@ type runRecord struct {
 	// the run starts. Pull request publication must not derive it from the
 	// branch checked out at finish time, which may have changed during the run.
 	baseBranch string
+}
+
+// phaseSummary aggregates measured queue, adapter, check, review and merge
+// phases for logs and the dashboard. Model/tool split comes from Pi JSON
+// execution events; other adapters report adapter time only.
+type phaseSummary struct {
+	QueueMs      int64 `json:"queueMs"`
+	AdapterMs    int64 `json:"adapterMs"`
+	ModelMs      int64 `json:"modelMs"`
+	ToolMs       int64 `json:"toolMs"`
+	CheckMs      int64 `json:"checkMs"`
+	ReviewWaitMs int64 `json:"reviewWaitMs"`
+	MergeMs      int64 `json:"mergeMs"`
+	ModelRounds  int   `json:"modelRounds"`
+	ToolCalls    int   `json:"toolCalls"`
 }
 
 type budgetRunSummary struct {
@@ -206,7 +222,7 @@ func mainHead(ctx context.Context, team string) (string, error) {
 	return strings.TrimSpace(head), err
 }
 
-func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, gate *wakeGate, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
+func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, queuedAt time.Time, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, gate *wakeGate, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
 	snapshot, err := store.SnapshotForSlot(dir, id, id, turn == 1)
 	if err != nil {
 		return false, err
@@ -234,15 +250,21 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	startedAt := time.Now()
 	turnFile := filepath.Join(turnDir, "turn.json")
 	record := struct {
-		Slot       string  `json:"slot"`
-		Account    string  `json:"account"`
-		Turn       int     `json:"turn"`
-		Status     string  `json:"status"`
-		Error      *string `json:"error"`
-		StartedAt  string  `json:"startedAt"`
-		DurationMs int64   `json:"durationMs"`
-		MainHead   string  `json:"mainHead"`
-	}{Slot: id, Account: id, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), MainHead: head}
+		Slot        string  `json:"slot"`
+		Account     string  `json:"account"`
+		Turn        int     `json:"turn"`
+		Status      string  `json:"status"`
+		Error       *string `json:"error"`
+		StartedAt   string  `json:"startedAt"`
+		DurationMs  int64   `json:"durationMs"`
+		QueueMs     int64   `json:"queueMs"`
+		AdapterMs   int64   `json:"adapterMs,omitempty"`
+		ModelMs     int64   `json:"modelMs,omitempty"`
+		ToolMs      int64   `json:"toolMs,omitempty"`
+		ModelRounds int     `json:"modelRounds,omitempty"`
+		ToolCalls   int     `json:"toolCalls,omitempty"`
+		MainHead    string  `json:"mainHead"`
+	}{Slot: id, Account: id, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), QueueMs: startedAt.Sub(queuedAt).Milliseconds(), MainHead: head}
 	if err := writeJSON(turnFile, record); err != nil {
 		return false, err
 	}
@@ -285,6 +307,7 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	}
 	var failure error
 	var live piUsageResult
+	var adapterElapsed time.Duration
 	for attempt := 1; ; attempt++ {
 		if attempt > 1 && gate != nil {
 			if waitErr := gate.wait(turnCtx); waitErr != nil {
@@ -297,11 +320,17 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 			// Use the observation time for live events, not the turn's start time.
 			stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
 		}
+		attemptStarted := time.Now()
 		attemptFailure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
+		adapterElapsed += time.Since(attemptStarted)
 		var attemptLive piUsageResult
 		if stopFollowing != nil {
 			attemptLive = stopFollowing()
 		}
+		live.modelMs += attemptLive.modelMs
+		live.toolMs += attemptLive.toolMs
+		live.modelRounds += attemptLive.modelRounds
+		live.toolCalls += attemptLive.toolCalls
 		if attemptLive.reported {
 			live.reported = true
 		}
@@ -357,6 +386,9 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 			usageErr = errors.Join(usageErr, err)
 		}
 	}
+	record.AdapterMs = adapterElapsed.Milliseconds()
+	record.ModelMs, record.ToolMs = live.modelMs, live.toolMs
+	record.ModelRounds, record.ToolCalls = live.modelRounds, live.toolCalls
 	record.Status, record.DurationMs = "completed", time.Since(startedAt).Milliseconds()
 	if failure != nil && (errors.Is(failure, errTurnStopped) || errors.Is(context.Cause(turnCtx), errTurnStopped)) {
 		// A stop_turn action ended this turn early. It is a graceful stop,
@@ -367,7 +399,17 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 		message := failure.Error()
 		record.Status, record.Error = "failed", &message
 	}
-	eventErr := emit("turn.finished", map[string]any{"turn": turn, "status": record.Status, "durationMs": record.DurationMs})
+	eventPayload := map[string]any{
+		"turn": turn, "status": record.Status, "durationMs": record.DurationMs,
+		"queueMs": record.QueueMs, "adapterMs": record.AdapterMs,
+	}
+	if record.ModelRounds > 0 || record.ToolCalls > 0 {
+		eventPayload["modelMs"] = record.ModelMs
+		eventPayload["toolMs"] = record.ToolMs
+		eventPayload["modelRounds"] = record.ModelRounds
+		eventPayload["toolCalls"] = record.ToolCalls
+	}
+	eventErr := emit("turn.finished", eventPayload)
 	return true, errors.Join(failure, usageErr, eventErr, writeJSON(turnFile, record))
 }
 
@@ -755,6 +797,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 	recruitPoll := false
 
 	startTurn := func(agent *agentState, notice *reviewAssignment) {
+		queuedAt := time.Now()
 		agent.running = true
 		agent.notice = notice
 		running++
@@ -790,7 +833,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				}
 			}
 			if err == nil {
-				executed, err = executeTurn(ctx, p, c, id, cwd, turn, request, review, notice, dir, team, bin, task, gate, r.turns, r.budget)
+				executed, err = executeTurn(ctx, p, c, id, cwd, turn, queuedAt, request, review, notice, dir, team, bin, task, gate, r.turns, r.budget)
 			}
 			outcomes <- turnOutcome{agent: agent, turn: turn, executed: executed, err: err}
 		}()
@@ -1341,6 +1384,7 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 	if runErr != nil {
 		record.Status, record.Error = "failed", runErr.Error()
 	}
+	record.Phases = collectPhases(dir)
 	record.FinishedAt = time.Now().UTC().Format(dateFormat)
 	metadataErr := writeMetadata(runFile, record)
 	if metadataErr != nil {
@@ -1354,6 +1398,12 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 		}
 	}
 	p.log("Main: %s\nAgents: %d total used (concurrent limit: %d)\nTurns: %d\n", record.Main, record.AgentsUsed, record.MaxAgents, record.Turns)
+	if record.Phases != nil {
+		p.log("Phases: queue=%.2fs adapter=%.2fs model=%.2fs tools=%.2fs check=%.2fs reviewWait=%.2fs merge=%.2fs rounds=%d toolCalls=%d\n",
+			float64(record.Phases.QueueMs)/1000, float64(record.Phases.AdapterMs)/1000, float64(record.Phases.ModelMs)/1000,
+			float64(record.Phases.ToolMs)/1000, float64(record.Phases.CheckMs)/1000, float64(record.Phases.ReviewWaitMs)/1000,
+			float64(record.Phases.MergeMs)/1000, record.Phases.ModelRounds, record.Phases.ToolCalls)
+	}
 	if metadataErr == nil && record.ResultBranch != "" {
 		p.log("Branch: %s\n", record.ResultBranch)
 	}
@@ -1373,6 +1423,72 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 		p.log("Dashboard:\n  neil dashboard %s\n", shellQuote(dir))
 	}
 	return errors.Join(runErr, metadataErr)
+}
+
+// collectPhases derives durable phase totals from turn records and the event
+// log. Missing or legacy records simply contribute zero.
+func collectPhases(dir string) *phaseSummary {
+	phases := &phaseSummary{}
+	turnFiles, _ := filepath.Glob(filepath.Join(dir, "turns", "*", "*", "turn.json"))
+	for _, path := range turnFiles {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var turn struct {
+			QueueMs     int64 `json:"queueMs"`
+			AdapterMs   int64 `json:"adapterMs"`
+			ModelMs     int64 `json:"modelMs"`
+			ToolMs      int64 `json:"toolMs"`
+			ModelRounds int   `json:"modelRounds"`
+			ToolCalls   int   `json:"toolCalls"`
+		}
+		if json.Unmarshal(data, &turn) != nil {
+			continue
+		}
+		phases.QueueMs += turn.QueueMs
+		phases.AdapterMs += turn.AdapterMs
+		phases.ModelMs += turn.ModelMs
+		phases.ToolMs += turn.ToolMs
+		phases.ModelRounds += turn.ModelRounds
+		phases.ToolCalls += turn.ToolCalls
+	}
+	events, err := store.ReadEvents(dir)
+	if err != nil {
+		return phases
+	}
+	requested := map[string]time.Time{}
+	decided := map[string]bool{}
+	for _, event := range events {
+		at, _ := time.Parse(time.RFC3339Nano, event.At)
+		var payload map[string]any
+		_ = json.Unmarshal(event.Payload, &payload)
+		stringField := func(key string) string {
+			value, _ := payload[key].(string)
+			return value
+		}
+		numberField := func(key string) int64 {
+			value, _ := payload[key].(float64)
+			return int64(value)
+		}
+		switch event.Type {
+		case "review.requested":
+			if id := stringField("reviewId"); id != "" && !at.IsZero() {
+				requested[id] = at
+			}
+		case "review.responded":
+			if id := stringField("reviewId"); id != "" && !decided[id] {
+				if start, ok := requested[id]; ok && !at.IsZero() && !at.Before(start) {
+					phases.ReviewWaitMs += at.Sub(start).Milliseconds()
+					decided[id] = true
+				}
+			}
+		case "merge.completed":
+			phases.CheckMs += numberField("checkMs")
+			phases.MergeMs += numberField("durationMs")
+		}
+	}
+	return phases
 }
 
 func shellQuote(value string) string {
