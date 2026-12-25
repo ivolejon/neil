@@ -96,3 +96,6 @@ Med `--show-code` visas nu även en samlad **Live file changes**-logg i **Code &
 ## Paneldelning i Coordination
 
 Coordination & repository visar **Context** (board notes/claims), **Messages**, **Delivery** med flikarna **Reviews**, **Merges** och **Code & Git**, samt **Team** med flikarna **Recruitment** och **Reviewers**. Skill/hook- och watchdog-paneler visas fortsatt bara när sådana events finns.
+
+
+**Messages-panelen** har nu två flikar: **Messages** med meddelandelistan (inklusive leverans-/kvittensstatus) och **Diagram** med det sammanslagna zig-zag-diagrammet.
