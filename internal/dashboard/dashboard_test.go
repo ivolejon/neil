@@ -59,7 +59,7 @@ func TestSnapshotProjectsPublishedActivity(t *testing.T) {
 	if len(s.Turns) != 2 || s.Turns[0].Status != "failed" || s.Turns[0].DurationMs != 1234 || s.Turns[1].Status != "running" || s.Turns[1].DurationMs != 0 {
 		t.Errorf("unexpected turns: %+v", s.Turns)
 	}
-	want := []struct{ kind, label string }{{"message", "To worker2"}, {"board", "CLAIM"}, {"review", "Review requested"}, {"review", "Changes requested"}, {"review", "Review approved"}, {"merge", "Merged into main"}, {"board", "FAIL"}}
+	want := []struct{ kind, label string }{{"message", "To worker2"}, {"board", "CLAIM"}, {"review", "Review requested"}, {"review", "Changes requested"}, {"review", "Review approved"}, {"merge", "Merged into team branch"}, {"board", "FAIL"}}
 	if len(s.Events) != len(want) {
 		t.Fatalf("unexpected events: %+v", s.Events)
 	}

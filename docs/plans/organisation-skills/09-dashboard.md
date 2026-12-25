@@ -90,9 +90,20 @@ Opt-in `--show-code` visas nu som en **Code & Git**-flik bredvid **Merges** i **
 
 ## Live file changes
 
-Med `--show-code` visas nu även en samlad **Live file changes**-logg i **Code & Git**-fliken: uncommitted filer från validerade `agents/agent-N/checkout` (spårade diffar och untracked filer), sorterade nyast först med fil, status, `+/-`, tid och bounded diff. Ingen per-agent-gruppering görs. Loggen uppdateras vid varje snapshot-poll medan agenterna skriver och filtreras av replaytiden; symlänkar, prompts, stdout/stderr och filer utanför agent-checkouts läses aldrig. Utan `--show-code` exponeras fortfarande ingen `code`-projektion.
+Med `--show-code` visas nu även en samlad **Live file changes**-logg i **Code & Git**-fliken: uncommitted filer från validerade `agents/agent-N/checkout` (spårade diffar och untracked filer), sorterade nyast först med fil, status, `+/-`, tid och bounded diff. Ingen per-agent-gruppering görs. Loggen uppdateras vid varje snapshot-poll medan agenterna skriver och filtreras av replaytiden; symlänkar, prompts, stdout/stderr och filer utanför agent-checkouts läses aldrig. Utan kodläge (`--no-show-code`) exponeras ingen `code`-projektion; `--show-code` är standard och kan anges för tydlighet.
 
 
 ## Paneldelning i Coordination
 
-Coordination & repository visar **Context** (board notes/claims), **Messages**, **Delivery** med flikarna **Reviews**, **Merges** och **Code & Git**, samt **Team** med flikarna **Recruitment** och **Reviewers**. Skill/hook- och watchdog-paneler visas fortsatt bara när sådana events finns.
+Coordination & repository visar **Context** (board notes/claims), **Messages**, **Delivery** med flikarna **Code & Git**, **Reviews** och **Merges** (Code & Git är första och standardvy), samt **Team** med **Recruitment** (Reviewers-fliken är borttagen). I dashboarden kallas den interna team-referensen `main` för **Team branch** (och merge-händelser visar ”Merged into team branch”), så det inte förväxlas med målrepots `main`-branch. Skill/hook- och watchdog-paneler visas fortsatt bara när sådana events finns.
+
+
+**Messages-panelen** har nu två flikar: **Messages** med meddelandelistan (inklusive leverans-/kvittensstatus) och **Diagram** med det sammanslagna zig-zag-diagrammet.
+
+
+Standard är nu att `neil dashboard` visar kod/Git; `--no-show-code` stänger av projektionen och ger samma säkra ingen-kod-läge som tidigare.
+
+
+## Turn timeline: Turns och Usage & cost
+
+Turn timeline-panelen har nu två flikar: **Turns** (agent-lanes) och **Usage & cost** (summering, per agent och cumulative usage over time). Flikarna delar replayposition och fokusfilter, och Usage-flikens etikett visar en kompakt live-summa.

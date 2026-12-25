@@ -638,7 +638,7 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
 
   renderCode(undefined, 100, 100);
   assert.equal(panel.hidden, false);
-  assert.ok(textOf(panel).includes('--show-code'));
+  assert.ok(textOf(panel).includes('--no-show-code'));
 
   renderCode({
     available: false, reason: 'No team repository recorded.',
@@ -665,11 +665,11 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
   };
   renderCode(code, Date.parse(time(5)), Date.parse(time(10)));
   const liveText = textOf(panel);
-  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Read-only live view', 'Live file changes', 'live.go', 'No prompts, stdout, stderr']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
+  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Live file changes', 'live.go']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
 
   renderCode(code, Date.parse(time(10)), Date.parse(time(10)));
   const fullText = textOf(panel);
-  for (const expected of ['feat/demo', 'bbbbbbbbbbbb', 'hhhhhhhhhhhh', 'main', 'Main', 'Merged',
+  for (const expected of ['feat/demo', 'bbbbbbbbbbbb', 'hhhhhhhhhhhh', 'Team branch', 'Merged', 'Committed changes on team branch',
     'COMMIT_SECRET', 'agent-1', 'one.txt', 'Modified', '+1 -1', 'DIFF_SECRET', 'Truncated response', 'Live file changes', 'live.go']) {
     assert.ok(fullText.includes(expected), `rendered code panel missing ${expected}`);
   }
