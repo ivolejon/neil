@@ -458,9 +458,13 @@ func TestRetirementAllowsFourthAgentWhileWaitingAgentsStillCount(t *testing.T) {
 	dir, output, err := f.run(adapterFunctions+`
 case "$NEIL_AGENT" in
   agent-1)
-    if [ -e "$NEIL_RUN/turns/agent-1/t3/turn.json" ]; then
-      wait_for agent-4-started
-      neil msg send agent-4 "Please try to recruit while peers are idle"
+    # Wakes can coalesce, so key this on agent-4 existing, not on a turn number.
+    if [ -e "$NEIL_RUN/agents/agent-4" ]; then
+      if [ ! -e "$NEIL_RUN/agent-4-messaged" ]; then
+        touch "$NEIL_RUN/agent-4-messaged"
+        wait_for agent-4-started
+        neil msg send agent-4 "Please try to recruit while peers are idle"
+      fi
     elif [ ! -e "$NEIL_RUN/turns/agent-1/t2/turn.json" ]; then
       neil recruit "Check the first change"
     fi
@@ -497,8 +501,10 @@ esac`, map[string]any{"maxAgents": 3, "review": map[string]any{"wakeIdle": false
 	contains(t, output, "accepted: agent-3", "accepted: agent-4", "maxAgents concurrent limit (3) reached", "Agents: 4 total used (concurrent limit: 3)")
 	contains(t, read(t, dir, "retired-msg"), "agent-2", "retired")
 	m := readMetrics(t, dir)
-	if m.AgentsUsed != 4 || m.AgentLimitMode != "concurrent" ||
-		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": 3, "agent-2": 2, "agent-3": 2, "agent-4": 2}) {
+	// agent-1 takes two turns when its wakes coalesce and three otherwise.
+	agent1Turns := m.TurnsByAgent["agent-1"]
+	if m.AgentsUsed != 4 || m.AgentLimitMode != "concurrent" || agent1Turns < 2 || agent1Turns > 3 ||
+		!reflect.DeepEqual(m.TurnsByAgent, map[string]int{"agent-1": agent1Turns, "agent-2": 2, "agent-3": 2, "agent-4": 2}) {
 		t.Errorf("unexpected metrics: %+v", m)
 	}
 	requests, err := store.ReadRecruitRequests(dir)
