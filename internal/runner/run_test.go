@@ -1088,6 +1088,35 @@ esac`, map[string]any{
 	f.sourceUntouched()
 }
 
+func TestAutoMergeCheckHonorsRunTimeoutWithoutHanging(t *testing.T) {
+	f := setup(t)
+	start := time.Now()
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    make_branch agent-1/slow slow.txt
+    neil review request agent-1/slow --note "slow check" > /dev/null
+    ;;
+  agent-2)
+    id=$(neil review list | awk '$2 == "branch=agent-1/slow" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "approved"
+    neil retire --reason "review done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 1, "checks": `sleep 10`,
+		"output": legacyPatchOnly,
+	})
+	if err == nil || !strings.Contains(err.Error(), "run timed out") {
+		t.Fatalf("run error = %v, output=%s\n%s", err, output, diagnostics(dir))
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("cancelled auto-merge took too long to return: %s", time.Since(start))
+	}
+}
+
 func TestAutoMergeKeepsAuthorActiveWhenOtherClaimsRemain(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`

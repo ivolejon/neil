@@ -846,7 +846,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		r.pendingAutoMergeAgents = make(map[string]bool)
 	}
 	outcomes := make(chan turnOutcome)
-	mergeOutcomes := make(chan autoMergeOutcome, 64)
+	mergeOutcomes := make(chan autoMergeOutcome, 256)
 	pendingMerges := make(map[string]bool)
 	gate := &wakeGate{}
 	poll := time.NewTicker(recruitmentPollInterval)
@@ -919,10 +919,9 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		p.log("Auto-merging approved %s branch=%s head=%s for %s\n", req.ID, req.Branch, req.Head, agent.id)
 		go func() {
 			result, err := integration.MergeWithResultContext(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks)
-			select {
-			case mergeOutcomes <- autoMergeOutcome{agent: agent, request: req, result: result, err: err}:
-			case <-ctx.Done():
-			}
+			// Always deliver the outcome so a cancelled run cannot leave a
+			// pending merge blocking quiescence.
+			mergeOutcomes <- autoMergeOutcome{agent: agent, request: req, result: result, err: err}
 		}()
 	}
 
@@ -932,6 +931,9 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		delete(r.pendingAutoMergeAgents, out.agent.id)
 		if out.err != nil {
 			p.log("Auto-merge failed for %s branch=%s: %v\n", out.request.ID, out.request.Branch, out.err)
+			if context.Cause(ctx) != nil {
+				return
+			}
 			if active := r.agentByID(out.agent.id); active != nil {
 				text := fmt.Sprintf("Auto-merge failed for %s (%s): %s. Resolve the issue, push the updated branch and request review again.", out.request.ID, out.request.Branch, boundAutoMergeError(out.err))
 				if _, err := store.AppendMessage(dir, store.Message{From: "system", FromAccount: "system", To: active.id, Text: text}); err != nil {
