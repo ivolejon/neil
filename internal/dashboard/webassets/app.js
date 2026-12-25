@@ -136,7 +136,7 @@ function prepare(snapshot) {
       if (Number.isFinite(time)) end = Math.max(end, time);
     }
   }
-  return { ...snapshot, start, end, finished, identities, turns, events, usage, testResults };
+  return { ...snapshot, start, end, observed, finished, identities, turns, events, usage, testResults };
 }
 
 function skillNameOf(identity) {
@@ -1672,22 +1672,94 @@ function notice(text, isError) {
   el.hidden = !text;
 }
 
+const refreshMs = 750;
+let streamConnected = false;
+let streamSource;
+let polling = false;
+let pollTimer;
+
+function applySnapshot(snapshot) {
+  run = prepare(snapshot);
+  if (follow) position = run.end;
+  else position = Math.max(run.start, Math.min(run.end, position));
+  refreshChoices();
+  render();
+  $('dashboard').hidden = false;
+  notice('', false);
+}
+
+function applyObserved(observedAt) {
+  if (!run) return;
+  const observed = stamp(String(observedAt).trim());
+  if (!Number.isFinite(observed) || observed <= run.observed) return;
+  run.observedAt = String(observedAt).trim();
+  run.observed = observed;
+  if (Number.isFinite(run.finished) || observed <= run.end) return;
+  run.end = observed;
+  if (follow) position = run.end;
+  render();
+}
+
+function clearPollTimer() {
+  if (!pollTimer) return;
+  clearTimeout(pollTimer);
+  pollTimer = null;
+}
+
+function markStreamConnected() {
+  streamConnected = true;
+  clearPollTimer();
+}
+
 async function poll() {
+  if (streamConnected || polling) return;
+  clearPollTimer();
+  polling = true;
   try {
     const response = await fetch('/api/run', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    run = prepare(await response.json());
-    if (follow) position = run.end;
-    else position = Math.max(run.start, Math.min(run.end, position));
-    refreshChoices();
-    render();
-    $('dashboard').hidden = false;
-    notice('', false);
+    applySnapshot(await response.json());
   } catch {
     notice(run ? 'Refresh failed. Showing the last loaded data; retrying…' : 'Could not load the run snapshot. Retrying…', true);
   } finally {
-    setTimeout(poll, 750);
+    polling = false;
+    if (!streamConnected) pollTimer = setTimeout(poll, refreshMs);
   }
 }
 
-poll();
+function connectStream() {
+  if (typeof EventSource !== 'function') {
+    poll();
+    return;
+  }
+  try {
+    streamSource = new EventSource('/api/events');
+  } catch {
+    poll();
+    return;
+  }
+  streamSource.addEventListener('open', markStreamConnected);
+  streamSource.addEventListener('snapshot', event => {
+    markStreamConnected();
+    try {
+      applySnapshot(JSON.parse(event.data));
+    } catch {
+      notice('Could not read the live snapshot. Retrying…', true);
+    }
+  });
+  streamSource.addEventListener('observed', event => {
+    markStreamConnected();
+    applyObserved(event.data);
+  });
+  streamSource.addEventListener('failed', () => {
+    notice(run ? 'Refresh failed. Showing the last loaded data; retrying…' : 'Could not load the run snapshot. Retrying…', true);
+  });
+  streamSource.addEventListener('error', () => {
+    const interrupted = streamConnected;
+    streamConnected = false;
+    if (interrupted) notice(run ? 'Live stream interrupted. Showing the last loaded data; reconnecting…' : 'Could not connect to the live stream. Retrying…', true);
+    poll();
+  });
+}
+
+connectStream();
