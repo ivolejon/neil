@@ -17,6 +17,8 @@
 body { margin: 0; color: var(--fg); background: radial-gradient(ellipse at 82% 0, #172942, transparent 46rem), var(--bg); }
 .shell { max-width: 90rem; margin: auto; padding: 2rem clamp(1rem, 3.5vw, 3rem) 1.75rem; }
 .top, .panel-head, .scrub-header, .scrub-ends { display: flex; justify-content: space-between; gap: .75rem; align-items: baseline; flex-wrap: wrap; }
+.transport-head { align-items: center; row-gap: .6rem; }
+.transport-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .6rem 1rem; }
 .top { margin-bottom: 1.35rem; align-items: flex-end; }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: clamp(1.75rem, 4vw, 3.3rem); letter-spacing: -.05em; line-height: 1.15; overflow-wrap: anywhere; }
@@ -28,7 +30,7 @@ h3 { font-size: 1rem; }
 .brand span { display: inline-grid; place-items: center; width: 1.55rem; height: 1.55rem; margin-right: .4rem; border: 1px solid var(--accent); border-radius: .35rem; background: #193139; }
 .muted { color: var(--muted); }
 .run-meta { margin-top: .42rem; font-size: .84rem; overflow-wrap: anywhere; }
-.status-stack, .actions, .toolbar, .legend, .lane-title, .entry-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.status-stack, .actions, .legend, .lane-title, .entry-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .badge, .chip { display: inline-block; border: 1px solid var(--edge); border-radius: 2rem; background: var(--inset); padding: .24rem .65rem; font-size: .76rem; font-weight: 650; }
 .badge[data-state="running"] { border-color: var(--amber); color: var(--amber); }
 .badge[data-state="completed"] { border-color: var(--accent); color: var(--accent); overflow-wrap: anywhere; min-width: 0; }
@@ -44,11 +46,10 @@ button:hover:not(:disabled), select:hover { border-color: var(--accent); }
 button.primary { color: #0d2427; background: var(--accent); border-color: var(--accent); font-weight: 700; }
 button:disabled, input:disabled { opacity: .6; cursor: default; }
 :focus-visible { outline: .17rem solid var(--amber); outline-offset: .2rem; }
-.scrub-header { margin-top: 1rem; font-size: .82rem; }
+.scrub-header { margin-top: .85rem; font-size: .82rem; }
 .scrub-header time { color: var(--accent); }
 #scrub { display: block; width: 100%; margin: .25rem 0 0; min-height: 1.7rem; accent-color: var(--accent); }
 .scrub-ends { color: var(--muted); font-size: .71rem; }
-.toolbar { border-top: 1px solid var(--edge); margin-top: .85rem; padding-top: .75rem; column-gap: 1.25rem; }
 .field { display: flex; flex-wrap: wrap; gap: .35rem .5rem; align-items: center; color: var(--muted); font-size: .82rem; min-width: 0; }
 .field select { max-width: 100%; }
 .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .65rem; }

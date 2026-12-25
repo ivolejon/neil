@@ -27,13 +27,15 @@
 
     <div id="dashboard" hidden>
       <section class="panel transport" aria-labelledby="replay-title">
-        <div class="panel-head">
-          <div>
-            <p class="eyebrow" id="replay-title">TIME CONTROL</p>
-          </div>
-          <div class="actions">
-            <button type="button" id="play">Play replay</button>
-            <button type="button" id="latest" class="primary">Jump to latest</button>
+        <div class="panel-head transport-head">
+          <p class="eyebrow" id="replay-title">TIME CONTROL</p>
+          <div class="transport-controls">
+            <div class="field"><label for="speed">Playback speed</label><select id="speed"><option value="1">1×</option><option value="3">3×</option><option value="5">5×</option><option value="10" selected>10×</option><option value="60">60×</option><option value="300">300×</option></select></div>
+            <div class="field"><label for="focus" id="focus-label">Focus agent</label><select id="focus"><option value="">All agents</option></select></div>
+            <div class="actions">
+              <button type="button" id="play">Play replay</button>
+              <button type="button" id="latest" class="primary">Jump to latest</button>
+            </div>
           </div>
         </div>
         <div class="scrub-header">
@@ -42,10 +44,6 @@
         </div>
         <input type="range" id="scrub" min="0" max="0" value="0">
         <div class="scrub-ends mono" aria-hidden="true"><span id="start-time"></span><span id="end-time"></span></div>
-        <div class="toolbar">
-          <div class="field"><label for="speed">Playback speed</label><select id="speed"><option value="1">1×</option><option value="3">3×</option><option value="5">5×</option><option value="10" selected>10×</option><option value="60">60×</option><option value="300">300×</option></select></div>
-          <div class="field"><label for="focus" id="focus-label">Focus agent</label><select id="focus"><option value="">All agents</option></select></div>
-        </div>
       </section>
 
 
