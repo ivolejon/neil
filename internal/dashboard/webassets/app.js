@@ -719,6 +719,27 @@ function inUsageFocus(record) {
   return !key || key === record.agent || key === name || key === identityKey(record.slot || name, name);
 }
 
+function renderPhases(phases) {
+  const el = $('phase-summary');
+  if (!el) return;
+  if (!phases) {
+    el.textContent = '';
+    return;
+  }
+  const seconds = ms => `${(Number(ms || 0) / 1000).toFixed(2)}s`;
+  const parts = [
+    `queue ${seconds(phases.queueMs)}`,
+    `adapter ${seconds(phases.adapterMs)}`,
+    `model ${seconds(phases.modelMs)}`,
+    `tools ${seconds(phases.toolMs)}`,
+    `check ${seconds(phases.checkMs)}`,
+    `review wait ${seconds(phases.reviewWaitMs)}`,
+    `merge ${seconds(phases.mergeMs)}`,
+  ];
+  if (phases.modelRounds || phases.toolCalls) parts.push(`${phases.modelRounds || 0} rounds · ${phases.toolCalls || 0} tool calls`);
+  el.textContent = `Phases: ${parts.join(' · ')}`;
+}
+
 function renderUsage(records, turns, identities) {
   const overall = summarizeUsageCoverage(records, turns);
   const agents = usageBreakdown(records, turns, identities);
@@ -1562,6 +1583,7 @@ function applyActivityTab() {
 }
 
 function render() {
+  renderPhases(run.phases);
   const { start, end, finished } = run;
   $('run-name').textContent = run.name || 'Agent activity';
   const limitLabel = run.agentLimitMode === 'concurrent' ? 'concurrent agent limit' : 'lifetime agent budget';

@@ -41,6 +41,7 @@ type runRecord struct {
 	MaxAgents         int                 `json:"maxAgents"`
 	AgentLimitMode    string              `json:"agentLimitMode"`
 	PeerReview        bool                `json:"peerReview"`
+	AutoMerge         bool                `json:"autoMerge"`
 	Checks            string              `json:"checks"`
 	ClaimTTL          int                 `json:"claimTtlSeconds"`
 	Status            string              `json:"status"`
@@ -59,6 +60,7 @@ type runRecord struct {
 	SkillTurnsByAgent map[string]int      `json:"skillTurnsByAgent,omitempty"`
 	StopReason        string              `json:"stopReason,omitempty"`
 	Usage             *store.UsageSummary `json:"usage,omitempty"`
+	Phases            *phaseSummary       `json:"phases,omitempty"`
 	Budget            *budgetRunSummary   `json:"budget,omitempty"`
 	Error             string              `json:"error,omitempty"`
 	FinishedAt        string              `json:"finishedAt,omitempty"`
@@ -67,6 +69,21 @@ type runRecord struct {
 	// the run starts. Pull request publication must not derive it from the
 	// branch checked out at finish time, which may have changed during the run.
 	baseBranch string
+}
+
+// phaseSummary aggregates measured queue, adapter, check, review and merge
+// phases for logs and the dashboard. Model/tool split comes from Pi JSON
+// execution events; other adapters report adapter time only.
+type phaseSummary struct {
+	QueueMs      int64 `json:"queueMs"`
+	AdapterMs    int64 `json:"adapterMs"`
+	ModelMs      int64 `json:"modelMs"`
+	ToolMs       int64 `json:"toolMs"`
+	CheckMs      int64 `json:"checkMs"`
+	ReviewWaitMs int64 `json:"reviewWaitMs"`
+	MergeMs      int64 `json:"mergeMs"`
+	ModelRounds  int   `json:"modelRounds"`
+	ToolCalls    int   `json:"toolCalls"`
 }
 
 type budgetRunSummary struct {
@@ -133,13 +150,15 @@ type agentState struct {
 }
 
 type roster struct {
-	agents               []*agentState
-	requestsHandled      int
-	turns                *turnRegistry
-	budget               *budgetPolicy
-	ids                  *agentAllocator
-	reviewDispatched     map[string]bool
-	autoReviewerBranches map[string]bool
+	agents                 []*agentState
+	requestsHandled        int
+	turns                  *turnRegistry
+	budget                 *budgetPolicy
+	ids                    *agentAllocator
+	reviewDispatched       map[string]bool
+	autoReviewerBranches   map[string]bool
+	autoMergeHandled       map[string]bool
+	pendingAutoMergeAgents map[string]bool
 }
 
 func writeJSON(path string, value any) error {
@@ -206,7 +225,7 @@ func mainHead(ctx context.Context, team string) (string, error) {
 	return strings.TrimSpace(head), err
 }
 
-func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, gate *wakeGate, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
+func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, queuedAt time.Time, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, gate *wakeGate, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
 	snapshot, err := store.SnapshotForSlot(dir, id, id, turn == 1)
 	if err != nil {
 		return false, err
@@ -215,7 +234,13 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	if err != nil {
 		return false, err
 	}
-	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, snapshot)
+	reviewContext := ""
+	if review != nil {
+		reviewContext = buildReviewDiffContext(ctx, team, head, review.Branch, review.Head)
+	} else if notice != nil {
+		reviewContext = buildReviewDiffContext(ctx, team, head, notice.Branch, notice.Head)
+	}
+	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, reviewContext, snapshot)
 	// Read live usage after preparation, before committing to launch. A peer
 	// can exhaust the budget while this turn waits for Git or reads its prompt.
 	if err := budget.checkTurnBudget(dir); err != nil {
@@ -234,15 +259,21 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	startedAt := time.Now()
 	turnFile := filepath.Join(turnDir, "turn.json")
 	record := struct {
-		Slot       string  `json:"slot"`
-		Account    string  `json:"account"`
-		Turn       int     `json:"turn"`
-		Status     string  `json:"status"`
-		Error      *string `json:"error"`
-		StartedAt  string  `json:"startedAt"`
-		DurationMs int64   `json:"durationMs"`
-		MainHead   string  `json:"mainHead"`
-	}{Slot: id, Account: id, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), MainHead: head}
+		Slot        string  `json:"slot"`
+		Account     string  `json:"account"`
+		Turn        int     `json:"turn"`
+		Status      string  `json:"status"`
+		Error       *string `json:"error"`
+		StartedAt   string  `json:"startedAt"`
+		DurationMs  int64   `json:"durationMs"`
+		QueueMs     int64   `json:"queueMs"`
+		AdapterMs   int64   `json:"adapterMs,omitempty"`
+		ModelMs     int64   `json:"modelMs,omitempty"`
+		ToolMs      int64   `json:"toolMs,omitempty"`
+		ModelRounds int     `json:"modelRounds,omitempty"`
+		ToolCalls   int     `json:"toolCalls,omitempty"`
+		MainHead    string  `json:"mainHead"`
+	}{Slot: id, Account: id, Turn: turn, Status: "running", StartedAt: startedAt.UTC().Format(dateFormat), QueueMs: startedAt.Sub(queuedAt).Milliseconds(), MainHead: head}
 	if err := writeJSON(turnFile, record); err != nil {
 		return false, err
 	}
@@ -285,6 +316,7 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	}
 	var failure error
 	var live piUsageResult
+	var adapterElapsed time.Duration
 	for attempt := 1; ; attempt++ {
 		if attempt > 1 && gate != nil {
 			if waitErr := gate.wait(turnCtx); waitErr != nil {
@@ -297,11 +329,17 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 			// Use the observation time for live events, not the turn's start time.
 			stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
 		}
+		attemptStarted := time.Now()
 		attemptFailure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
+		adapterElapsed += time.Since(attemptStarted)
 		var attemptLive piUsageResult
 		if stopFollowing != nil {
 			attemptLive = stopFollowing()
 		}
+		live.modelMs += attemptLive.modelMs
+		live.toolMs += attemptLive.toolMs
+		live.modelRounds += attemptLive.modelRounds
+		live.toolCalls += attemptLive.toolCalls
 		if attemptLive.reported {
 			live.reported = true
 		}
@@ -357,6 +395,9 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 			usageErr = errors.Join(usageErr, err)
 		}
 	}
+	record.AdapterMs = adapterElapsed.Milliseconds()
+	record.ModelMs, record.ToolMs = live.modelMs, live.toolMs
+	record.ModelRounds, record.ToolCalls = live.modelRounds, live.toolCalls
 	record.Status, record.DurationMs = "completed", time.Since(startedAt).Milliseconds()
 	if failure != nil && (errors.Is(failure, errTurnStopped) || errors.Is(context.Cause(turnCtx), errTurnStopped)) {
 		// A stop_turn action ended this turn early. It is a graceful stop,
@@ -367,7 +408,17 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 		message := failure.Error()
 		record.Status, record.Error = "failed", &message
 	}
-	eventErr := emit("turn.finished", map[string]any{"turn": turn, "status": record.Status, "durationMs": record.DurationMs})
+	eventPayload := map[string]any{
+		"turn": turn, "status": record.Status, "durationMs": record.DurationMs,
+		"queueMs": record.QueueMs, "adapterMs": record.AdapterMs,
+	}
+	if record.ModelRounds > 0 || record.ToolCalls > 0 {
+		eventPayload["modelMs"] = record.ModelMs
+		eventPayload["toolMs"] = record.ToolMs
+		eventPayload["modelRounds"] = record.ModelRounds
+		eventPayload["toolCalls"] = record.ToolCalls
+	}
+	eventErr := emit("turn.finished", eventPayload)
 	return true, errors.Join(failure, usageErr, eventErr, writeJSON(turnFile, record))
 }
 
@@ -517,6 +568,13 @@ type turnOutcome struct {
 	err      error
 }
 
+type autoMergeOutcome struct {
+	agent   *agentState
+	request integration.RequestInfo
+	result  integration.MergeResult
+	err     error
+}
+
 func (r *roster) activeCount() int {
 	active := 0
 	for _, agent := range r.agents {
@@ -533,7 +591,7 @@ func reviewDispatchKey(branch, head string) string {
 
 func (r *roster) eligibleIdleReviewer(req integration.OpenRequest) *agentState {
 	for _, agent := range r.agents {
-		if agent.retired || agent.running || agent.reviewOnly {
+		if agent.retired || agent.running || agent.reviewOnly || r.pendingAutoMergeAgents[agent.id] {
 			continue
 		}
 		if agent.id == req.AuthorAccount || (req.AuthorSlot != "" && agent.id == req.AuthorSlot) {
@@ -729,6 +787,51 @@ func (r *roster) recruitAutoReviewer(ctx context.Context, p *progress, c config,
 	return nil
 }
 
+func (r *roster) agentByID(id string) *agentState {
+	for _, agent := range r.agents {
+		if agent.id == id && !agent.retired {
+			return agent
+		}
+	}
+	return nil
+}
+
+// autoMergeHasRemainingWork reports whether the author still owns unmerged
+// review work, open claims or claimed work items after an auto-merge.
+func autoMergeHasRemainingWork(dir, agentID string) bool {
+	if requests, err := integration.UnmergedRequests(dir); err == nil {
+		for _, req := range requests {
+			if req.AuthorAccount == agentID || (req.AuthorSlot != "" && req.AuthorSlot == agentID) {
+				return true
+			}
+		}
+	}
+	if notes, err := store.ReadJSONL[store.Note](store.RunPaths(dir).Board); err == nil {
+		for _, claim := range store.OpenClaims(notes, time.Now()) {
+			if claim.Account == agentID {
+				return true
+			}
+		}
+	}
+	if items, err := store.ReadWorkItems(dir); err == nil {
+		for _, item := range items {
+			if item.Status == store.WorkItemClaimed && item.Owner == agentID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func boundAutoMergeError(err error) string {
+	text := strings.TrimSpace(err.Error())
+	runes := []rune(text)
+	if len(runes) > 1200 {
+		return string(runes[:1199]) + "…"
+	}
+	return text
+}
+
 func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team, bin, task string) error {
 	if r.reviewDispatched == nil {
 		r.reviewDispatched = make(map[string]bool)
@@ -736,7 +839,15 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 	if r.autoReviewerBranches == nil {
 		r.autoReviewerBranches = make(map[string]bool)
 	}
+	if r.autoMergeHandled == nil {
+		r.autoMergeHandled = make(map[string]bool)
+	}
+	if r.pendingAutoMergeAgents == nil {
+		r.pendingAutoMergeAgents = make(map[string]bool)
+	}
 	outcomes := make(chan turnOutcome)
+	mergeOutcomes := make(chan autoMergeOutcome, 256)
+	pendingMerges := make(map[string]bool)
 	gate := &wakeGate{}
 	poll := time.NewTicker(recruitmentPollInterval)
 	defer poll.Stop()
@@ -755,6 +866,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 	recruitPoll := false
 
 	startTurn := func(agent *agentState, notice *reviewAssignment) {
+		queuedAt := time.Now()
 		agent.running = true
 		agent.notice = notice
 		running++
@@ -790,10 +902,83 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				}
 			}
 			if err == nil {
-				executed, err = executeTurn(ctx, p, c, id, cwd, turn, request, review, notice, dir, team, bin, task, gate, r.turns, r.budget)
+				executed, err = executeTurn(ctx, p, c, id, cwd, turn, queuedAt, request, review, notice, dir, team, bin, task, gate, r.turns, r.budget)
 			}
 			outcomes <- turnOutcome{agent: agent, turn: turn, executed: executed, err: err}
 		}()
+	}
+
+	startAutoMerge := func(agent *agentState, req integration.RequestInfo) {
+		key := reviewDispatchKey(req.Branch, req.Head)
+		if pendingMerges[key] || r.autoMergeHandled[key] || r.pendingAutoMergeAgents[agent.id] {
+			return
+		}
+		r.autoMergeHandled[key] = true
+		pendingMerges[key] = true
+		r.pendingAutoMergeAgents[agent.id] = true
+		p.log("Auto-merging approved %s branch=%s head=%s for %s\n", req.ID, req.Branch, req.Head, agent.id)
+		go func() {
+			result, err := integration.MergeWithResultContext(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks)
+			// Always deliver the outcome so a cancelled run cannot leave a
+			// pending merge blocking quiescence.
+			mergeOutcomes <- autoMergeOutcome{agent: agent, request: req, result: result, err: err}
+		}()
+	}
+
+	handleAutoMerge := func(out autoMergeOutcome) {
+		key := reviewDispatchKey(out.request.Branch, out.request.Head)
+		delete(pendingMerges, key)
+		delete(r.pendingAutoMergeAgents, out.agent.id)
+		if out.err != nil {
+			p.log("Auto-merge failed for %s branch=%s: %v\n", out.request.ID, out.request.Branch, out.err)
+			if context.Cause(ctx) != nil {
+				return
+			}
+			if active := r.agentByID(out.agent.id); active != nil {
+				text := fmt.Sprintf("Auto-merge failed for %s (%s): %s. Resolve the issue, push the updated branch and request review again.", out.request.ID, out.request.Branch, boundAutoMergeError(out.err))
+				if _, err := store.AppendMessage(dir, store.Message{From: "system", FromAccount: "system", To: active.id, Text: text}); err != nil {
+					recordError(fmt.Errorf("record auto-merge failure for %s: %w", active.id, err))
+				}
+			}
+			return
+		}
+		delegation := out.request.DelegationID
+		if delegation == "" {
+			delegation = store.LatestOpenDelegation(dir, out.agent.id)
+		}
+		idea := strings.TrimSpace(out.request.Note)
+		if idea == "" {
+			idea = "Auto-finished " + out.request.Branch
+		}
+		note, err := store.AppendNote(dir, store.Note{
+			Type: "PATCH_SUMMARY", Text: store.PatchSummaryText(out.result.Files, idea, c.Checks),
+			Slot: out.agent.id, Account: out.agent.id, DelegationID: delegation,
+		})
+		if err != nil {
+			recordError(fmt.Errorf("auto-merge patch summary for %s: %w", out.agent.id, err))
+			return
+		}
+		completed, workErr := store.CompleteClaimedWorkItems(dir, store.AgentActor(out.agent.id))
+		if workErr != nil {
+			p.log("Auto-merge %s completed work items with warnings: %v\n", out.request.ID, workErr)
+		}
+		if autoMergeHasRemainingWork(dir, out.agent.id) {
+			text := fmt.Sprintf("Auto-merged %s (%s) into main and wrote %s. Continue with your remaining work.", out.request.ID, out.request.Branch, note.Label)
+			if _, err := store.AppendMessage(dir, store.Message{From: "system", FromAccount: "system", To: out.agent.id, Text: text}); err != nil {
+				recordError(fmt.Errorf("record auto-merge continuation for %s: %w", out.agent.id, err))
+			}
+		} else {
+			if _, _, err := store.RetireIdentity(dir, out.agent.id, out.agent.id, "Auto-merged approved review "+out.request.ID+" for "+out.request.Branch); err != nil {
+				recordError(fmt.Errorf("retire %s after auto-merge: %w", out.agent.id, err))
+			} else {
+				out.agent.retired = true
+			}
+		}
+		p.log("Auto-merged %s branch=%s commit=%s for %s (patch summary %s", out.request.ID, out.request.Branch, out.result.Commit, out.agent.id, note.Label)
+		if len(completed) > 0 {
+			p.log(", completed %s", strings.Join(completed, ","))
+		}
+		p.log(")\n")
 	}
 
 	for {
@@ -827,6 +1012,24 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 
 		recruitPoll = false
 		if failureErr == nil && policyStop == nil {
+			if c.autoMergeEnabled() {
+				approved, err := integration.ApprovedRequests(dir)
+				if err != nil {
+					recordError(fmt.Errorf("read approved review requests: %w", err))
+				} else {
+					for _, req := range approved {
+						authorID := req.AuthorAccount
+						if authorID == "" {
+							authorID = req.AuthorSlot
+						}
+						author := r.agentByID(authorID)
+						if author == nil || author.reviewOnly || author.running || r.pendingAutoMergeAgents[author.id] {
+							continue
+						}
+						startAutoMerge(author, req)
+					}
+				}
+			}
 			var open []integration.OpenRequest
 			if c.wakeIdleEnabled() || c.autoReviewerEnabled() {
 				requests, err := integration.OpenRequests(dir)
@@ -894,7 +1097,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 					if failureErr != nil {
 						break
 					}
-					if agent.retired || agent.running {
+					if agent.retired || agent.running || r.pendingAutoMergeAgents[agent.id] {
 						continue
 					}
 					runnable := agent.turns == 0
@@ -913,7 +1116,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 		}
 
-		if running == 0 {
+		if running == 0 && len(pendingMerges) == 0 {
 			if failureErr != nil {
 				return r.processRecruitments(ctx, p, c.MaxAgents, dir, team, failureErr)
 			}
@@ -956,6 +1159,8 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			} else {
 				recordError(out.err)
 			}
+		case out := <-mergeOutcomes:
+			handleAutoMerge(out)
 		case <-pollC:
 			recruitPoll = true
 		case <-ctxDone:
@@ -1132,7 +1337,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	runFile := filepath.Join(dir, "run.json")
 	record := runRecord{
 		Repo: repo, Base: base, baseBranch: baseBranch, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents, AgentLimitMode: "concurrent",
-		PeerReview: c.PeerReview, Checks: c.Checks, ClaimTTL: c.ClaimTTL,
+		PeerReview: c.PeerReview, AutoMerge: c.autoMergeEnabled(), Checks: c.Checks, ClaimTTL: c.ClaimTTL,
 		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int), OutputVersion: 1,
 	}
 	for _, entry := range c.Skills.Entries {
@@ -1341,6 +1546,7 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 	if runErr != nil {
 		record.Status, record.Error = "failed", runErr.Error()
 	}
+	record.Phases = collectPhases(dir)
 	record.FinishedAt = time.Now().UTC().Format(dateFormat)
 	metadataErr := writeMetadata(runFile, record)
 	if metadataErr != nil {
@@ -1354,6 +1560,12 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 		}
 	}
 	p.log("Main: %s\nAgents: %d total used (concurrent limit: %d)\nTurns: %d\n", record.Main, record.AgentsUsed, record.MaxAgents, record.Turns)
+	if record.Phases != nil {
+		p.log("Phases: queue=%.2fs adapter=%.2fs model=%.2fs tools=%.2fs check=%.2fs reviewWait=%.2fs merge=%.2fs rounds=%d toolCalls=%d\n",
+			float64(record.Phases.QueueMs)/1000, float64(record.Phases.AdapterMs)/1000, float64(record.Phases.ModelMs)/1000,
+			float64(record.Phases.ToolMs)/1000, float64(record.Phases.CheckMs)/1000, float64(record.Phases.ReviewWaitMs)/1000,
+			float64(record.Phases.MergeMs)/1000, record.Phases.ModelRounds, record.Phases.ToolCalls)
+	}
 	if metadataErr == nil && record.ResultBranch != "" {
 		p.log("Branch: %s\n", record.ResultBranch)
 	}
@@ -1373,6 +1585,72 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 		p.log("Dashboard:\n  neil dashboard %s\n", shellQuote(dir))
 	}
 	return errors.Join(runErr, metadataErr)
+}
+
+// collectPhases derives durable phase totals from turn records and the event
+// log. Missing or legacy records simply contribute zero.
+func collectPhases(dir string) *phaseSummary {
+	phases := &phaseSummary{}
+	turnFiles, _ := filepath.Glob(filepath.Join(dir, "turns", "*", "*", "turn.json"))
+	for _, path := range turnFiles {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var turn struct {
+			QueueMs     int64 `json:"queueMs"`
+			AdapterMs   int64 `json:"adapterMs"`
+			ModelMs     int64 `json:"modelMs"`
+			ToolMs      int64 `json:"toolMs"`
+			ModelRounds int   `json:"modelRounds"`
+			ToolCalls   int   `json:"toolCalls"`
+		}
+		if json.Unmarshal(data, &turn) != nil {
+			continue
+		}
+		phases.QueueMs += turn.QueueMs
+		phases.AdapterMs += turn.AdapterMs
+		phases.ModelMs += turn.ModelMs
+		phases.ToolMs += turn.ToolMs
+		phases.ModelRounds += turn.ModelRounds
+		phases.ToolCalls += turn.ToolCalls
+	}
+	events, err := store.ReadEvents(dir)
+	if err != nil {
+		return phases
+	}
+	requested := map[string]time.Time{}
+	decided := map[string]bool{}
+	for _, event := range events {
+		at, _ := time.Parse(time.RFC3339Nano, event.At)
+		var payload map[string]any
+		_ = json.Unmarshal(event.Payload, &payload)
+		stringField := func(key string) string {
+			value, _ := payload[key].(string)
+			return value
+		}
+		numberField := func(key string) int64 {
+			value, _ := payload[key].(float64)
+			return int64(value)
+		}
+		switch event.Type {
+		case "review.requested":
+			if id := stringField("reviewId"); id != "" && !at.IsZero() {
+				requested[id] = at
+			}
+		case "review.responded":
+			if id := stringField("reviewId"); id != "" && !decided[id] {
+				if start, ok := requested[id]; ok && !at.IsZero() && !at.Before(start) {
+					phases.ReviewWaitMs += at.Sub(start).Milliseconds()
+					decided[id] = true
+				}
+			}
+		case "merge.completed":
+			phases.CheckMs += numberField("checkMs")
+			phases.MergeMs += numberField("durationMs")
+		}
+	}
+	return phases
 }
 
 func shellQuote(value string) string {

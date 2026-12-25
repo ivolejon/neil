@@ -157,18 +157,18 @@ func TestReviewConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.wakeIdleEnabled() || !c.autoReviewerEnabled() {
-		t.Fatalf("review defaults with peerReview=true: wakeIdle=%v autoReviewer=%v", c.wakeIdleEnabled(), c.autoReviewerEnabled())
+	if !c.wakeIdleEnabled() || !c.autoReviewerEnabled() || !c.autoMergeEnabled() {
+		t.Fatalf("review defaults with peerReview=true: wakeIdle=%v autoReviewer=%v autoMerge=%v", c.wakeIdleEnabled(), c.autoReviewerEnabled(), c.autoMergeEnabled())
 	}
 	c, err = parseConfig([]byte(`{"agent":["test"],"peerReview":false}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.wakeIdleEnabled() || c.autoReviewerEnabled() {
-		t.Fatalf("review defaults with peerReview=false: wakeIdle=%v autoReviewer=%v", c.wakeIdleEnabled(), c.autoReviewerEnabled())
+	if !c.wakeIdleEnabled() || c.autoReviewerEnabled() || !c.autoMergeEnabled() {
+		t.Fatalf("review defaults with peerReview=false: wakeIdle=%v autoReviewer=%v autoMerge=%v", c.wakeIdleEnabled(), c.autoReviewerEnabled(), c.autoMergeEnabled())
 	}
 	// Zero-value config literals must retain the same defaults.
-	if !(config{}).wakeIdleEnabled() || (config{}).autoReviewerEnabled() {
+	if !(config{}).wakeIdleEnabled() || (config{}).autoReviewerEnabled() || !(config{}).autoMergeEnabled() {
 		t.Fatalf("unexpected zero-value review defaults")
 	}
 	if !(config{PeerReview: true}).autoReviewerEnabled() {
@@ -196,6 +196,23 @@ func TestReviewConfigExplicitValues(t *testing.T) {
 			t.Fatalf("parseConfig(%s): wakeIdle=%v autoReviewer=%v, want %v/%v", tc.input, c.wakeIdleEnabled(), c.autoReviewerEnabled(), tc.wantWake, tc.wantAutoReviewer)
 		}
 	}
+	// autoMerge is independent of the other review fields and defaults on.
+	for _, tc := range []struct {
+		input string
+		want  bool
+	}{
+		{`{"agent":["test"],"review":{"autoMerge":false}}`, false},
+		{`{"agent":["test"],"review":{"autoMerge":true}}`, true},
+		{`{"agent":["test"],"review":{"wakeIdle":false,"autoMerge":false}}`, false},
+	} {
+		c, err := parseConfig([]byte(tc.input))
+		if err != nil {
+			t.Fatalf("parseConfig(%s): %v", tc.input, err)
+		}
+		if c.autoMergeEnabled() != tc.want {
+			t.Fatalf("parseConfig(%s): autoMerge=%v, want %v", tc.input, c.autoMergeEnabled(), tc.want)
+		}
+	}
 }
 
 func TestReviewConfigValidation(t *testing.T) {
@@ -208,6 +225,7 @@ func TestReviewConfigValidation(t *testing.T) {
 		{`{"agent":["test"],"review":{"wakeIdle":"false"}}`, "review.wakeIdle must be a boolean"},
 		{`{"agent":["test"],"review":{"wakeIdle":null}}`, "review.wakeIdle must be a boolean"},
 		{`{"agent":["test"],"review":{"autoReviewer":1}}`, "review.autoReviewer must be a boolean"},
+		{`{"agent":["test"],"review":{"autoMerge":"false"}}`, "review.autoMerge must be a boolean"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			if _, err := parseConfig([]byte(tc.input)); err == nil || !strings.Contains(err.Error(), tc.want) {

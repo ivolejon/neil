@@ -52,6 +52,7 @@ case "$NEIL_AGENT" in
     wait_for_file a-done-t1
     neil recruit "Hold a long peer turn"
     wait_for_file agent-3-started
+    neil msg send agent-1 "wake for early check"
     wait_for_file a-early-done
     make_branch agent-2/work agent-2.txt
     neil review request agent-2/work --note "please review mid-round"
@@ -169,7 +170,8 @@ esac`, map[string]any{
 	}
 	contains(t, read(t, dir, "auto-reviewer-prompt"),
 		"Assigned review (dedicated reviewer)", "agent-1/work", "exact head",
-		"run relevant tests", "The configured check is the authoritative gate", "run extra per-file tests", "approve", "changes", "retire", "do not modify",
+		"Preloaded branch diff", "agent-1.txt", "neil check", "run relevant tests",
+		"The configured check is the authoritative gate", "run extra per-file tests", "approve", "changes", "retire", "do not modify",
 		"do not push", "Review request: R1", "Branch: agent-1/work", "Exact head:",
 		"may only review and report")
 	contains(t, read(t, dir, "claim-out"), "dedicated reviewer")
@@ -275,8 +277,13 @@ esac`, map[string]any{
 	if err != nil {
 		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
-	if m := readMetrics(t, dir); m.Status != "completed" || m.TurnsByAgent["agent-1"] != 2 || m.AgentsUsed != 2 {
+	// The idle author is not woken by reviewer onboarding, and after approval
+	// the runner auto-merges and retires it without a second author turn.
+	if m := readMetrics(t, dir); m.Status != "completed" || m.TurnsByAgent["agent-1"] != 1 || m.AgentsUsed != 2 {
 		t.Fatalf("unexpected metrics (idle author woke before review decision?): %+v", m)
+	}
+	if m := readMetrics(t, dir); m.Main == "" {
+		t.Fatalf("approved branch was not auto-merged: %+v", m)
 	}
 }
 

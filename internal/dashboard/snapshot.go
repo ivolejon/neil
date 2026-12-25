@@ -30,6 +30,19 @@ type runRecord struct {
 	PullRequestURL string         `json:"pullRequestUrl,omitempty"`
 	StartedAt      time.Time      `json:"startedAt"`
 	FinishedAt     *time.Time     `json:"finishedAt,omitempty"`
+	Phases         *phaseSummary  `json:"phases,omitempty"`
+}
+
+type phaseSummary struct {
+	QueueMs      int64 `json:"queueMs"`
+	AdapterMs    int64 `json:"adapterMs"`
+	ModelMs      int64 `json:"modelMs"`
+	ToolMs       int64 `json:"toolMs"`
+	CheckMs      int64 `json:"checkMs"`
+	ReviewWaitMs int64 `json:"reviewWaitMs"`
+	MergeMs      int64 `json:"mergeMs"`
+	ModelRounds  int   `json:"modelRounds"`
+	ToolCalls    int   `json:"toolCalls"`
 }
 
 type snapshot struct {
@@ -57,12 +70,18 @@ type identity struct {
 }
 
 type turn struct {
-	Slot       string    `json:"slot"`
-	Account    string    `json:"account"`
-	Turn       int       `json:"turn"`
-	StartedAt  time.Time `json:"startedAt"`
-	DurationMs int64     `json:"durationMs"`
-	Status     string    `json:"status"`
+	Slot        string    `json:"slot"`
+	Account     string    `json:"account"`
+	Turn        int       `json:"turn"`
+	StartedAt   time.Time `json:"startedAt"`
+	DurationMs  int64     `json:"durationMs"`
+	QueueMs     int64     `json:"queueMs,omitempty"`
+	AdapterMs   int64     `json:"adapterMs,omitempty"`
+	ModelMs     int64     `json:"modelMs,omitempty"`
+	ToolMs      int64     `json:"toolMs,omitempty"`
+	ModelRounds int       `json:"modelRounds,omitempty"`
+	ToolCalls   int       `json:"toolCalls,omitempty"`
+	Status      string    `json:"status"`
 }
 
 // usageRecord is one reported usage row for an agent, turn and model. Numeric
@@ -333,6 +352,7 @@ func (r runFiles) collectTurns(s *snapshot) error {
 				return fmt.Errorf("read turn.json: %w", err)
 			}
 			if t.Slot != owner.Name() || t.Account == "" || t.Turn < 1 || t.StartedAt.IsZero() || t.DurationMs < 0 ||
+				t.QueueMs < 0 || t.AdapterMs < 0 || t.ModelMs < 0 || t.ToolMs < 0 || t.ModelRounds < 0 || t.ToolCalls < 0 ||
 				(stableAgents && (t.Account != t.Slot || dir.Name() != "t"+strconv.Itoa(t.Turn))) {
 				return errors.New("invalid turn.json metadata")
 			}
@@ -409,6 +429,9 @@ func (r runFiles) snapshotWithOptions(opts snapshotOptions) (snapshot, error) {
 		return snapshot{}, err
 	}
 	if err := r.collectRuntimeEvents(&s); err != nil {
+		return snapshot{}, err
+	}
+	if err := r.collectLivePhases(&s); err != nil {
 		return snapshot{}, err
 	}
 	if opts.ShowCode {

@@ -14,16 +14,41 @@ import (
 	"github.com/ivolejon/neil/internal/store"
 )
 
+// MergeResult describes one completed merge so callers such as the finish
+// command can publish an accurate patch summary and phase timings.
+type MergeResult struct {
+	Summary     string
+	Commit      string
+	Files       []string
+	DurationMs  int64
+	CheckMs     int64
+	CheckCached bool
+}
+
+// Merge integrates an approved branch and returns its human-readable result.
 func Merge(runDir, cwd, slot, account, branch string, peerReview bool, checks string) (string, error) {
+	result, err := MergeWithResult(runDir, cwd, slot, account, branch, peerReview, checks)
+	return result.Summary, err
+}
+
+// MergeWithResult is Merge with structured details about the committed tree.
+func MergeWithResult(runDir, cwd, slot, account, branch string, peerReview bool, checks string) (MergeResult, error) {
+	return MergeWithResultContext(context.Background(), runDir, cwd, slot, account, branch, peerReview, checks)
+}
+
+// MergeWithResultContext is MergeWithResult bound to a caller context so a
+// background auto-merge stops promptly when its run is cancelled.
+func MergeWithResultContext(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks string) (MergeResult, error) {
+	mergeStarted := time.Now()
+	var result MergeResult
 	runDir, err := filepath.Abs(runDir)
 	if err != nil {
-		return "", err
+		return result, err
 	}
 	head, err := remoteHead(cwd, branch)
 	if err != nil {
-		return "", err
+		return result, err
 	}
-	var result string
 	err = store.WithLockTimeout(runDir, "merge", 2*time.Minute, func() error {
 		currentHead, err := remoteHead(cwd, branch)
 		if err != nil {
@@ -47,7 +72,10 @@ func Merge(runDir, cwd, slot, account, branch string, peerReview bool, checks st
 		}
 		defer os.RemoveAll(checkout)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 6*time.Minute)
 		defer cancel()
 		team := store.RunPaths(runDir).TeamGit
 		if _, err := gitutil.Run(ctx, runDir, "clone", "--quiet", "--branch", "main", "--", team, checkout); err != nil {
@@ -58,6 +86,11 @@ func Merge(runDir, cwd, slot, account, branch string, peerReview bool, checks st
 				return err
 			}
 		}
+		mainBefore, err := gitutil.Run(ctx, checkout, "rev-parse", "HEAD")
+		if err != nil {
+			return err
+		}
+		mainBefore = strings.TrimSpace(mainBefore)
 		ref := "refs/heads/" + branch
 		if _, err := gitutil.Run(ctx, checkout, "fetch", "--quiet", "origin", ref); err != nil {
 			return err
@@ -79,9 +112,42 @@ func Merge(runDir, cwd, slot, account, branch string, peerReview bool, checks st
 			return err
 		}
 		commit = strings.TrimSpace(commit)
-		checkOutput, err := runChecks(ctx, checkout, strings.TrimSpace(checks))
+		filesOutput, err := gitutil.Run(ctx, checkout, "diff", "--name-only", mainBefore, commit, "--")
 		if err != nil {
-			return fmt.Errorf("checks failed for %s: %s", branch, diagnostic(err.Error()))
+			return fmt.Errorf("read merged files for %s: %w", branch, err)
+		}
+		var files []string
+		for _, line := range strings.Split(filesOutput, "\n") {
+			if path := strings.TrimSpace(line); path != "" {
+				files = append(files, path)
+			}
+		}
+		treeOutput, err := gitutil.Run(ctx, checkout, "rev-parse", commit+"^{tree}")
+		if err != nil {
+			return fmt.Errorf("read merged tree for %s: %w", branch, err)
+		}
+		tree := strings.TrimSpace(treeOutput)
+		checks = strings.TrimSpace(checks)
+		var checkOutput string
+		if checks != "" {
+			cached, cacheErr := store.FindPassingCheck(runDir, tree, checks)
+			if cacheErr != nil {
+				return fmt.Errorf("read check cache for %s: %w", branch, cacheErr)
+			}
+			if cached != nil {
+				result.CheckCached = true
+				checkOutput = "checks passed (reused exact-tree result)"
+			} else {
+				checkStarted := time.Now()
+				checkOutput, err = runChecks(ctx, checkout, checks)
+				result.CheckMs = time.Since(checkStarted).Milliseconds()
+				if err != nil {
+					return fmt.Errorf("checks failed for %s: %s", branch, diagnostic(err.Error()))
+				}
+				if err := store.AppendPassingCheck(runDir, store.CheckResult{Tree: tree, Head: commit, Agent: account, Checks: checks}); err != nil {
+					return fmt.Errorf("record check result for %s: %w", branch, err)
+				}
+			}
 		}
 		// A reviewer may withdraw an approval during checks. Re-read under
 		// the reviews lock and hold it through the push and merge event.
@@ -111,9 +177,16 @@ func Merge(runDir, cwd, slot, account, branch string, peerReview bool, checks st
 				return err
 			}
 			if actor, ok := store.ActorFromIdentity(slot, account); ok {
-				payload := map[string]any{"branch": branch, "commit": commit}
+				payload := map[string]any{
+					"branch": branch, "commit": commit,
+					"durationMs": time.Since(mergeStarted).Milliseconds(),
+					"checkMs":    result.CheckMs,
+				}
 				if req.ID != "" {
 					payload["reviewId"] = req.ID
+				}
+				if result.CheckCached {
+					payload["checkCached"] = true
 				}
 				if _, err := store.AppendEvent(runDir, actor, "merge.completed", payload); err != nil {
 					return err
@@ -123,10 +196,12 @@ func Merge(runDir, cwd, slot, account, branch string, peerReview bool, checks st
 		}); err != nil {
 			return err
 		}
-		result = fmt.Sprintf("merged %s (%s) into main", branch, commit)
+		result.Summary = fmt.Sprintf("merged %s (%s) into main", branch, commit)
 		if checkOutput != "" {
-			result += "\n" + checkOutput
+			result.Summary += "\n" + checkOutput
 		}
+		result.Commit, result.Files = commit, files
+		result.DurationMs = time.Since(mergeStarted).Milliseconds()
 		return nil
 	})
 	return result, err
@@ -138,6 +213,12 @@ func diagnostic(s string) string {
 		return s[len(s)-limit:]
 	}
 	return s
+}
+
+// RunChecks executes the configured check with the same bounded process-group
+// semantics used by merge so agents can record an authoritative result.
+func RunChecks(ctx context.Context, dir, checks string) (string, error) {
+	return runChecks(ctx, dir, checks)
 }
 
 // Keep checks in the worker's process group so the runner can kill their

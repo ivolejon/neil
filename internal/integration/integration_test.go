@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -340,4 +341,51 @@ func mustReadEvents(t *testing.T, runDir string) []event {
 		t.Fatal(err)
 	}
 	return events
+}
+
+func TestMergeReusesPassingCheckForExactTree(t *testing.T) {
+	runDir, _, worker, _ := fixture(t)
+	checks := `printf x >> "` + filepath.Join(runDir, "check-count") + `"; test -f candidate.txt`
+	result, err := Request(runDir, worker, "agent-1", "agent-1", branch, "cached check")
+	containsResult(t, result, err, "requested R1")
+	result, err = Respond(runDir, worker, "agent-2", "agent-2", "R1", "approve", "ok")
+	containsResult(t, result, err, "approved R1")
+	head := git(t, worker, "rev-parse", "HEAD")
+	tree := git(t, worker, "rev-parse", "HEAD^{tree}")
+	if err := store.AppendPassingCheck(runDir, store.CheckResult{Tree: tree, Head: head, Agent: "agent-1", Checks: checks}); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := MergeWithResult(runDir, worker, "agent-1", "agent-1", branch, true, checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !merged.CheckCached || merged.CheckMs != 0 {
+		t.Fatalf("merge did not reuse cached check: %+v", merged)
+	}
+	if data, err := os.ReadFile(filepath.Join(runDir, "check-count")); err == nil {
+		t.Fatalf("cached check command ran anyway: %q", data)
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	events, err := store.ReadEvents(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Type != "merge.completed" {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["checkCached"] != true {
+			t.Fatalf("merge.completed missing checkCached: %v", payload)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("missing merge.completed event")
+	}
 }

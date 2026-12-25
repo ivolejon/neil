@@ -34,6 +34,50 @@ func RunLocal(ctx context.Context, dir string, args ...string) (string, error) {
 	return run(ctx, dir, env, args...)
 }
 
+// RunLimited returns at most limit bytes of stdout and reports whether the
+// output was truncated. It is used for bounded preloaded review context.
+func RunLimited(ctx context.Context, dir string, limit int, args ...string) (string, bool, error) {
+	if limit < 0 {
+		limit = 0
+	}
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = Env()
+	stdout := &limitBuffer{limit: limit}
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return stdout.buf.String(), stdout.truncated, context.Cause(ctx)
+		}
+		return stdout.buf.String(), stdout.truncated, fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(stdout.buf.String()+"\n"+stderr.String()))
+	}
+	return stdout.buf.String(), stdout.truncated, nil
+}
+
+type limitBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	remaining := b.limit - b.buf.Len()
+	if remaining <= 0 {
+		if n > 0 {
+			b.truncated = true
+		}
+		return n, nil
+	}
+	if len(p) > remaining {
+		p = p[:remaining]
+		b.truncated = true
+	}
+	_, _ = b.buf.Write(p)
+	return n, nil
+}
+
 func run(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 	cmd.Dir = dir

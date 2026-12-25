@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ivolejon/neil/internal/gitutil"
 	"github.com/ivolejon/neil/internal/integration"
 	"github.com/ivolejon/neil/internal/store"
 )
@@ -61,6 +63,8 @@ Peer review and merge:
   neil review approve <id> [--note <text>]
   neil review changes <id> --note <text>
   neil merge <branch>
+  neil finish <branch> [--idea <text>]
+  neil check
 
 Specialist test reporting:
   neil test report --suite <name> --status <passed|failed|error|skipped> [--summary <text>] [--artifact <path>]
@@ -133,6 +137,7 @@ type runConfig struct {
 	Checks        string `json:"checks"`
 	InitialAgents *int   `json:"initialAgents"`
 	MaxAgents     int    `json:"maxAgents"`
+	AutoMerge     *bool  `json:"autoMerge"`
 }
 
 // Main dispatches an agent command. The executable handles run and dashboard.
@@ -233,9 +238,130 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 			return "", errors.New("merge requires <branch>")
 		}
 		return integration.Merge(w.runDir, w.cwd, w.slot, w.account, pos[0], config.PeerReview == nil || *config.PeerReview, config.Checks)
+	case "finish":
+		return w.finish(args, config)
+	case "check":
+		return w.check(args, config)
 	default:
 		return "", fmt.Errorf("unknown command: %s", command)
 	}
+}
+
+// finish performs the safe end-of-review path in one call. Merge still
+// enforces the current head's peer approval and configured checks; only after
+// that succeeds does it publish a factual patch summary, close the agent's
+// claimed work items and retire the identity.
+func (w session) finish(args []string, config runConfig) (string, error) {
+	if err := w.assertActive(); err != nil {
+		return "", err
+	}
+	if err := w.assertMayModify(); err != nil {
+		return "", err
+	}
+	pos, flags, err := parseOptions(args, "idea")
+	if err != nil {
+		return "", err
+	}
+	if len(pos) != 1 {
+		return "", errors.New("finish requires <branch> [--idea <text>]")
+	}
+	branch := pos[0]
+	peerReview := config.PeerReview == nil || *config.PeerReview
+	result, err := integration.MergeWithResult(w.runDir, w.cwd, w.slot, w.account, branch, peerReview, config.Checks)
+	if err != nil {
+		return "", err
+	}
+	idea := strings.TrimSpace(flags["idea"])
+	if idea == "" {
+		idea = "Finished " + branch
+	}
+	delegation := integration.RequestDelegation(w.runDir, branch)
+	if delegation == "" {
+		delegation = store.LatestOpenDelegation(w.runDir, w.account)
+	}
+	note, err := store.AppendNote(w.runDir, store.Note{
+		Type: "PATCH_SUMMARY", Text: store.PatchSummaryText(result.Files, idea, config.Checks),
+		Slot: w.slot, Account: w.account, DelegationID: delegation,
+	})
+	if err != nil {
+		return "", fmt.Errorf("merged %s, but recording the patch summary failed: %w", branch, err)
+	}
+	completed, workErr := store.CompleteClaimedWorkItems(w.runDir, store.AgentActor(w.account))
+	_, _, retireErr := store.RetireIdentity(w.runDir, w.slot, w.account, "Finished "+branch)
+	if retireErr != nil {
+		return "", errors.Join(fmt.Errorf("merged %s and recorded %s, but retirement failed: %w", branch, note.Label, retireErr), workErr)
+	}
+	var lines []string
+	lines = append(lines, result.Summary)
+	lines = append(lines, fmt.Sprintf("patch summary %s; retired %s", note.Label, w.account))
+	if len(completed) > 0 {
+		lines = append(lines, "completed work items: "+strings.Join(completed, ", "))
+	}
+	if workErr != nil {
+		lines = append(lines, "work item warnings: "+workErr.Error())
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// check runs the configured check once on a clean committed tree and records
+// the passing result for that exact tree. Merge and auto-merge reuse it only
+// for the same tree and exact command.
+func (w session) check(args []string, config runConfig) (string, error) {
+	if err := w.assertActive(); err != nil {
+		return "", err
+	}
+	pos, _, err := parseOptions(args)
+	if err != nil {
+		return "", err
+	}
+	if len(pos) != 0 {
+		return "", errors.New("check takes no arguments")
+	}
+	checks := strings.TrimSpace(config.Checks)
+	if checks == "" {
+		return "no configured check", nil
+	}
+	status, err := gitutil.Run(context.Background(), w.cwd, "status", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(status) != "" {
+		return "", errors.New("neil check requires a clean working tree; commit changes first so the result is tied to an exact tree")
+	}
+	head, err := gitutil.Run(context.Background(), w.cwd, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	head = strings.TrimSpace(head)
+	tree, err := gitutil.Run(context.Background(), w.cwd, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return "", err
+	}
+	tree = strings.TrimSpace(tree)
+	short := tree
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	if cached, err := store.FindPassingCheck(w.runDir, tree, checks); err != nil {
+		return "", err
+	} else if cached != nil {
+		return fmt.Sprintf("check already passed for tree %s", short), nil
+	}
+	output, err := integration.RunChecks(context.Background(), w.cwd, checks)
+	if err != nil {
+		return "", fmt.Errorf("check failed for tree %s: %w", short, err)
+	}
+	if err := store.AppendPassingCheck(w.runDir, store.CheckResult{Tree: tree, Head: head, Checks: checks, Agent: w.account}); err != nil {
+		return "", fmt.Errorf("record check result: %w", err)
+	}
+	message := "check passed for tree " + short
+	if output = strings.TrimSpace(output); output != "" {
+		if runes := []rune(output); len(runes) > 500 {
+			output = string(runes[:499]) + "…"
+		}
+		message += ": " + output
+	}
+	return message, nil
 }
 
 func loadRunConfig(dir string) (runConfig, error) {

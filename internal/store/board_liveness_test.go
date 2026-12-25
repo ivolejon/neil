@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func TestReviewOnlyOnboardingDoesNotWakeIdlePeers(t *testing.T) {
+func TestInformationalNotesDoNotWakeIdlePeers(t *testing.T) {
 	dir := fixture(t)
 	if err := OnboardAgent(dir, "agent-1"); err != nil {
 		t.Fatal(err)
@@ -15,14 +15,20 @@ func TestReviewOnlyOnboardingDoesNotWakeIdlePeers(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := OnboardAgent(dir, "agent-3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RetireIdentity(dir, "agent-3", "agent-3", "done"); err != nil {
+		t.Fatal(err)
+	}
 	unread, err := HasUnread(dir, "agent-1", "agent-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if unread {
-		t.Fatal("review-only onboarding woke an idle ordinary agent")
+		t.Fatal("onboarding or retirement notes woke an idle peer")
 	}
-	if err := OnboardAgent(dir, "agent-3"); err != nil {
+	if _, err := AppendMessage(dir, Message{From: "agent-2", FromAccount: "agent-2", To: "agent-1", Text: "targeted update"}); err != nil {
 		t.Fatal(err)
 	}
 	unread, err = HasUnread(dir, "agent-1", "agent-1")
@@ -30,7 +36,7 @@ func TestReviewOnlyOnboardingDoesNotWakeIdlePeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !unread {
-		t.Fatal("ordinary onboarding did not wake an idle peer")
+		t.Fatal("targeted message did not wake the idle agent")
 	}
 }
 

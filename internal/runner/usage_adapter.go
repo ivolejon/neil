@@ -224,19 +224,34 @@ type piUsageParser struct {
 	lastModel string
 }
 
+type piLineInfo struct {
+	kind string
+	role string
+}
+
 func (p *piUsageParser) parseLine(line []byte, meta UsageMeta) (store.UsageRecord, bool) {
+	record, ok, _ := p.parseLineWithInfo(line, meta)
+	return record, ok
+}
+
+func (p *piUsageParser) parseLineWithInfo(line []byte, meta UsageMeta) (store.UsageRecord, bool, piLineInfo) {
 	value, ok := decodeJSONValue(line)
 	if !ok {
-		return store.UsageRecord{}, false
+		return store.UsageRecord{}, false, piLineInfo{}
 	}
 	event, _ := asObject(value)
+	info := piLineInfo{}
+	info.kind, _ = event["type"].(string)
+	if message, ok := asObject(event["message"]); ok {
+		info.role, _ = message["role"].(string)
+	}
 	var usage map[string]any
 	var model string
 	switch event["type"] {
 	case "message_end":
 		message, _ := asObject(event["message"])
 		if message["role"] != "assistant" {
-			return store.UsageRecord{}, false
+			return store.UsageRecord{}, false, info
 		}
 		usage, ok = asObject(message["usage"])
 		model, _ = message["model"].(string)
@@ -245,16 +260,16 @@ func (p *piUsageParser) parseLine(line []byte, meta UsageMeta) (store.UsageRecor
 		usage, ok = asObject(result["usage"])
 		model = p.lastModel
 	default:
-		return store.UsageRecord{}, false
+		return store.UsageRecord{}, false, info
 	}
 	if !ok {
-		return store.UsageRecord{}, false
+		return store.UsageRecord{}, false, info
 	}
 	record := store.UsageRecord{Model: model}
 	applyPiUsageFields(&record, usage)
 	record = stampUsageRecord(record, meta, usageSourcePiJSON)
 	p.lastModel = record.Model
-	return record, true
+	return record, true, info
 }
 
 func parseUsageFileObject(obj map[string]any, meta UsageMeta) (store.UsageRecord, bool) {
