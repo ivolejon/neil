@@ -1409,9 +1409,9 @@ function codeBranchList(branches) {
   for (const branch of branches) {
     const item = node('li', 'code-branch');
     const head = node('div', 'code-branch-head');
-    head.append(node('strong', 'mono', typeof branch.name === 'string' ? branch.name : 'branch'));
+    if (branch.main) head.append(node('strong', '', 'Team branch'));
+    else head.append(node('strong', 'mono', typeof branch.name === 'string' ? branch.name : 'branch'));
     if (branch.head) head.append(node('span', 'muted mono', codeShortSha(branch.head)));
-    if (branch.main) head.append(node('span', 'chip', 'Main'));
     if (branch.merged) head.append(node('span', 'chip', 'Merged'));
     if (branch.partial) head.append(node('span', 'chip', 'Partial at selected time'));
     item.append(head);
@@ -1505,7 +1505,7 @@ function renderCode(code, position, finished) {
   for (const commit of view.commits) commitList.append(codeCommitRow(commit, true));
   if (!view.commits.length) commitList.append(node('li', 'empty', 'No committed changes at this point.'));
   const commitsSection = node('div', 'code-section');
-  commitsSection.append(node('h3', '', 'Committed changes on main'), commitList);
+  commitsSection.append(node('h3', '', 'Committed changes on team branch'), commitList);
   children.push(commitsSection);
   if (view.contributors.length) {
     const contributors = node('ul', 'code-contributors');

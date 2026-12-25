@@ -120,7 +120,7 @@ func collectCodeView(r runFiles, run runRecord) *codeView {
 	}
 	main, ok := resolveGitCommit(ctx, team, "refs/heads/main^{commit}")
 	if !ok {
-		return codeUnavailable("Team main is not present in the run's committed team repository.")
+		return codeUnavailable("Team branch is not present in the run's committed team repository.")
 	}
 	v := &codeView{Available: true, Base: base, Head: main}
 	if branch := boundedTestText(run.ResultBranch, 120); branch != "" {

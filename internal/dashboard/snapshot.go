@@ -1163,8 +1163,8 @@ func (r reviewRecord) event() (event, bool) {
 		}
 		description = fmt.Sprintf("%s · %s at %.12s", r.RequestID, r.Branch, r.Head)
 	case "merged":
-		e.Kind, e.Slot, e.Account, e.Label = "merge", r.MergedBySlot, r.MergedByAccount, "Merged into main"
-		description = fmt.Sprintf("%s → main at %.12s", r.Branch, r.Commit)
+		e.Kind, e.Slot, e.Account, e.Label = "merge", r.MergedBySlot, r.MergedByAccount, "Merged into team branch"
+		description = fmt.Sprintf("%s → team branch at %.12s", r.Branch, r.Commit)
 		if r.RequestID != "" {
 			description = r.RequestID + " · " + description
 		}
