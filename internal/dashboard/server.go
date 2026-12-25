@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,7 @@ func ServeWithOptions(ctx context.Context, dir string, out io.Writer, assets fs.
 	}
 	srv := &http.Server{
 		Handler:           handlerWithOptions(run, host, pages, opts),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -119,13 +121,19 @@ func handlerWithOptions(run runFiles, host string, assets map[string]asset, opts
 			h.Set("Content-Type", "application/json; charset=utf-8")
 			snapshot, err := run.snapshotWithOptions(snapshotOptions{ShowCode: opts.ShowCode})
 			if err != nil {
-				// Filesystem and decode errors can contain private paths or
-				// snippets. Do not return them to the browser.
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = io.WriteString(w, `{"error":"Could not read the published run data."}`+"\n")
+				writeSnapshotError(w)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(snapshot)
+			return
+		}
+		if path == "/api/events" {
+			first, err := run.snapshotWithOptions(snapshotOptions{ShowCode: opts.ShowCode})
+			if err != nil {
+				writeSnapshotError(w)
+				return
+			}
+			serveEventStream(w, r, run, opts, first, eventStreamInterval)
 			return
 		}
 		if page, ok := assets[path]; ok {
@@ -135,4 +143,124 @@ func handlerWithOptions(run runFiles, host string, assets map[string]asset, opts
 		}
 		http.NotFound(w, r)
 	})
+}
+
+const eventStreamHeartbeat = 10 * time.Second
+
+var eventStreamInterval = 750 * time.Millisecond
+
+func writeSnapshotError(w http.ResponseWriter) {
+	// Filesystem and decode errors can contain private paths or snippets.
+	// Do not return them to the browser.
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = io.WriteString(w, `{"error":"Could not read the published run data."}`+"\n")
+}
+
+func snapshotStreamKey(s snapshot) []byte {
+	// ObservedAt changes on every tick even when no recorded content changed.
+	s.ObservedAt = time.Time{}
+	key, err := json.Marshal(s)
+	if err != nil {
+		return nil
+	}
+	return key
+}
+
+func writeSSEEvent(w io.Writer, rc *http.ResponseController, event, data string) error {
+	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
+		return err
+	}
+	return rc.Flush()
+}
+
+func writeSSEComment(w io.Writer, rc *http.ResponseController, text string) error {
+	if _, err := fmt.Fprintf(w, ": %s\n\n", text); err != nil {
+		return err
+	}
+	return rc.Flush()
+}
+
+// serveEventStream pushes snapshots over same-origin Server-Sent Events. Each
+// poll of the local run files still happens server-side; only changed content
+// is sent as a full snapshot, while active runs also receive lightweight
+// observed-time updates and idle streams receive keepalive comments.
+func serveEventStream(w http.ResponseWriter, r *http.Request, run runFiles, opts Options, first snapshot, interval time.Duration) {
+	if interval <= 0 {
+		interval = eventStreamInterval
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no")
+
+	rc := http.NewResponseController(w)
+	// The server has finite read/write/idle deadlines for ordinary requests;
+	// this response is a long-lived stream and manages its own lifecycle.
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	payload, err := json.Marshal(first)
+	if err != nil {
+		return
+	}
+	if err := writeSSEEvent(w, rc, "snapshot", string(payload)); err != nil {
+		return
+	}
+	lastKey := snapshotStreamKey(first)
+	lastObserved := first.ObservedAt
+	lastWrite := time.Now()
+	hadFailure := false
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		}
+		next, err := run.snapshotWithOptions(snapshotOptions{ShowCode: opts.ShowCode})
+		if err != nil {
+			if !hadFailure {
+				hadFailure = true
+				if err := writeSSEEvent(w, rc, "failed", `{"message":"Could not read the published run data."}`); err != nil {
+					return
+				}
+				lastWrite = time.Now()
+			}
+			continue
+		}
+		recovered := hadFailure
+		hadFailure = false
+		key := snapshotStreamKey(next)
+		if !recovered && bytes.Equal(key, lastKey) {
+			if next.ObservedAt.After(lastObserved) {
+				lastObserved = next.ObservedAt
+				if next.FinishedAt == nil {
+					if err := writeSSEEvent(w, rc, "observed", next.ObservedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+						return
+					}
+					lastWrite = time.Now()
+				}
+			}
+			if time.Since(lastWrite) >= eventStreamHeartbeat {
+				if err := writeSSEComment(w, rc, "keepalive"); err != nil {
+					return
+				}
+				lastWrite = time.Now()
+			}
+			continue
+		}
+		payload, err := json.Marshal(next)
+		if err != nil {
+			continue
+		}
+		if err := writeSSEEvent(w, rc, "snapshot", string(payload)); err != nil {
+			return
+		}
+		lastKey = key
+		lastObserved = next.ObservedAt
+		lastWrite = time.Now()
+	}
 }

@@ -90,8 +90,12 @@ Opt-in `--show-code` visas nu som en **Code & Git**-flik bredvid **Merges** i **
 
 ## Live file changes
 
-Med `--show-code` visas nu även en samlad **Live file changes**-logg i **Code & Git**-fliken: uncommitted filer från validerade `agents/agent-N/checkout` (spårade diffar och untracked filer), sorterade nyast först med fil, status, `+/-`, tid och bounded diff. Ingen per-agent-gruppering görs. Loggen uppdateras vid varje snapshot-poll medan agenterna skriver och filtreras av replaytiden; symlänkar, prompts, stdout/stderr och filer utanför agent-checkouts läses aldrig. Utan kodläge (`--no-show-code`) exponeras ingen `code`-projektion; `--show-code` är standard och kan anges för tydlighet.
+Med `--show-code` visas nu även en samlad **Live file changes**-logg i **Code & Git**-fliken: uncommitted filer från validerade `agents/agent-N/checkout` (spårade diffar och untracked filer), sorterade nyast först med fil, status, `+/-`, tid och bounded diff. Ingen per-agent-gruppering görs. Loggen uppdateras via SSE-strömmen `/api/events` när förändringar upptäcks medan agenterna skriver (med polling av `/api/run` som fallback om strömmen inte är tillgänglig) och filtreras av replaytiden; symlänkar, prompts, stdout/stderr och filer utanför agent-checkouts läses aldrig. Utan kodläge (`--no-show-code`) exponeras ingen `code`-projektion; `--show-code` är standard och kan anges för tydlighet.
 
+
+## Liveuppdatering via SSE
+
+Dashboarden öppnar en same-origin Server-Sent Events-ström på `/api/events`. Servern skickar en initial snapshot, sedan endast ändrade snapshots när runfiler, Git-refs eller agenternas arbetsträd ändras; aktiva runs får även lätta `observed`-tidsuppdateringar och en tyst ström får keepalive-kommentarer. Klienten faller tillbaka till polling av `/api/run` var 750:e ms om `EventSource` saknas, strömmen kopplas ner eller inte kan ansluta, och återgår automatiskt till strömmen när den öppnas igen. Samma Host-kontroll, loopback-bindning, CSP (`connect-src 'self'`), säkra felsvar och `--no-show-code`-gräns gäller för `/api/events` som för `/api/run`.
 
 ## Paneldelning i Coordination
 
