@@ -103,6 +103,18 @@ func (f fixture) runContext(ctx context.Context, script string, overrides map[st
 	for key, value := range overrides {
 		config[key] = value
 	}
+	// Most integration tests exercise multi-agent coordination. Keep their
+	// historical two-agent setup unless a test opts into an explicit initial
+	// team size; config defaults themselves are covered by TestConfigDefaults.
+	if _, explicit := config["initialAgents"]; !explicit {
+		peerReview := true
+		if value, ok := config["peerReview"].(bool); ok {
+			peerReview = value
+		}
+		if maxAgents, ok := config["maxAgents"].(int); ok && peerReview && maxAgents >= 2 {
+			config["initialAgents"] = 2
+		}
+	}
 	data, err := json.Marshal(config)
 	if err != nil {
 		f.t.Fatal(err)
@@ -880,6 +892,9 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 	f := setup(t)
 	dir := f.runOK(`:`, map[string]any{"peerReview": false, "maxAgents": 4})
 	prompt := read(t, dir, "turns/agent-1/t1/prompt.md")
+	if strings.Contains(prompt, "## Continuing your work") {
+		t.Error("first turn must not be described as a continuation")
+	}
 	contains(t, prompt,
 		"Self-organize both the work and the team",
 		"without waiting for the task text to mention recruitment",
@@ -900,6 +915,18 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 		"Re-evaluate and update your work inventory after each completed unit or merge",
 		"Before starting, confirm the request is still open for that exact head",
 		"do not duplicate the review",
+		"Do not review your own branch and do not recruit a reviewer for your own request",
+		"For a single clear unit",
+		"skip the inventory, work-item, claim and recruitment bookkeeping",
+		"If a task is small enough to finish in one quick pass",
+		"keep it in one agent and do it directly",
+		"a small edit or test in several files is still one quick pass for one agent",
+		"do not recruit for it",
+		"On approval, merge and finish promptly",
+		"When woken by an approval, merge and finish promptly",
+		"when those IDs are already known",
+		"smallest verification",
+		"Stop when done",
 	)
 }
 
@@ -966,7 +993,7 @@ esac`, map[string]any{"maxAgents": 2})
 		t.Fatalf("unexpected acks: %+v, %v", acks, err)
 	}
 	contains(t, read(t, dir, "ack-reply"), "acknowledged M1")
-	contains(t, read(t, dir, "turns/agent-2/t2/prompt.md"), "[M1 agent-1 -> agent-2] check the greeting", "neil msg ack <id>")
+	contains(t, read(t, dir, "turns/agent-2/t2/prompt.md"), "[M1 agent-1 -> agent-2] check the greeting", "neil msg ack <id>", "## Continuing your work", "Do not re-read unchanged files, repeat a check that already passed", "If the new message is a review approval", "merge and finish promptly")
 }
 
 func TestRecruitmentStartsWhilePeerTurnIsStillRunning(t *testing.T) {

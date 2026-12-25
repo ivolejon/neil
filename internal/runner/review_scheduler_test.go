@@ -169,7 +169,7 @@ esac`, map[string]any{
 	}
 	contains(t, read(t, dir, "auto-reviewer-prompt"),
 		"Assigned review (dedicated reviewer)", "agent-1/work", "exact head",
-		"run relevant tests", "approve", "changes", "retire", "do not modify",
+		"run relevant tests", "The configured check is the authoritative gate", "run extra per-file tests", "approve", "changes", "retire", "do not modify",
 		"do not push", "Review request: R1", "Branch: agent-1/work", "Exact head:",
 		"may only review and report")
 	contains(t, read(t, dir, "claim-out"), "dedicated reviewer")
@@ -210,6 +210,73 @@ esac`, map[string]any{
 	reviewer, err := store.AutoReviewerFor(dir, "agent-3")
 	if err != nil || reviewer == nil || reviewer.RequestID != "R1" || reviewer.Branch != "agent-1/work" || reviewer.Head == "" {
 		t.Fatalf("dedicated reviewer assignment = %+v, %v", reviewer, err)
+	}
+}
+
+func TestSingleInitialAgentRecruitsReviewerOnDemand(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    make_branch agent-1/work agent-1.txt
+    neil review request agent-1/work --note "review on demand"
+    wait_for_file reviewed-by-reviewer
+    neil merge agent-1/work
+    neil retire --reason "merged after review"
+    ;;
+  agent-2)
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "review done"
+    touch "$NEIL_RUN/reviewed-by-reviewer"
+    neil retire --reason "review done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "turns/agent-2/t1/prompt.md"),
+		"Assigned review (dedicated reviewer)", "agent-1/work")
+	if m := readMetrics(t, dir); m.InitialAgents != 1 || m.AgentsUsed != 2 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+}
+
+func TestReviewerOnboardingDoesNotWakeIdleAuthor(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    if [ -e "$NEIL_RUN/turns/agent-1/t2/turn.json" ]; then
+      test -e "$NEIL_RUN/reviewed-by-reviewer"
+      neil merge agent-1/work
+      neil retire --reason "merged after review"
+    else
+      make_branch agent-1/work agent-1.txt
+      neil review request agent-1/work --note "review wakes me only after decision"
+    fi
+    ;;
+  agent-2)
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    touch "$NEIL_RUN/reviewed-by-reviewer"
+    neil review approve "$id" --note "review done"
+    neil retire --reason "review done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	if m := readMetrics(t, dir); m.Status != "completed" || m.TurnsByAgent["agent-1"] != 2 || m.AgentsUsed != 2 {
+		t.Fatalf("unexpected metrics (idle author woke before review decision?): %+v", m)
 	}
 }
 

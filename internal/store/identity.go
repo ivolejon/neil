@@ -124,7 +124,14 @@ func OnboardAgentWithOptions(dir, id string, opts OnboardOptions) error {
 		if err := AppendJSONL(RunPaths(dir).Identities, identity); err != nil {
 			return err
 		}
-		_, err = AppendNote(dir, Note{Type: "ONBOARD", Slot: id, Account: id, Text: id + " is onboard."})
+		// A dedicated reviewer's onboarding is informational: ordinary idle
+		// agents wake from the review decision, not from seeing a reviewer
+		// appear. Waking them on onboarding burns a turn before the review exists.
+		note := Note{Type: "ONBOARD", Slot: id, Account: id, Text: id + " is onboard."}
+		if opts.ReviewOnly {
+			note.WakeTarget = NoBoardWake
+		}
+		_, err = AppendNote(dir, note)
 		return err
 	})
 }

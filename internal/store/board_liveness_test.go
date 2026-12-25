@@ -5,6 +5,35 @@ import (
 	"time"
 )
 
+func TestReviewOnlyOnboardingDoesNotWakeIdlePeers(t *testing.T) {
+	dir := fixture(t)
+	if err := OnboardAgent(dir, "agent-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := OnboardAgentWithOptions(dir, "agent-2", OnboardOptions{
+		ReviewOnly: true, ReviewRequestID: "R1", ReviewBranch: "agent-1/work", ReviewHead: "abc",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unread, err := HasUnread(dir, "agent-1", "agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unread {
+		t.Fatal("review-only onboarding woke an idle ordinary agent")
+	}
+	if err := OnboardAgent(dir, "agent-3"); err != nil {
+		t.Fatal(err)
+	}
+	unread, err = HasUnread(dir, "agent-1", "agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !unread {
+		t.Fatal("ordinary onboarding did not wake an idle peer")
+	}
+}
+
 func TestOpenClaims(t *testing.T) {
 	now := time.Now()
 	expires := now.Add(time.Hour).Format(time.RFC3339Nano)

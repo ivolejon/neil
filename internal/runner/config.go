@@ -55,7 +55,7 @@ func parseConfig(data []byte) (config, error) {
 	}
 	fields, _ := value.(map[string]any)
 	for _, migration := range []struct{ field, message string }{
-		{"workers", "set maxAgents to the concurrent active-agent limit; peerReview determines the initial team"},
+		{"workers", "set maxAgents to the concurrent active-agent limit and initialAgents if you want more than one agent to start"},
 		{"maxTurnsPerSlot", "use maxTurnsPerAgent instead"},
 		{"roles", "use maxAgents and agent instead"},
 	} {
@@ -128,12 +128,15 @@ func parseConfig(data []byte) (config, error) {
 			return c, fmt.Errorf("peerReview must be a boolean")
 		}
 	}
-	c.InitialAgents = 1
-	if c.PeerReview {
-		if c.MaxAgents < 2 {
-			return c, fmt.Errorf("maxAgents must be at least 2 when peerReview is enabled; increase maxAgents or set peerReview to false")
-		}
-		c.InitialAgents = 2
+	if c.PeerReview && c.MaxAgents < 2 {
+		return c, fmt.Errorf("maxAgents must be at least 2 when peerReview is enabled; increase maxAgents or set peerReview to false")
+	}
+	// Start with one agent and let it recruit for genuinely parallel work. A
+	// second agent from the start mostly duplicates onboarding and inventory
+	// on small tasks. Peer review still works on demand: a review request
+	// recruits a dedicated reviewer when no idle peer can take it.
+	if c.InitialAgents, err = integer("initialAgents", 1, 1, c.MaxAgents); err != nil {
+		return c, err
 	}
 	if v, present := fields["review"]; present && v != nil {
 		if c.Review, err = parseReviewConfig(v); err != nil {
