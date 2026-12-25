@@ -44,6 +44,7 @@ type runRecord struct {
 	PeerReview             bool                `json:"peerReview"`
 	AutoMerge              bool                `json:"autoMerge"`
 	Checks                 string              `json:"checks"`
+	BuildCache             bool                `json:"buildCache,omitempty"`
 	ClaimTTL               int                 `json:"claimTtlSeconds"`
 	Status                 string              `json:"status"`
 	StartedAt              string              `json:"startedAt"`
@@ -1466,7 +1467,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	record := runRecord{
 		Repo: repo, Base: base, baseBranch: baseBranch, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents, AgentLimitMode: "concurrent",
 		PartitionInitialAgents: c.partitionInitialAgentsEnabled() && c.InitialAgents > 1,
-		PeerReview:             c.PeerReview, AutoMerge: c.autoMergeEnabled(), Checks: c.Checks, ClaimTTL: c.ClaimTTL,
+		PeerReview:             c.PeerReview, AutoMerge: c.autoMergeEnabled(), Checks: c.Checks, BuildCache: c.buildCacheDir != "", ClaimTTL: c.ClaimTTL,
 		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int), OutputVersion: 1,
 	}
 	for _, entry := range c.Skills.Entries {

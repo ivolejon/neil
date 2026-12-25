@@ -32,6 +32,11 @@ func resolveBuildCacheDir(repo, runDir, configured string) (string, error) {
 		return "", fmt.Errorf("buildCacheDir must be an absolute path or start with ~/")
 	}
 	root := filepath.Clean(configured)
+	canonicalRoot, err := canonicalPathAllowMissing(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve buildCacheDir: %w", err)
+	}
+	root = canonicalRoot
 	if isWithinPath(root, repo) {
 		return "", fmt.Errorf("buildCacheDir must be outside the target repository")
 	}
@@ -44,6 +49,16 @@ func resolveBuildCacheDir(repo, runDir, configured string) (string, error) {
 	}
 	if isWithinPath(root, canonicalRepo) {
 		return "", fmt.Errorf("buildCacheDir must be outside the target repository")
+	}
+	if info, err := os.Stat(root); err == nil {
+		if !info.IsDir() {
+			return "", fmt.Errorf("buildCacheDir %s must be a directory", root)
+		}
+		if info.Mode().Perm()&0o022 != 0 {
+			return "", fmt.Errorf("buildCacheDir %s must not be group or world writable", root)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("inspect buildCacheDir: %w", err)
 	}
 	identity := repositoryCacheIdentity(repo, canonicalRepo)
 	sum := sha256.Sum256([]byte(identity))
@@ -90,6 +105,43 @@ func repositoryCacheIdentity(repo, canonicalRepo string) string {
 		local = resolved
 	}
 	return filepath.Clean(local)
+}
+
+// canonicalPathAllowMissing resolves symlinks in the longest existing prefix
+// of path so a configured cache root cannot point into the repository through
+// an existing symlink.
+func canonicalPathAllowMissing(path string) (string, error) {
+	path = filepath.Clean(path)
+	current := path
+	var tail []string
+	for {
+		info, err := os.Lstat(current)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				resolved, resolveErr := filepath.EvalSymlinks(current)
+				if resolveErr != nil {
+					return "", resolveErr
+				}
+				current = resolved
+			} else if resolved, resolveErr := filepath.EvalSymlinks(current); resolveErr == nil {
+				current = resolved
+			}
+			break
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		tail = append([]string{filepath.Base(current)}, tail...)
+		current = parent
+	}
+	for _, part := range tail {
+		current = filepath.Join(current, part)
+	}
+	return filepath.Clean(current), nil
 }
 
 func isWithinPath(path, parent string) bool {

@@ -83,6 +83,29 @@ func TestBuildCacheConfigAndResolution(t *testing.T) {
 	if shared1 != shared2 {
 		t.Fatalf("clones with same origin split cache scope: %q vs %q", shared1, shared2)
 	}
+	// A symlinked root that resolves into the repository is rejected.
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rootLink := filepath.Join(base, "root-inside-repo")
+	if err := os.Symlink(repo, rootLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveBuildCacheDir(repo, runDir, rootLink); err == nil {
+		t.Fatal("buildCacheDir symlink into repository accepted")
+	}
+	// A group/world-writable cache root is rejected.
+	unsafeRoot := filepath.Join(base, "world-writable")
+	if err := os.Mkdir(unsafeRoot, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unsafeRoot, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveBuildCacheDir(repo, runDir, unsafeRoot); err == nil || !strings.Contains(err.Error(), "group or world writable") {
+		t.Fatalf("world-writable root error = %v", err)
+	}
 	root2 := filepath.Join(base, "cache-symlink")
 	scoped2, err := resolveBuildCacheDir(repo, runDir, root2)
 	if err != nil {
