@@ -17,8 +17,8 @@ Senast uppdaterad: 2026-12-24.
 | [4. Teamoptimering](04-teamoptimering.md) | Klar | PR #12, #11, #25–#29: duplicate claims/recruits, retire-rekommendationer, `recruit --help`, auto-reviewer-race, claim-ägande, work inventory, work items och status | – |
 | [5. Wake](05-wake.md) | Klar | PR #15: startramp, rate-limit/backoff och tester | – |
 | [6. Hooks](06-hooks.md) | Klar | PR #17 + PR #18: hook-protokoll, actions, miljö, trust-varning och dokumentation; completion note i [06-hooks.md](06-hooks.md) | – |
-| [7. Specialistagenter](07-specialistagenter.md) | Pågår | Neil-körning `neil-2655256854` (tester-skill, `skillAgents`, dashboardprojektion) | Inväntar avslutad körning och PR/merge |
-| [8. Persistens](08-persistens.md) | Planerad | – | `--run-dir`, `neil runs`, `neil resume`, arkiv |
+| [7. Specialistagenter](07-specialistagenter.md) | Klar | PR #19: tester-skill, `skillAgents`, specialistisolering och dashboardprojektion | – |
+| [8. Persistens](08-persistens.md) | Parkerad | Beslut: run-arkiv/resume behövs inte i denna omgång | – |
 | [9. Dashboard](09-dashboard.md) | Klar | PR #8/#13/#16 och reviewer-utfall från PR #14: usage, live usage-tidsserie, meddelandekarta, reviewer-utfall och ”Working on”; denna körning: opt-in `--show-code` diff-/Git-vy, skill-/hook-/watchdog-events och teststatusavstämning | – |
 | [10. MCP](10-mcp.md) | Planerad | – | `neil mcp` över stdio |
 | [Parkerat: sandbox](11-sandbox-senare.md) | Parkerad | – | Utanför aktuell plan |

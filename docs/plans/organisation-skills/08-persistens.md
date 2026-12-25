@@ -1,5 +1,7 @@
 # Del 8 – Run-arkiv och resume
 
+**Status: Parkerad.** Beslut: run-arkiv/resume behövs inte i denna omgång; planen behålls som referens.
+
 ## Syfte
 
 Dagens run-katalog ligger i en temporär katalog. Användare ska kunna spara, inspektera och återuppta en körning.

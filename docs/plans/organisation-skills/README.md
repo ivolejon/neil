@@ -69,8 +69,8 @@ Aktuell status per del och uppföljning finns i [STATUS.md](STATUS.md).
 | [4. Teamoptimering](04-teamoptimering.md) | Klar | duplicate-claim-detektion, rekryteringsavvisning, adaptiva team-signaler | Del 1 | Dubbletter stoppas med förklaring; jämlika agenter och claim-TTL bevaras |
 | [5. Wake](05-wake.md) | Klar | progressiv startramp, backoff, rate-limit-hänsyn | Del 1 | Små team påverkas inte; stora team får mätbar utspridning |
 | [6. Hooks](06-hooks.md) | Klar | externt hook-protokoll, JSON-actions, timeout, trust-varning, dokumentation | Del 1 | En trasig hook stoppar inte körningen; actions valideras; inga Pythonkrav |
-| [7. Specialistagenter](07-specialistagenter.md) | Pågår | separata testagenter/judge, testartefakt, resultatrapportering, `skillAgents` | Del 1, 2, 3, 6 | Teamet kan köra utan skill; med skill påverkas inte teamets `maxAgents` |
-| [8. Persistens](08-persistens.md) | Planerad | `--run-dir`, `neil runs`, `neil resume`, arkiv | Del 1 | Avbrott ger tydlig okänd/avbruten status; resume duplicerar inte redan mergade ändringar |
+| [7. Specialistagenter](07-specialistagenter.md) | Klar | separata testagenter/judge, testartefakt, resultatrapportering, `skillAgents` | Del 1, 2, 3, 6 | Teamet kan köra utan skill; med skill påverkas inte teamets `maxAgents` |
+| [8. Persistens](08-persistens.md) | Parkerad | `--run-dir`, `neil runs`, `neil resume`, arkiv | Del 1 | Avbrott ger tydlig okänd/avbruten status; resume duplicerar inte redan mergade ändringar |
 | [9. Dashboard](09-dashboard.md) | Klar | budget/usage, meddelandekarta, teststatus, skill-/hook-/watchdog-events och opt-in `--show-code` diff-/Git-vy | Del 1–3 | Read-only; Host/CSP-skydd; ingen filåtkomst utan explicit opt-in |
 | [10. MCP](10-mcp.md) | Planerad | `neil mcp` över stdio som tunn adapter till board, meddelanden och lifecycle | Del 1 | Samma validering och audit-logg som CLI:t; CLI är fortsatt canonical |
 | [Parkerat: sandbox](11-sandbox-senare.md) | Parkerad | Opt-in sandbox och nätverkspolicy | – | Ingår inte i denna plan; tas upp senare |
