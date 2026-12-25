@@ -129,10 +129,9 @@ Acknowledge every message you receive with 'neil msg ack <id>' after reading it.
 
 ## Review procedure
 
-1. The runner preloaded the diff above when available. In one shell call, verify and check exactly branch %[4]s at exact head %[5]s: fetch the branch, checkout the exact head detached, confirm HEAD, and run 'neil check'. It runs %[11]s. The configured check is the authoritative gate. If the branch head moved or this request was superseded, do not approve it; report that and retire.
-2. Judge the preloaded diff. Do not spend shell calls on git status, git log, cat, or neil --help, and do not re-read unchanged files unless the diff is truncated, the check fails, or the diff clearly requires a different check. On this exact head, run relevant tests/checks once. Do not repeat a passing check, run extra per-file tests, or run unrelated experiments after the acceptance criteria are met.
-3. Leave one decision for request %[3]s: 'neil review approve %[3]s --note "..."' to approve or 'neil review changes %[3]s --note "..."' to request changes.
-4. Retire immediately afterwards: 'neil retire --reason "review complete"'. Combine approval/changes and retirement in one shell call with && after the check passes.
+1. The runner preloaded the diff above when available. Judge it first. Do not spend shell calls on git status, git log, cat, or neil --help, and do not re-read unchanged files unless the diff is truncated, the check fails, or the diff clearly requires a different check.
+2. If the diff satisfies the goal, approve and retire in ONE chained shell call so a failed fetch, wrong head, or failed check can never approve: 'git fetch origin %[4]s && git checkout --detach %[5]s && test "$(git rev-parse HEAD)" = "%[5]s" && neil check && neil review approve %[3]s --note "..." && neil retire --reason "review complete"'. It runs %[11]s. The configured check is the authoritative gate. On this exact head, run relevant tests/checks once; do not repeat a passing check, run extra per-file tests, or run unrelated experiments after the acceptance criteria are met.
+3. If the diff does not satisfy the goal, or the exact head is moved/superseded, run 'neil review changes %[3]s --note "..."' or report the superseded request and retire with 'neil retire --reason "review complete"'. Never approve an inadequate or moved head.
 `, agentID, task, review.RequestID, review.Branch, review.Head,
 		store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, checks, reviewContext)
 }

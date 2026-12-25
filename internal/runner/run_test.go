@@ -1088,6 +1088,49 @@ esac`, map[string]any{
 	f.sourceUntouched()
 }
 
+func TestAutoMergeKeepsAuthorActiveWhenOtherClaimsRemain(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    if [ ! -e "$NEIL_RUN/a1-requested" ]; then
+      neil claim "first area" --delegation first > /dev/null
+      neil claim "second area" --delegation second > /dev/null
+      make_branch agent-1/first first.txt
+      neil check > /dev/null
+      neil review request agent-1/first --note "First area ready" > /dev/null
+      touch "$NEIL_RUN/a1-requested"
+    else
+      neil retire --reason "remaining work complete"
+    fi
+    ;;
+  agent-2)
+    id=$(neil review list | awk '$2 == "branch=agent-1/first" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "approved first"
+    neil retire --reason "review done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "checks": `test -f first.txt`,
+		"output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "turns/agent-1/t2/prompt.md"), "Auto-merged R1", "agent-1/first", "Continue with your remaining work")
+	m := readMetrics(t, dir)
+	if m.Status != "completed" || m.TurnsByAgent["agent-1"] != 2 || m.TurnsByAgent["agent-2"] != 1 || m.Main == f.base {
+		t.Fatalf("unexpected metrics with remaining work: %+v", m)
+	}
+	identity, err := store.GetIdentity(dir, "agent-1")
+	if err != nil || identity == nil || identity.Status != "retired" {
+		t.Fatalf("agent-1 identity = %+v, %v", identity, err)
+	}
+	f.sourceUntouched()
+}
+
 func TestAutoMergeFailureWakesAuthorWithReason(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
