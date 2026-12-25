@@ -2,11 +2,12 @@ package runner
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/ivolejon/neil/internal/store"
 )
 
-func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, snapshot store.Snapshot) string {
+func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, reviewContext string, snapshot store.Snapshot) string {
 	boardTitle := "Shared context board (unread since your last turn)"
 	if first {
 		boardTitle = "Shared context board (recent)"
@@ -16,11 +17,14 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
 	}
 	if review != nil {
-		return reviewerPrompt(task, dir, head, c, agentID, cwd, review, snapshot)
+		return reviewerPrompt(task, dir, head, c, agentID, cwd, review, reviewContext, snapshot)
 	}
 	reviewSection := ""
 	if notice != nil {
-		reviewSection = fmt.Sprintf("\n## Open review request needing a reviewer\n\n- Review request: %s\n- Branch: %s\n- Exact head: %s\n\nFetch the branch, inspect the diff, run relevant tests, then approve or request changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'.\n", notice.RequestID, notice.Branch, notice.Head, notice.RequestID, notice.RequestID)
+		reviewSection = fmt.Sprintf("\n## Open review request needing a reviewer\n\n- Review request: %s\n- Branch: %s\n- Exact head: %s\n\nThe runner preloaded the exact branch diff below when available. Use it first instead of spending a round re-fetching just to read the diff; still verify the exact head and run the configured check before approving or requesting changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'.\n", notice.RequestID, notice.Branch, notice.Head, notice.RequestID, notice.RequestID)
+		if reviewContext != "" {
+			reviewSection += "\n### Preloaded diff\n\n" + reviewContext + "\n"
+		}
 	}
 	checks := "the repository tests (no automatic check is configured)"
 	if c.Checks != "" {
@@ -81,10 +85,13 @@ Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>
 Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation)
 }
 
-func reviewerPrompt(task, dir, head string, c config, agentID, cwd string, review *reviewAssignment, snapshot store.Snapshot) string {
+func reviewerPrompt(task, dir, head string, c config, agentID, cwd string, review *reviewAssignment, reviewContext string, snapshot store.Snapshot) string {
 	checks := "the repository tests (no automatic check is configured)"
 	if c.Checks != "" {
 		checks = "the configured check (" + c.Checks + ")"
+	}
+	if strings.TrimSpace(reviewContext) == "" {
+		reviewContext = "(not available; fetch the branch and inspect the diff)"
 	}
 	return fmt.Sprintf(`You are %[1]s. Neil auto-recruited you as a dedicated reviewer for one exact review request.
 You may only review and report: do not modify repository code, do not edit, do not commit, do not push, do not claim work, and do not merge.
@@ -116,12 +123,16 @@ Acknowledge every message you receive with 'neil msg ack <id>' after reading it.
 - The 'neil' CLI is on PATH with NEIL_RUN and NEIL_AGENT set for you.
 - Do not push to any external remote or change external systems.
 
+## Preloaded branch diff (bounded)
+
+%[12]s
+
 ## Review procedure
 
-1. Fetch and inspect exactly branch %[4]s at exact head %[5]s (for example 'git fetch origin %[4]s' and 'git diff origin/main...FETCH_HEAD'). If the branch head moved or this request was superseded, do not approve it; report that and retire.
-2. Read the diff and run relevant tests/checks once on this exact head: %[11]s. Prefer 'neil check' on the clean exact head so the configured check result is recorded and reused; it runs %[11]s. The configured check is the authoritative gate. Approve as soon as the diff and that check are adequate; do not repeat a passing check, run extra per-file tests, or run unrelated experiments unless the configured check fails or the diff clearly requires a different check.
+1. The runner preloaded the diff above when available. Use it first; fetch/checkout exactly branch %[4]s at exact head %[5]s only to verify HEAD and run the check, not to re-read unchanged files unless the diff is truncated or insufficient. If the branch head moved or this request was superseded, do not approve it; report that and retire.
+2. Verify the exact head and run relevant tests/checks once on this exact head: %[11]s. Prefer 'neil check' on the clean exact head so the configured check result is recorded and reused; it runs %[11]s. The configured check is the authoritative gate. Approve as soon as the diff and that check are adequate; do not repeat a passing check, run extra per-file tests, or run unrelated experiments unless the configured check fails or the diff clearly requires a different check.
 3. Leave one decision for request %[3]s: 'neil review approve %[3]s --note "..."' to approve or 'neil review changes %[3]s --note "..."' to request changes.
 4. Retire immediately afterwards: 'neil retire --reason "review complete"'.
 `, agentID, task, review.RequestID, review.Branch, review.Head,
-		store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, checks)
+		store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, checks, reviewContext)
 }

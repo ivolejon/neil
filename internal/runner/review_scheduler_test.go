@@ -170,7 +170,8 @@ esac`, map[string]any{
 	}
 	contains(t, read(t, dir, "auto-reviewer-prompt"),
 		"Assigned review (dedicated reviewer)", "agent-1/work", "exact head",
-		"run relevant tests", "The configured check is the authoritative gate", "run extra per-file tests", "approve", "changes", "retire", "do not modify",
+		"Preloaded branch diff", "agent-1.txt", "neil check", "run relevant tests",
+		"The configured check is the authoritative gate", "run extra per-file tests", "approve", "changes", "retire", "do not modify",
 		"do not push", "Review request: R1", "Branch: agent-1/work", "Exact head:",
 		"may only review and report")
 	contains(t, read(t, dir, "claim-out"), "dedicated reviewer")

@@ -234,7 +234,13 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	if err != nil {
 		return false, err
 	}
-	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, snapshot)
+	reviewContext := ""
+	if review != nil {
+		reviewContext = buildReviewDiffContext(ctx, team, head, review.Branch, review.Head)
+	} else if notice != nil {
+		reviewContext = buildReviewDiffContext(ctx, team, head, notice.Branch, notice.Head)
+	}
+	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, reviewContext, snapshot)
 	// Read live usage after preparation, before committing to launch. A peer
 	// can exhaust the budget while this turn waits for Git or reads its prompt.
 	if err := budget.checkTurnBudget(dir); err != nil {
