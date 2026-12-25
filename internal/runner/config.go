@@ -17,6 +17,8 @@ type config struct {
 	Agent                            []string
 	Timeout, RunTimeout, WakeStagger time.Duration
 	Checks                           string
+	BuildCacheDir                    string
+	buildCacheDir                    string
 	PeerReview                       bool
 	Output                           outputConfig
 	Skills                           skillSettings
@@ -135,6 +137,12 @@ func parseConfig(data []byte) (config, error) {
 		var ok bool
 		if c.Checks, ok = v.(string); !ok || strings.ContainsRune(c.Checks, '\x00') {
 			return c, fmt.Errorf("checks must be a string")
+		}
+	}
+	if v := fields["buildCacheDir"]; v != nil {
+		var ok bool
+		if c.BuildCacheDir, ok = v.(string); !ok || strings.ContainsRune(c.BuildCacheDir, '\x00') {
+			return c, fmt.Errorf("buildCacheDir must be a string")
 		}
 	}
 	c.PeerReview = true

@@ -164,6 +164,7 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | `claimTtlSeconds` | How long a claim is visible as active. |
 | `peerReview` | Whether a peer must approve before merge (`true` by default). |
 | `checks` | Shell command run against the proposed merge in the integration checkout. |
+| `buildCacheDir` | Optional opt-in trusted directory for cross-run build caches (absolute path or `~/...`). Neil rejects paths inside the target repository or run directory, scopes the cache by the canonical repository path in a private `0700` subdirectory, and exposes it to adapters and checks as `NEIL_BUILD_CACHE_DIR`. Map it to tool-specific cache variables in `checks` or the adapter command, for example `ZIG_LOCAL_CACHE_DIR="$NEIL_BUILD_CACHE_DIR/zig-local" zig build test`. Disabled by default. |
 | `agent` | Command and arguments for the agent CLI. Neil substitutes an argument that is exactly `{prompt}`, or sends the prompt on stdin if no such argument exists. |
 | `output` | Optional branch and patch settings. Omit for a local `chore/{runId}` branch and no patch. |
 | `skills` | Optional list of Go-loop skills: `name` and one of `command` or `builtin`. Supports [opt-in liveness skills](#liveness-and-progress) and the [specialist tester skill](#specialist-test-agents-tester-skill). If both `skills` and `hooks` are absent or empty, the skill loop stays disabled. |

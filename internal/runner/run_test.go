@@ -1022,6 +1022,51 @@ esac`, map[string]any{
 	f.sourceUntouched()
 }
 
+func TestBuildCacheDirPropagatesToAgentAndMergeChecks(t *testing.T) {
+	f := setup(t)
+	cacheRoot := filepath.Join(f.dir, "build-cache")
+	cacheFile := filepath.Join(f.dir, "check-cache-env")
+	checks := `printf '%s' "$NEIL_BUILD_CACHE_DIR" > '` + cacheFile + `'; test "$(cat greeting.txt)" = hello`
+	dir, output, err := f.run(`
+printf '%s' "$NEIL_BUILD_CACHE_DIR" > "$NEIL_RUN/agent-cache"
+printf 'cache\n' > cache.txt
+git fetch origin main
+git checkout -b agent-1/cache origin/main
+git add cache.txt
+git commit -m "cache test"
+git push origin agent-1/cache
+neil merge agent-1/cache
+neil retire --reason "cache test done"
+`, map[string]any{
+		"peerReview": false, "buildCacheDir": cacheRoot, "checks": checks, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	agentCache := strings.TrimSpace(read(t, dir, "agent-cache"))
+	checkCache := strings.TrimSpace(readFile(t, cacheFile))
+	if agentCache == "" || agentCache != checkCache {
+		t.Fatalf("cache env mismatch: agent=%q check=%q", agentCache, checkCache)
+	}
+	if !strings.HasPrefix(agentCache, cacheRoot+string(filepath.Separator)) {
+		t.Fatalf("cache dir %q is not under configured root %q", agentCache, cacheRoot)
+	}
+	info, err := os.Stat(agentCache)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("cache scope dir = %v, %v", info, err)
+	}
+	f.sourceUntouched()
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func TestPartitionedInitialAgentsRetireUnneededStarter(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(`

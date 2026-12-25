@@ -129,6 +129,7 @@ func parseRecruitArgs(args []string) (recruitArgs, error) {
 type session struct {
 	// The shared board and review schemas reuse both identity envelope fields.
 	runDir, slot, account, cwd string
+	buildCacheDir              string
 	stable                     bool
 }
 
@@ -157,7 +158,7 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 			return RecruitUsage, nil
 		}
 	}
-	w := session{runDir: getenv("NEIL_RUN"), cwd: cwd}
+	w := session{runDir: getenv("NEIL_RUN"), cwd: cwd, buildCacheDir: getenv("NEIL_BUILD_CACHE_DIR")}
 	if w.runDir == "" {
 		return "", errors.New("NEIL_RUN and NEIL_AGENT must be set; run from a Neil agent turn")
 	}
@@ -237,7 +238,8 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		if len(pos) != 1 {
 			return "", errors.New("merge requires <branch>")
 		}
-		return integration.Merge(w.runDir, w.cwd, w.slot, w.account, pos[0], config.PeerReview == nil || *config.PeerReview, config.Checks)
+		result, err := integration.MergeWithResultWithCache(context.Background(), w.runDir, w.cwd, w.slot, w.account, pos[0], config.PeerReview == nil || *config.PeerReview, config.Checks, w.buildCacheDir)
+		return result.Summary, err
 	case "finish":
 		return w.finish(args, config)
 	case "check":
@@ -267,7 +269,7 @@ func (w session) finish(args []string, config runConfig) (string, error) {
 	}
 	branch := pos[0]
 	peerReview := config.PeerReview == nil || *config.PeerReview
-	result, err := integration.MergeWithResult(w.runDir, w.cwd, w.slot, w.account, branch, peerReview, config.Checks)
+	result, err := integration.MergeWithResultWithCache(context.Background(), w.runDir, w.cwd, w.slot, w.account, branch, peerReview, config.Checks, w.buildCacheDir)
 	if err != nil {
 		return "", err
 	}
@@ -347,7 +349,7 @@ func (w session) check(args []string, config runConfig) (string, error) {
 	} else if cached != nil {
 		return fmt.Sprintf("check already passed for tree %s", short), nil
 	}
-	output, err := integration.RunChecks(context.Background(), w.cwd, checks)
+	output, err := integration.RunChecksWithCache(context.Background(), w.cwd, checks, w.buildCacheDir)
 	if err != nil {
 		return "", fmt.Errorf("check failed for tree %s: %w", short, err)
 	}

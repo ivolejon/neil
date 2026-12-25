@@ -333,7 +333,7 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 			stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
 		}
 		attemptStarted := time.Now()
-		attemptFailure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
+		attemptFailure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir, c.buildCacheDir)
 		adapterElapsed += time.Since(attemptStarted)
 		var attemptLive piUsageResult
 		if stopFollowing != nil {
@@ -931,7 +931,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		r.pendingAutoMergeAgents[agent.id] = true
 		p.log("Auto-merging approved %s branch=%s head=%s for %s\n", req.ID, req.Branch, req.Head, agent.id)
 		go func() {
-			result, err := integration.MergeWithResultContext(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks)
+			result, err := integration.MergeWithResultWithCache(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks, c.buildCacheDir)
 			// Always deliver the outcome so a cancelled run cannot leave a
 			// pending merge blocking quiescence.
 			mergeOutcomes <- autoMergeOutcome{agent: agent, request: req, result: result, err: err}
@@ -1453,6 +1453,11 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if err != nil {
 		return err
 	}
+	cacheDir, err := resolveBuildCacheDir(repo, dir, c.BuildCacheDir)
+	if err != nil {
+		return errors.Join(err, os.Remove(dir))
+	}
+	c.buildCacheDir = cacheDir
 	output, err := c.Output.resolve(ctx, repo, dir)
 	if err != nil {
 		return errors.Join(err, os.Remove(dir))
@@ -1492,6 +1497,9 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	}()
 	p := progress{out: out}
 	p.log("Run directory: %s\nBase commit: %s\n", dir, base)
+	if c.buildCacheDir != "" {
+		p.log("Build cache: %s\n", c.buildCacheDir)
+	}
 	paths, err := store.EnsureSharedLayout(dir)
 	if err != nil {
 		return err
