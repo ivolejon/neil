@@ -38,6 +38,13 @@ let playing = false;
 let lastFrame = 0;
 let animation;
 const panels = new Map();
+let openMarker;
+let eventToastTimer;
+const eventToast = node('div', 'event-toast');
+eventToast.id = 'timeline-event-toast';
+eventToast.setAttribute('role', 'status');
+eventToast.setAttribute('aria-live', 'polite');
+eventToast.setAttribute('aria-atomic', 'true');
 let deliveryTab = 'reviews';
 let messageTab = 'messages';
 let laneViews = new Map();
@@ -209,15 +216,95 @@ const eventActor = e => e.account || e.slot || 'Run';
 const eventTitle = e => `${e.kind} · ${e.label}`;
 const eventTime = e => `${iso(e.time).slice(0, 10)} ${clock(e.time)}`;
 
+const eventToastDurationMs = 7000;
+
+function fillEventToast(event) {
+  const title = node('strong', '', eventTitle(event));
+  const time = node('time', 'mono', eventTime(event));
+  time.dateTime = event.at;
+  const meta = node('div', 'entry-meta');
+  meta.append(node('span', '', eventActor(event)), time);
+  eventToast.replaceChildren(title, meta, node('p', 'entry-text', event.text || 'No recorded text.'));
+}
+
+function positionEventToast() {
+  if (!openMarker || !eventToast.isConnected) return;
+  const rect = openMarker.button.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const root = document.documentElement;
+  const x = viewport?.offsetLeft || 0;
+  const y = viewport?.offsetTop || 0;
+  const width = Math.min(viewport?.width ?? root.clientWidth, root.clientWidth);
+  const height = Math.min(viewport?.height ?? root.clientHeight, root.clientHeight);
+  const gap = 8;
+  const below = y + height - rect.bottom - 2 * gap;
+  const above = rect.top - y - 2 * gap;
+  eventToast.style.maxWidth = `${Math.max(0, width - 2 * gap)}px`;
+  eventToast.style.maxHeight = `${Math.max(0, Math.min(height - 2 * gap, Math.max(above, below, 128)))}px`;
+  const box = eventToast.getBoundingClientRect();
+  const left = rect.left + (rect.width - box.width) / 2;
+  const top = box.height <= below || below >= above ? rect.bottom + gap : rect.top - gap - box.height;
+  eventToast.style.left = `${Math.max(x + gap, Math.min(left, x + width - gap - box.width))}px`;
+  eventToast.style.top = `${Math.max(y + gap, Math.min(top, y + height - gap - box.height))}px`;
+}
+
+function closeEventToast(restoreFocus = true) {
+  clearTimeout(eventToastTimer);
+  eventToastTimer = null;
+  if (!openMarker) return;
+  const { button } = openMarker;
+  openMarker = null;
+  button.setAttribute('aria-expanded', 'false');
+  button.removeAttribute('aria-controls');
+  if (restoreFocus && eventToast.contains(document.activeElement)) button.focus({ preventScroll: true });
+  eventToast.remove();
+}
+
+function showEventToast(marker) {
+  if (openMarker === marker) {
+    closeEventToast();
+    return;
+  }
+  closeEventToast(false);
+  openMarker = marker;
+  marker.button.setAttribute('aria-expanded', 'true');
+  marker.button.setAttribute('aria-controls', eventToast.id);
+  fillEventToast(marker.event);
+  document.body.append(eventToast);
+  positionEventToast();
+  clearTimeout(eventToastTimer);
+  eventToastTimer = setTimeout(() => closeEventToast(false), eventToastDurationMs);
+}
+
 function makeMarker(event) {
   const anchor = node('div', 'event-anchor');
-  const dot = node('span', 'event-dot');
-  dot.setAttribute('role', 'img');
-  dot.setAttribute('aria-label', `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}`);
-  dot.title = `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}\n${event.text || ''}`.trim();
-  anchor.append(dot);
-  return { anchor, event };
+  const button = node('button', 'event-dot');
+  button.type = 'button';
+  button.setAttribute('aria-label', `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}`);
+  button.setAttribute('aria-expanded', 'false');
+  button.title = `${eventTitle(event)} · ${eventActor(event)} · ${eventTime(event)}`;
+  anchor.append(button);
+  const marker = { anchor, button, event };
+  button.addEventListener('click', clickEvent => {
+    clickEvent.stopPropagation();
+    showEventToast(marker);
+  });
+  return marker;
 }
+
+document.addEventListener('click', event => {
+  if (openMarker && !openMarker.anchor.contains(event.target) && !eventToast.contains(event.target)) closeEventToast(false);
+});
+document.addEventListener('keydown', event => {
+  if (openMarker && event.key === 'Escape' && !event.defaultPrevented) {
+    event.preventDefault();
+    closeEventToast();
+  }
+});
+window.addEventListener('resize', positionEventToast);
+window.addEventListener('scroll', positionEventToast, { passive: true });
+window.visualViewport?.addEventListener('resize', positionEventToast);
+window.visualViewport?.addEventListener('scroll', positionEventToast);
 
 // Keep existing children in place on polling and replay, including the native
 // button between keydown and keyup. Only insert, remove or move changed nodes.
@@ -351,9 +438,9 @@ function renderLanes(identities, turns, events) {
       const marker = markers.get(e.markerKey) || makeMarker(e);
       marker.event = e;
       marker.anchor.style.left = pct(e.time);
-      const dot = marker.anchor.firstChild;
-      dot.setAttribute('aria-label', `${eventTitle(e)} · ${eventActor(e)} · ${eventTime(e)}`);
-      dot.title = `${eventTitle(e)} · ${eventActor(e)} · ${eventTime(e)}\n${e.text || ''}`.trim();
+      marker.button.setAttribute('aria-label', `${eventTitle(e)} · ${eventActor(e)} · ${eventTime(e)}`);
+      marker.button.title = `${eventTitle(e)} · ${eventActor(e)} · ${eventTime(e)}`;
+      if (marker === openMarker) fillEventToast(e);
       return [e.markerKey, marker];
     }));
     syncChildren(markerLayer, [...view.markers.values()].map(marker => marker.anchor));
@@ -361,6 +448,7 @@ function renderLanes(identities, turns, events) {
   });
   laneViews = nextViews;
   syncChildren(container, rows.length ? rows : [empty('No agent activity at this point for this selection.')]);
+  if (openMarker && !openMarker.button.isConnected) closeEventToast(false);
   if (hadTimelineFocus && document.activeElement !== active) {
     (active.isConnected ? active : $('timeline-title')).focus({ preventScroll: true });
   }
