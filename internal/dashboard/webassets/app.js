@@ -1444,7 +1444,7 @@ async function poll() {
   } catch {
     notice(run ? 'Refresh failed. Showing the last loaded data; retrying…' : 'Could not load the run snapshot. Retrying…', true);
   } finally {
-    setTimeout(poll, 1500);
+    setTimeout(poll, 750);
   }
 }
 
