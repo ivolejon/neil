@@ -45,6 +45,7 @@ eventToast.id = 'timeline-event-toast';
 eventToast.setAttribute('role', 'status');
 eventToast.setAttribute('aria-live', 'polite');
 eventToast.setAttribute('aria-atomic', 'true');
+let activityTab = 'turns';
 let deliveryTab = 'reviews';
 let messageTab = 'messages';
 let laneViews = new Map();
@@ -360,8 +361,15 @@ function makeLane(slot) {
   return { row, desc, decoration, markerLayer, list, markers: new Map() };
 }
 
-function renderLanes(identities, turns, events) {
+function renderLanes(identities, turns, events, usage = []) {
   const lanes = new Map();
+  const usageByAgent = new Map();
+  for (const record of usage) {
+    const name = usageAgentName(record);
+    if (!name) continue;
+    if (!usageByAgent.has(name)) usageByAgent.set(name, []);
+    usageByAgent.get(name).push(record);
+  }
   const reviewerByAgent = new Map((run.reviewers || []).map(reviewer => [reviewer.agent, reviewer]));
   const include = (slot, account) => {
     const key = identityKey(slot, account);
@@ -413,7 +421,33 @@ function renderLanes(identities, turns, events) {
     const workingText = workingOnLabel(lane.events, reviewer, retired);
     const working = workingText ? node('span', 'lane-working', workingText) : null;
     if (working) working.title = working.textContent;
-    desc.replaceChildren(title, ...(working ? [working] : []), node('span', 'lane-summary', summary));
+    const usageKey = account || slot;
+    const laneUsage = summarizeUsageCoverage(usageByAgent.get(usageKey) || [], lane.turns);
+    const laneTokenState = usageMetricState(laneUsage, 'tokens');
+    const laneCostState = usageMetricState(laneUsage, 'cost');
+    const laneUsageState = laneTokenState === 'known' && laneCostState === 'known' ? 'known'
+      : laneTokenState === 'unknown' && laneCostState === 'unknown' ? 'unknown' : 'partial';
+    const tokenText = laneTokenState === 'unknown' ? 'unknown'
+      : `${formatCompactTokens(laneUsage.totalTokens)}${laneTokenState === 'partial' ? ' + unknown' : ''}`;
+    const costText = laneCostState === 'unknown' ? 'unknown'
+      : `${formatUsageUsd(laneUsage.costUsd)}${laneCostState === 'partial' ? ' + unknown' : ''}`;
+    const usageButton = node('button', 'lane-usage');
+    usageButton.type = 'button';
+    usageButton.dataset.state = laneUsageState;
+    usageButton.append(`${tokenText} tok · ${costText}`);
+    const usageChip = node('span', 'chip usage-chip', laneUsageState === 'known' ? 'complete' : laneUsageState === 'partial' ? 'partial unknown' : 'unknown');
+    usageChip.dataset.state = laneUsageState;
+    usageButton.append(usageChip);
+    usageButton.title = `Visa Usage & cost för ${label}`;
+    if (usageKey) {
+      usageButton.addEventListener('click', () => {
+        const focus = $('focus');
+        if ([...focus.options].some(option => option.value === usageKey)) focus.value = usageKey;
+        activityTab = 'usage';
+        render();
+      });
+    }
+    desc.replaceChildren(title, ...(working ? [working] : []), node('span', 'lane-summary', summary), usageButton);
     const bars = [];
     const entries = [];
     list.setAttribute('aria-label', `${label} turn intervals`);
@@ -727,6 +761,14 @@ function renderUsage(records, turns, identities) {
   coverage.dataset.state = tokenState === 'known' && costState === 'known' ? 'known' : tokenState === 'unknown' && costState === 'unknown' ? 'unknown' : 'partial';
   coverage.textContent = coverage.dataset.state === 'known' ? 'Usage complete'
     : coverage.dataset.state === 'partial' ? 'Partial usage' : 'Usage unknown';
+  const tabSummary = $('usage-tab-summary');
+  if (tabSummary) {
+    const tabTokens = tokenState === 'unknown' ? 'unknown tok'
+      : `${formatCompactTokens(overall.totalTokens)}${tokenState === 'partial' ? ' + unknown' : ''} tok`;
+    const tabCost = costState === 'unknown' ? 'unknown'
+      : `${formatUsageUsd(overall.costUsd)}${costState === 'partial' ? ' + unknown' : ''}`;
+    tabSummary.textContent = `${tabTokens} · ${tabCost}`;
+  }
 
   const cards = [
     [formatUsageTokens(overall), `Tokens · ${usageCoverageNote(overall, 'tokens')}`, tokenState],
@@ -1503,6 +1545,16 @@ function runStatusText(run, position) {
   }
 }
 
+function applyActivityTab() {
+  const turns = activityTab === 'turns';
+  $('activity-tab-turns').setAttribute('aria-selected', turns ? 'true' : 'false');
+  $('activity-tab-usage').setAttribute('aria-selected', turns ? 'false' : 'true');
+  $('activity-tab-turns').tabIndex = turns ? 0 : -1;
+  $('activity-tab-usage').tabIndex = turns ? -1 : 0;
+  $('activity-view-turns').hidden = !turns;
+  $('activity-view-usage').hidden = turns;
+}
+
 function render() {
   const { start, end, finished } = run;
   $('run-name').textContent = run.name || 'Agent activity';
@@ -1533,7 +1585,8 @@ function render() {
     !inFocus(e) && messageRoute(e)?.to === $('focus').value) : [];
   const coordination = received.length ? [...events, ...received].sort((a, b) => a.time - b.time) : events;
   const usage = run.usage.filter(u => Number.isFinite(u.time) && u.time <= position && inUsageFocus(u));
-  renderLanes(identities, turns, events);
+  applyActivityTab();
+  renderLanes(identities, turns, events, usage);
   renderUsage(usage, turns, identities);
   renderEvents(coordination);
   renderCode(run.code, position, finished);
@@ -1593,6 +1646,17 @@ $('scrub').addEventListener('keydown', event => {
     seek(position - run.start + step * increments[event.key]);
   }
 });
+$('activity-tab-turns').addEventListener('click', () => { activityTab = 'turns'; render(); });
+$('activity-tab-usage').addEventListener('click', () => { activityTab = 'usage'; render(); });
+const activityTabKeydown = event => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  activityTab = (event.key === 'ArrowLeft' || event.key === 'Home') ? 'turns' : 'usage';
+  render();
+  $(activityTab === 'turns' ? 'activity-tab-turns' : 'activity-tab-usage').focus();
+};
+$('activity-tab-turns').addEventListener('keydown', activityTabKeydown);
+$('activity-tab-usage').addEventListener('keydown', activityTabKeydown);
 $('focus').addEventListener('change', render);
 
 function notice(text, isError) {
