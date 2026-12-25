@@ -368,42 +368,6 @@ function testResultSummary(results) {
   return { ...counts, state, text: counts.total ? parts.join(' · ') : 'No results yet' };
 }
 
-function renderTestResults(results, position) {
-  const list = $('test-results');
-  const status = $('test-results-status');
-  const shown = testResultsUpTo(results, position);
-  const summary = testResultSummary(shown);
-  status.textContent = summary.text;
-  status.dataset.state = summary.state;
-  if (!shown.length) {
-    list.replaceChildren(node('li', 'empty', 'No specialist test results at this point for this selection.'));
-    return;
-  }
-  list.replaceChildren(...shown.map(result => {
-    const item = node('li', 'test-result');
-    item.dataset.status = result.status;
-    item.style.setProperty('--agent', agentColor(result.agent));
-    const headline = node('div', 'test-result-head');
-    const badge = node('span', 'chip test-status', testResultStatusText(result.status));
-    badge.dataset.state = result.status;
-    headline.append(node('strong', '', result.suite), badge);
-    const meta = node('div', 'entry-meta');
-    const parts = [result.agent];
-    if (result.role) parts.push(result.role);
-    if (result.skill) parts.push(`skill ${result.skill}`);
-    if (result.head) parts.push(result.head.slice(0, 12));
-    if (result.id) parts.push(result.id);
-    for (const part of parts) if (part) meta.append(node('span', '', part));
-    const time = node('time', 'mono', clock(result.time));
-    time.dateTime = result.at;
-    meta.append(time);
-    item.append(headline, meta);
-    if (result.summary) item.append(node('p', 'entry-text', result.summary));
-    if (result.artifact) item.append(node('p', 'muted test-result-artifact', `Artifact metadata: ${result.artifact}`));
-    return item;
-  }));
-}
-
 function usageRecordTotal(record) {
   if (record.totalTokens !== undefined && record.totalTokens !== null) return record.totalTokens;
   const parts = [record.inputTokens, record.outputTokens, record.cacheReadTokens, record.cacheWriteTokens]
@@ -1237,11 +1201,9 @@ function render() {
     !inFocus(e) && messageRoute(e)?.to === $('focus').value) : [];
   const coordination = received.length ? [...events, ...received].sort((a, b) => a.time - b.time) : events;
   const usage = run.usage.filter(u => Number.isFinite(u.time) && u.time <= position && inUsageFocus(u));
-  const testResults = run.testResults.filter(r => r.time <= position && inFocus(r));
   const { active, total } = teamCounts(run.identities, run.turns, position);
   const metrics = [['Team active at selected time', active], ['Team total by selected time', total], ['Turns started', turns.length],
     ['Failed turns', turns.filter(t => turnState(t)[0] === 'failed').length],
-    ['Test results', testResults.length],
     ...eventKinds().map(([kind, title]) => [title, events.filter(e => e.kind === kind).length])];
   $('metrics').replaceChildren(...metrics.map(([label, count]) => {
     const card = node('div', 'metric');
@@ -1249,7 +1211,6 @@ function render() {
     return card;
   }));
   renderLanes(identities, turns, events);
-  renderTestResults(testResults, position);
   renderUsage(usage, turns, identities);
   renderEvents(coordination);
   renderCode(run.code, position, finished);
