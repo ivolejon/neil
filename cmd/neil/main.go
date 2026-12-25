@@ -12,6 +12,7 @@ import (
 	"github.com/ivolejon/neil/internal/dashboard"
 	"github.com/ivolejon/neil/internal/dashboard/webassets"
 	"github.com/ivolejon/neil/internal/harness"
+	"github.com/ivolejon/neil/internal/mcp"
 	"github.com/ivolejon/neil/internal/onboarding"
 	"github.com/ivolejon/neil/internal/runner"
 	"github.com/ivolejon/neil/internal/updater"
@@ -119,6 +120,23 @@ func execute(args []string) int {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			err = onboarding.Quickstart(ctx, args[1:], os.Stdin, os.Stdout, executable, cwd, os.Getenv)
+		}
+	case len(args) > 0 && args[0] == "mcp":
+		const usage = "Usage: neil mcp"
+		if len(args) > 1 {
+			if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+				fmt.Println(usage)
+				return 0
+			}
+			fmt.Fprintln(os.Stderr, usage)
+			return 2
+		}
+		var cwd string
+		cwd, err = os.Getwd()
+		if err == nil {
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			err = mcp.Serve(ctx, os.Stdin, os.Stdout, version, os.Getenv, cwd)
 		}
 	case len(args) > 0 && args[0] == "dashboard":
 		const usage = "Usage: neil dashboard [--show-code] <run-directory>"

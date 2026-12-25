@@ -1,5 +1,9 @@
 # Del 10 – Valfritt MCP-gränssnitt
 
+## Status (completion note)
+
+Implementerat: `neil mcp` är en opt-in stdio-server med newline-delimited JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`, `ping`). Tools täcker board (read/write/grep/unfold), meddelanden (send/inbox/ack), claim, recruit/recruit_status och retire; alla anropar samma `internal/cli`-väg som agent-CLI:t. Inga fil-, shell- eller patchverktyg exponeras, `board_write` tar bara inline text och argument valideras mot JSON-schema. MCP startas bara när kommandot körs och påverkar inte vanligt CLI-flöde; stängning av processen stänger av det.
+
 ## Syfte
 
 Andra harnessar kan föredra tool-anrop framför shell-CLI. MCP ska vara en tunn adapter, inte en ny kärna.

@@ -64,7 +64,10 @@ Peer review and merge:
 
 Specialist test reporting:
   neil test report --suite <name> --status <passed|failed|error|skipped> [--summary <text>] [--artifact <path>]
-  neil test list`
+  neil test list
+
+MCP:
+  neil mcp`
 
 const RecruitUsage = `Usage: neil recruit <task>
        neil recruit --status

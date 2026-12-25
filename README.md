@@ -328,6 +328,22 @@ neil test list
 
 In the read-only dashboard, a specialist identity is projected with `skillName`, its lane is marked `Skill · <name>`, and it and its turns are excluded from the team's active/total counters; specialist usage remains visible separately in the usage breakdown. A **Test results** panel projects the bounded `shared/test-results.jsonl` index up to the selected timeline position: it shows a summary status (`No results yet`, or passed/failed/unknown with passed/failed/error/skipped counts) and one row per result with suite, status badge, agent, role, skill, short head, result ID, summary, and artifact metadata path. Invalid or out-of-bounds result rows are skipped, the panel respects agent focus, and the metric strip includes the selected result count. Older snapshots without `testResults` and runs without the tester skill render unchanged (`No results yet`); the dashboard never serves artifact contents.
 
+### MCP stdio adapter
+
+`neil mcp` is an opt-in stdio MCP server that exposes a thin tool adapter to the same agent CLI. Start it inside an active Neil turn (with `NEIL_RUN` and `NEIL_AGENT` set); it is never launched automatically and does not change the CLI or run flow when unused. Each newline-delimited JSON-RPC 2.0 request is answered with one newline-delimited response; `initialize`, `tools/list`, `tools/call`, and `ping` are supported.
+
+Tools map to the canonical CLI, so identity, active/retired checks, recipient validation, locking, claim/board rules and audit logs are identical:
+
+| Tool | Maps to |
+| --- | --- |
+| `board_read`, `board_write`, `board_grep`, `board_unfold` | `neil board read/write/grep/unfold` |
+| `msg_send`, `msg_inbox`, `msg_ack` | `neil msg send/inbox/ack` |
+| `claim` | `neil claim` |
+| `recruit`, `recruit_status` | `neil recruit <task>`, `neil recruit --status` |
+| `retire` | `neil retire` |
+
+The MCP surface exposes no shell, repository, patch or arbitrary file-reading tool. `board_write` accepts inline text only (no `--detail <file>` path), arguments are type-checked against the advertised JSON schemas, unknown tools/methods return JSON-RPC errors, and CLI validation failures are returned as MCP tool results with `isError: true`. Closing the process disables MCP without affecting normal CLI behavior.
+
 ### Usage and budget
 
 Neil records reported tokens and cost in `shared/usage.jsonl`. Each record identifies its agent, turn, and model; a turn can produce more than one record for the same model:

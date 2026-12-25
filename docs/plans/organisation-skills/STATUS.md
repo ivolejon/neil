@@ -20,7 +20,7 @@ Senast uppdaterad: 2026-12-24.
 | [7. Specialistagenter](07-specialistagenter.md) | Klar | PR #19: tester-skill, `skillAgents`, specialistisolering och dashboardprojektion | – |
 | [8. Persistens](08-persistens.md) | Parkerad | Beslut: run-arkiv/resume behövs inte i denna omgång | – |
 | [9. Dashboard](09-dashboard.md) | Klar | PR #8/#13/#16 och reviewer-utfall från PR #14: usage, live usage-tidsserie, meddelandekarta, reviewer-utfall och ”Working on”; denna körning: opt-in `--show-code` diff-/Git-vy, skill-/hook-/watchdog-events och teststatusavstämning | – |
-| [10. MCP](10-mcp.md) | Planerad | – | `neil mcp` över stdio |
+| [10. MCP](10-mcp.md) | Klar | `neil mcp` stdio JSON-RPC-adapter med board-, meddelande-, claim-, recruit- och retire-tools via samma CLI-validering | – |
 | [Parkerat: sandbox](11-sandbox-senare.md) | Parkerad | – | Utanför aktuell plan |
 
 ## Uppföljningar
