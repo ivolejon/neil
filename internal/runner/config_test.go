@@ -92,6 +92,20 @@ func TestConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestPartitionInitialAgentsConfig(t *testing.T) {
+	legacy, err := parseConfig([]byte(`{"agent":["test"]}`))
+	if err != nil || !legacy.partitionInitialAgentsEnabled() {
+		t.Fatalf("default partitionInitialAgents = %v, %v", legacy.partitionInitialAgentsEnabled(), err)
+	}
+	disabled, err := parseConfig([]byte(`{"agent":["test"],"partitionInitialAgents":false}`))
+	if err != nil || disabled.partitionInitialAgentsEnabled() {
+		t.Fatalf("explicit partitionInitialAgents=false = %v, %v", disabled.partitionInitialAgentsEnabled(), err)
+	}
+	if _, err := parseConfig([]byte(`{"agent":["test"],"partitionInitialAgents":"true"}`)); err == nil || !strings.Contains(err.Error(), "partitionInitialAgents must be a boolean") {
+		t.Fatalf("invalid partitionInitialAgents error = %v", err)
+	}
+}
+
 func TestWakeRampAndBackoffConfig(t *testing.T) {
 	// A pre-existing config without the new wake keys keeps the historical
 	// scheduling behavior: ramp and backoff are disabled by default.
