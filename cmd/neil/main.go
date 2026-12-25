@@ -32,9 +32,12 @@ func main() {
 	os.Exit(execute(os.Args[1:]))
 }
 
-// parseDashboardArgs parses "neil dashboard [--show-code] <run-directory>".
-// The flag may appear before or after the run directory, exactly once.
+// parseDashboardArgs parses "neil dashboard [--show-code|--no-show-code] <run-directory>".
+// Code and Git detail is on by default; either flag may appear before or after
+// the run directory, at most once.
 func parseDashboardArgs(args []string) (dir string, showCode, help, ok bool) {
+	showCode = true
+	flagSet := false
 	for _, arg := range args {
 		switch arg {
 		case "--help", "-h":
@@ -43,10 +46,17 @@ func parseDashboardArgs(args []string) (dir string, showCode, help, ok bool) {
 			}
 			return "", false, true, true
 		case "--show-code":
-			if showCode {
+			if flagSet {
 				return "", false, false, false
 			}
+			flagSet = true
 			showCode = true
+		case "--no-show-code":
+			if flagSet {
+				return "", false, false, false
+			}
+			flagSet = true
+			showCode = false
 		default:
 			if strings.HasPrefix(arg, "-") || dir != "" {
 				return "", false, false, false
@@ -139,7 +149,7 @@ func execute(args []string) int {
 			err = mcp.Serve(ctx, os.Stdin, os.Stdout, version, os.Getenv, cwd)
 		}
 	case len(args) > 0 && args[0] == "dashboard":
-		const usage = "Usage: neil dashboard [--show-code] <run-directory>"
+		const usage = "Usage: neil dashboard [--show-code|--no-show-code] <run-directory>"
 		dir, showCode, help, ok := parseDashboardArgs(args[1:])
 		if help {
 			fmt.Println(usage)

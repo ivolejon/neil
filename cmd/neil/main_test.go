@@ -11,14 +11,18 @@ func TestParseDashboardArgs(t *testing.T) {
 		help     bool
 		ok       bool
 	}{
-		{"plain", []string{"/run/dir"}, "/run/dir", false, false, true},
+		{"plain defaults on", []string{"/run/dir"}, "/run/dir", true, false, true},
 		{"flag before dir", []string{"--show-code", "/run/dir"}, "/run/dir", true, false, true},
 		{"flag after dir", []string{"/run/dir", "--show-code"}, "/run/dir", true, false, true},
+		{"no-code before dir", []string{"--no-show-code", "/run/dir"}, "/run/dir", false, false, true},
+		{"no-code after dir", []string{"/run/dir", "--no-show-code"}, "/run/dir", false, false, true},
 		{"help", []string{"--help"}, "", false, true, true},
 		{"short help", []string{"-h"}, "", false, true, true},
 		{"missing dir", nil, "", false, false, false},
 		{"flag only", []string{"--show-code"}, "", false, false, false},
 		{"duplicate flag", []string{"--show-code", "--show-code", "/run/dir"}, "", false, false, false},
+		{"duplicate no-code", []string{"--no-show-code", "--no-show-code", "/run/dir"}, "", false, false, false},
+		{"conflicting flags", []string{"--show-code", "--no-show-code", "/run/dir"}, "", false, false, false},
 		{"two dirs", []string{"/a", "/b"}, "", false, false, false},
 		{"unknown flag", []string{"--bogus", "/run/dir"}, "", false, false, false},
 		{"help with extra", []string{"--help", "/run/dir"}, "", false, false, false},

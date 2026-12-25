@@ -638,7 +638,7 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
 
   renderCode(undefined, 100, 100);
   assert.equal(panel.hidden, false);
-  assert.ok(textOf(panel).includes('--show-code'));
+  assert.ok(textOf(panel).includes('--no-show-code'));
 
   renderCode({
     available: false, reason: 'No team repository recorded.',

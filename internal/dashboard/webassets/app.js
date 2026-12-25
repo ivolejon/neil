@@ -1342,7 +1342,7 @@ function renderCode(code, position, finished) {
   const scroll = panel.scrollTop || 0;
   const view = codeAt(code, position, finished);
   if (!view) {
-    panel.replaceChildren(node('p', 'muted hint', 'Start the dashboard with --show-code to inspect committed files, branches and code changes in real time.'));
+    panel.replaceChildren(node('p', 'muted hint', 'Code and Git details are hidden. Restart without --no-show-code to inspect committed files, branches and live code changes in real time.'));
     panel.scrollTop = scroll;
     return;
   }
