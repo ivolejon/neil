@@ -129,10 +129,10 @@ Acknowledge every message you receive with 'neil msg ack <id>' after reading it.
 
 ## Review procedure
 
-1. The runner preloaded the diff above when available. Use it first; fetch/checkout exactly branch %[4]s at exact head %[5]s only to verify HEAD and run the check, not to re-read unchanged files unless the diff is truncated or insufficient. If the branch head moved or this request was superseded, do not approve it; report that and retire.
-2. Verify the exact head and run relevant tests/checks once on this exact head: %[11]s. Prefer 'neil check' on the clean exact head so the configured check result is recorded and reused; it runs %[11]s. The configured check is the authoritative gate. Approve as soon as the diff and that check are adequate; do not repeat a passing check, run extra per-file tests, or run unrelated experiments unless the configured check fails or the diff clearly requires a different check.
+1. The runner preloaded the diff above when available. In one shell call, verify and check exactly branch %[4]s at exact head %[5]s: fetch the branch, checkout the exact head detached, confirm HEAD, and run 'neil check'. It runs %[11]s. The configured check is the authoritative gate. If the branch head moved or this request was superseded, do not approve it; report that and retire.
+2. Judge the preloaded diff. Do not spend shell calls on git status, git log, cat, or neil --help, and do not re-read unchanged files unless the diff is truncated, the check fails, or the diff clearly requires a different check. On this exact head, run relevant tests/checks once. Do not repeat a passing check, run extra per-file tests, or run unrelated experiments after the acceptance criteria are met.
 3. Leave one decision for request %[3]s: 'neil review approve %[3]s --note "..."' to approve or 'neil review changes %[3]s --note "..."' to request changes.
-4. Retire immediately afterwards: 'neil retire --reason "review complete"'.
+4. Retire immediately afterwards: 'neil retire --reason "review complete"'. Combine approval/changes and retirement in one shell call with && after the check passes.
 `, agentID, task, review.RequestID, review.Branch, review.Head,
 		store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, checks, reviewContext)
 }
