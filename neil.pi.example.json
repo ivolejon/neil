@@ -1,5 +1,6 @@
 {
   "agent": ["pi", "--print", "--no-session", "--no-approve", "--no-extensions", "--no-skills", "--", "{prompt}"],
+  "initialAgents": 1,
   "timeoutSeconds": 3600,
   "maxTurnsPerAgent": 4,
   "runTimeoutSeconds": 3600,

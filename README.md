@@ -26,7 +26,7 @@ flowchart LR
 
 For example, one agent might claim a new CLI flag while another claims its regression test. They agree on the output format by message, work in their own checkouts, and review each other's branches. Those roles come from the work they claim. An agent who finishes early can review a peer's change or take the next open piece.
 
-Team size is part of that self-organization. The default prompt tells agents to inventory independent work units and check `neil recruit --status` for active agents, free capacity and pending requests. When independent work outnumbers the active agents and the cap allows it, agents claim those units and request additional agents themselves; when work is no longer parallelizable, they stop recruiting. You do not need to add recruitment instructions to `task.md`.
+Team size is part of that self-organization. Neil starts with one agent by default so a single clear unit does not pay for duplicate onboarding, inventory and claims. For work with multiple independent units the default prompt tells the agent to inventory them, claim one and check `neil recruit --status` for active agents, free capacity and pending requests. When independent work outnumbers the active agents and the cap allows it, agents claim those units and request additional agents themselves; when work is no longer parallelizable, they stop recruiting. You do not need to add recruitment instructions to `task.md`. Set `initialAgents` to start a larger team immediately.
 
 ## Quickstart
 
@@ -152,6 +152,7 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). These settings contro
 | Setting | What it controls |
 | --- | --- |
 | `maxAgents` | Optional concurrent active-agent cap (omit for default 10; range 1–256, at least 2 with peer review). Counts initial agents and onboarded recruits until retirement, including idle agents; specialist skill agents are counted separately. |
+| `initialAgents` | Optional number of agents started with the run (default 1; range 1–`maxAgents`). Additional agents are recruited when independent work justifies them; with peer review enabled, a dedicated reviewer is recruited on demand when a review request is opened. |
 | `skillAgents` | Optional concurrent active-specialist cap for opt-in skill agents (default 2; range 0–256). It never consumes or changes the regular team's `maxAgents`; `0` allows no specialist agents. |
 | `maxTurnsPerAgent` | Maximum turns for each agent (default 4; 1–1000). Reaching the limit ends the identity. |
 | `timeoutSeconds` / `runTimeoutSeconds` | Time limit for one turn (default 3600 seconds) / the whole run. |

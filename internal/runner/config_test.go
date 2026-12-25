@@ -55,8 +55,14 @@ func TestConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.InitialAgents != 2 || !c.PeerReview || c.Timeout != 3600*time.Second || c.MaxTurnsPerAgent != 4 || c.MaxAgents != 10 || c.RunTimeout != time.Hour || c.ClaimTTL != 3600 || c.WakeStagger != 125*time.Millisecond || c.Checks != "" {
+	if c.InitialAgents != 1 || !c.PeerReview || c.Timeout != 3600*time.Second || c.MaxTurnsPerAgent != 4 || c.MaxAgents != 10 || c.RunTimeout != time.Hour || c.ClaimTTL != 3600 || c.WakeStagger != 125*time.Millisecond || c.Checks != "" {
 		t.Fatalf("unexpected config defaults: %+v", c)
+	}
+	if c, err = parseConfig([]byte(`{"agent":["test"],"peerReview":true,"initialAgents":2}`)); err != nil || c.InitialAgents != 2 {
+		t.Fatalf("explicit initialAgents: got %+v, %v", c, err)
+	}
+	if _, err := parseConfig([]byte(`{"agent":["test"],"maxAgents":2,"initialAgents":3}`)); err == nil || !strings.Contains(err.Error(), "initialAgents") {
+		t.Fatalf("expected initialAgents over maxAgents to be rejected, got %v", err)
 	}
 	for _, tc := range []struct{ input, want string }{
 		{`{"output":{"pullRequest":false},"agent":["test"]}`, ""},
