@@ -28,7 +28,7 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	}
 	reviewInstruction := "Ask a peer for review with 'neil review request <branch> --note \"...\"'. A branch merges only after another agent approves its current head. If you push new commits, request review again."
 	if !c.PeerReview {
-		reviewInstruction = "Peer approval is not required in this run. Verify your own work before merging."
+		reviewInstruction = "Peer approval is not required in this run. Do not request review; verify your own work and merge directly."
 	}
 	continuation := ""
 	if !first {
