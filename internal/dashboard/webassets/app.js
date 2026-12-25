@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const legacyKinds = [
-  ['board', 'Board & claims', 'No board entries yet'],
+  ['board', 'Context', 'No context entries yet'],
   ['message', 'Messages', 'No messages yet'],
   ['review', 'Reviews', 'No review activity yet'],
   ['merge', 'Merges', 'No merge events yet'],
