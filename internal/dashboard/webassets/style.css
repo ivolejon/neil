@@ -79,6 +79,9 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .interval { position: absolute; top: .69rem; height: .65rem; min-width: .24rem; max-width: 100%; border: 1px solid var(--agent); border-radius: .2rem; background: var(--agent); }
 .interval.open { border-style: dashed; border-color: var(--amber); background: transparent; }
 .interval.failed { border-color: var(--error); background: repeating-linear-gradient(130deg, var(--error) 0 2px, var(--inset) 2px 4px); }
+.panel-head .eyebrow, .section-head .eyebrow, .event-grid > .panel > .eyebrow { display: flex; align-items: center; gap: .45rem; margin: 0; }
+.activity-subhead { justify-content: flex-end; }
+.usage-head { justify-content: flex-end; }
 .activity-tabs { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
 .activity-tab { min-height: 2rem; padding: .3rem .68rem; border-radius: 999px; color: var(--muted); font-size: .78rem; }
 .activity-tab[aria-selected="true"] { color: var(--accent); border-color: var(--accent); background: #193139; }

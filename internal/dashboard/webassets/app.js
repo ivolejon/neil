@@ -823,8 +823,7 @@ function renderUsage(records, turns, identities) {
   }
   const legend = node('div', 'usage-chart-legend');
   legend.append(node('span', 'usage-key tokens', 'Tokens (left)'), node('span', 'usage-key cost', 'Cost (right)'), node('span', 'usage-key gap', 'Coverage gap'));
-  const caption = node('p', 'usage-chart-caption', 'Cumulative reported usage at the selected time. Each new record adds to the lines; the chart updates live while a turn is running and is cut off at replay time. Unknown records or turns are excluded from known totals and marked below the axis.');
-  seriesEl.replaceChildren(legend, usageChart(series), caption);
+  seriesEl.replaceChildren(legend, usageChart(series));
 }
 
 function ackSummary(event, at) {
@@ -979,8 +978,7 @@ function messageZigzag(input) {
   const wrap = node('div', 'message-zigzag');
   const legend = node('div', 'message-zigzag-legend');
   legend.append(node('span', 'message-zigzag-key direct', 'Direct message'), node('span', 'message-zigzag-key broadcast', 'Team broadcast'));
-  const caption = node('p', 'message-zigzag-caption', `${messages.length} ${messages.length === 1 ? 'message' : 'messages'} in recorded order from left to right. Each arrow runs from sender to recipient; the zig-zag connects consecutive messages. Hover an arrow for details. Replay includes only messages up to the selected point.`);
-  wrap.append(legend, svg, caption);
+  wrap.append(legend, svg);
   return wrap;
 }
 
@@ -993,14 +991,13 @@ function applyPanelTab(panel) {
   }
 }
 
-function createTabbedPanel({ key, headingId, eyebrow, title, ariaLabel, tabs, active, onSelect }) {
+function createTabbedPanel({ key, headingId, eyebrow, ariaLabel, tabs, active, onSelect }) {
   const section = node('section', 'panel merge-code-panel');
   section.setAttribute('aria-labelledby', headingId);
   const head = node('div', 'panel-head');
   const titleBox = node('div');
-  const heading = node('h3', '', title);
+  const heading = node('p', 'eyebrow', eyebrow);
   heading.id = headingId;
-  if (eyebrow) titleBox.append(node('p', 'eyebrow', eyebrow));
   titleBox.append(heading);
   const tablist = node('div', 'merge-tabs');
   tablist.setAttribute('role', 'tablist');
@@ -1094,7 +1091,7 @@ function renderDeliveryPanel(reviews, merges, reviewNoEvents, mergeNoEvents, sig
   let panel = panels.get('delivery');
   if (!panel) {
     panel = createTabbedPanel({
-      key: 'delivery', headingId: 'heading-delivery', eyebrow: 'DELIVERY', title: 'Delivery', ariaLabel: 'Delivery views',
+      key: 'delivery', headingId: 'heading-delivery', eyebrow: 'DELIVERY', ariaLabel: 'Delivery views',
       active: deliveryTab, onSelect: key => { deliveryTab = key; },
       tabs: [
         { key: 'reviews', label: 'Reviews', tabId: 'delivery-tab-reviews', panelId: 'delivery-reviews-panel', counted: true, bodyClass: 'merge-tab-panel' },
@@ -1122,9 +1119,9 @@ function renderTeamPanel(recruitments, noEvents, signature) {
     section.setAttribute('aria-labelledby', 'heading-team');
     const head = node('div', 'panel-head');
     const titleBox = node('div');
-    const heading = node('h3', '');
+    const heading = node('p', 'eyebrow');
     heading.id = 'heading-team';
-    titleBox.append(node('p', 'eyebrow', 'TEAM'), heading);
+    titleBox.append(heading);
     head.append(titleBox);
     const body = node('div', 'merge-tab-panel');
     section.append(head, body);
@@ -1134,7 +1131,7 @@ function renderTeamPanel(recruitments, noEvents, signature) {
   }
   if (panel.signature === signature) return;
   panel.signature = signature;
-  panel.heading.replaceChildren(document.createTextNode('Recruitment'), node('span', 'chip', String(recruitments.length)));
+  panel.heading.replaceChildren(document.createTextNode('TEAM / RECRUITMENT'), node('span', 'chip', String(recruitments.length)));
   if (!recruitments.length) {
     panel.list = null;
     panel.body.replaceChildren(empty(`${noEvents} for this selection at this point.`));
@@ -1152,6 +1149,59 @@ function renderTeamPanel(recruitments, noEvents, signature) {
     panel.body.replaceChildren(list);
     panel.list = list;
   }
+}
+
+function messageEventEntry(event) {
+  const entry = node('li', 'entry');
+  if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
+  const time = node('time', 'mono', clock(event.time));
+  time.dateTime = event.at;
+  time.title = event.at;
+  entry.append(messageMeta(event, time));
+  if (event.text) entry.append(node('p', 'entry-text', event.text));
+  return entry;
+}
+
+function renderMessagePanel(group, noEvents, signature) {
+  let panel = panels.get('message');
+  if (!panel) {
+    panel = createTabbedPanel({
+      key: 'message', headingId: 'heading-message', eyebrow: 'MESSAGES', ariaLabel: 'Message views',
+      active: messageTab, onSelect: key => { messageTab = key; },
+      tabs: [
+        { key: 'messages', label: 'Messages', tabId: 'message-tab-messages', panelId: 'message-messages-panel', counted: true, bodyClass: 'merge-tab-panel' },
+        { key: 'diagram', label: 'Diagram', tabId: 'message-tab-diagram', panelId: 'message-diagram-panel', counted: false, bodyClass: 'merge-tab-panel' },
+      ],
+    });
+    panels.set('message', panel);
+  }
+  panel.active = messageTab;
+  applyPanelTab(panel);
+  if (panel.signature === signature) return;
+  panel.signature = signature;
+  const views = new Map(panel.tabs.map(view => [view.key, view]));
+  const listView = views.get('messages');
+  const diagramView = views.get('diagram');
+  listView.chip.textContent = String(group.length);
+  if (!group.length) {
+    panel.list = null;
+    listView.body.replaceChildren(empty(`${noEvents} for this selection at this point.`));
+    diagramView.body.replaceChildren(empty(`${noEvents} for this selection at this point.`));
+    return;
+  }
+  const list = node('ol', 'event-list');
+  list.tabIndex = 0;
+  list.setAttribute('aria-labelledby', 'message-tab-messages');
+  for (const event of group) list.append(messageEventEntry(event));
+  if (panel.list) {
+    const scroll = panel.list.scrollTop;
+    panel.list.replaceChildren(...list.childNodes);
+    panel.list.scrollTop = scroll;
+  } else {
+    listView.body.replaceChildren(list);
+    panel.list = list;
+  }
+  diagramView.body.replaceChildren(messageZigzag([...group].reverse()));
 }
 
 function renderEvents(events) {
@@ -1188,27 +1238,21 @@ function renderEvents(events) {
     if (panel?.signature === signature) continue;
     if (!panel) {
       const section = node('section', 'panel');
-      const heading = node('h3', '', title);
+      const heading = node('p', 'eyebrow', title.toUpperCase());
       heading.id = `heading-${kind}`;
       section.setAttribute('aria-labelledby', heading.id);
-      const note = kind === 'message' ? node('p', 'muted panel-note', 'Sender → recipient. a2a is direct, broadcast is to the team. Ack means explicitly acknowledged with neil msg ack; Delivered means included in the recipient\'s next recorded turn; Pending means not delivered yet at this point.') : null;
       section.append(heading);
-      if (note) section.append(note);
       $('events').append(section);
-      panel = { section, heading, note, diagram: null, list: null };
+      panel = { section, heading, diagram: null, list: null };
       panels.set(kind, panel);
     }
     panel.signature = signature;
-    panel.heading.replaceChildren(document.createTextNode(title), node('span', 'chip', group.length));
+    panel.heading.replaceChildren(document.createTextNode(title.toUpperCase()), node('span', 'chip', group.length));
     if (!group.length) {
       panel.diagram = null;
       panel.list = null;
-      panel.section.replaceChildren(panel.heading, ...(panel.note ? [panel.note] : []), empty(`${noEvents} for this selection at this point.`));
+      panel.section.replaceChildren(panel.heading, empty(`${noEvents} for this selection at this point.`));
       continue;
-    }
-    if (kind === 'message') {
-      if (!panel.diagram) panel.diagram = node('div', 'message-zigzag-slot');
-      panel.diagram.replaceChildren(messageZigzag([...group].reverse()));
     }
     const list = node('ol', 'event-list');
     list.tabIndex = 0;
@@ -1234,7 +1278,7 @@ function renderEvents(events) {
       panel.list.replaceChildren(...list.childNodes);
       panel.list.scrollTop = scroll;
     } else {
-      panel.section.replaceChildren(panel.heading, ...(panel.note ? [panel.note] : []), ...(panel.diagram ? [panel.diagram] : []), list);
+      panel.section.replaceChildren(panel.heading, ...(panel.diagram ? [panel.diagram] : []), list);
       panel.list = list;
     }
   }
@@ -1454,13 +1498,8 @@ function renderCode(code, position, finished) {
   addSummary('Head', view.head ? codeShortSha(view.head) : 'unknown', view.head);
   if (view.truncated) summary.append(node('span', 'chip', 'Truncated response'));
   children.push(summary);
-  children.push(node('p', 'muted hint', 'Read-only live view of committed branches/main plus uncommitted working-tree changes from validated agent checkouts. No prompts, stdout, stderr, symlinks or files outside agent checkouts are read.'));
-  if (view.partial) {
-    children.push(node('p', 'muted hint', 'Showing commits up to the selected time. Active branch diffs and files appear once all their commits are included; the aggregate base-to-main file list and diff appear once all main commits are included.'));
-  }
   const liveSection = node('div', 'code-section live-edits-section');
   liveSection.append(node('h3', '', 'Live file changes'));
-  liveSection.append(node('p', 'muted hint', 'Uncommitted working-tree files from agent checkouts, newest first. This single log updates in real time before commit; no per-agent grouping is shown.'));
   if (view.liveTruncated) liveSection.append(node('p', 'muted hint', 'Live edit list or diffs are truncated.'));
   if (view.liveEdits.length) {
     const liveList = node('ul', 'live-edit-list');

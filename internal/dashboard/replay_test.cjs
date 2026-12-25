@@ -665,7 +665,7 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
   };
   renderCode(code, Date.parse(time(5)), Date.parse(time(10)));
   const liveText = textOf(panel);
-  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Read-only live view', 'Live file changes', 'live.go', 'No prompts, stdout, stderr']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
+  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Live file changes', 'live.go']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
 
   renderCode(code, Date.parse(time(10)), Date.parse(time(10)));
   const fullText = textOf(panel);

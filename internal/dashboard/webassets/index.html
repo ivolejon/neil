@@ -29,8 +29,7 @@
       <section class="panel transport" aria-labelledby="replay-title">
         <div class="panel-head">
           <div>
-            <p class="eyebrow">01 / TIME CONTROL</p>
-            <h2 id="replay-title">Run replay</h2>
+            <p class="eyebrow" id="replay-title">TIME CONTROL</p>
           </div>
           <div class="actions">
             <button type="button" id="play">Play replay</button>
@@ -53,8 +52,7 @@
       <section class="panel timeline" aria-labelledby="timeline-title">
         <div class="panel-head">
           <div>
-            <p class="eyebrow">02 / AGENT ACTIVITY</p>
-            <h2 id="timeline-title" tabindex="-1">Turn timeline</h2>
+            <p class="eyebrow" id="timeline-title" tabindex="-1">AGENT ACTIVITY</p>
           </div>
           <div class="activity-tabs" role="tablist" aria-label="Turn timeline views">
             <button type="button" class="activity-tab" id="activity-tab-turns" role="tab" aria-controls="activity-view-turns" aria-selected="true">Turns</button>
@@ -63,7 +61,6 @@
         </div>
         <div class="activity-view" id="activity-view-turns" role="tabpanel" aria-labelledby="activity-tab-turns">
           <div class="activity-subhead">
-            <p class="muted hint">Turn intervals and coordination markers are cut off at the selected time. An open record does not verify that a process is alive. Event details are listed under Coordination &amp; repository.</p>
             <ul class="legend" aria-label="Turn status legend">
               <li><span class="token complete" aria-hidden="true">✓</span> Completed</li>
               <li><span class="token active" aria-hidden="true">…</span> Open</li>
@@ -74,7 +71,6 @@
         </div>
         <div class="activity-view" id="activity-view-usage" role="tabpanel" aria-labelledby="activity-tab-usage" hidden>
           <div class="usage-head">
-            <p class="muted hint">Reported tokens and cost from shared/usage.jsonl. Missing values are shown as unknown, never zero. Replay cuts usage off at the selected time.</p>
             <span class="chip" id="usage-coverage" data-state="unknown">Usage unknown</span>
           </div>
           <div class="usage-cards" id="usage-summary"></div>
@@ -93,9 +89,7 @@
 
       <section aria-labelledby="coord-title" class="coordination">
         <div class="section-head">
-          <p class="eyebrow">05 / RECORDED ACTIVITY</p>
-          <h2 id="coord-title">Coordination &amp; repository</h2>
-          <p class="muted hint">Newest first at the selected time. A claim here is a recorded board entry, not proof it is still active.</p>
+          <p class="eyebrow" id="coord-title">RECORDED ACTIVITY</p>
         </div>
         <div class="event-grid" id="events"></div>
       </section>
