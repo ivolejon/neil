@@ -26,11 +26,12 @@ type config struct {
 }
 
 // reviewConfig stores explicit review overrides. Nil means the default
-// applies: wakeIdle defaults to true and autoReviewer defaults to peerReview.
-// Keeping overrides optional preserves the defaults for zero-value configs.
+// applies: wakeIdle and autoMerge default to true and autoReviewer defaults to
+// peerReview. Keeping overrides optional preserves zero-value defaults.
 type reviewConfig struct {
 	WakeIdle     *bool
 	AutoReviewer *bool
+	AutoMerge    *bool
 }
 
 func (c config) wakeIdleEnabled() bool {
@@ -45,6 +46,13 @@ func (c config) autoReviewerEnabled() bool {
 		return *c.Review.AutoReviewer
 	}
 	return c.PeerReview
+}
+
+func (c config) autoMergeEnabled() bool {
+	if c.Review.AutoMerge != nil {
+		return *c.Review.AutoMerge
+	}
+	return true
 }
 
 func parseConfig(data []byte) (config, error) {
@@ -174,7 +182,7 @@ func parseReviewConfig(value any) (reviewConfig, error) {
 	}
 	for key := range obj {
 		switch key {
-		case "wakeIdle", "autoReviewer":
+		case "wakeIdle", "autoReviewer", "autoMerge":
 		default:
 			return c, fmt.Errorf("unsupported review field %q", key)
 		}
@@ -192,6 +200,13 @@ func parseReviewConfig(value any) (reviewConfig, error) {
 			return c, fmt.Errorf("review.autoReviewer must be a boolean")
 		}
 		c.AutoReviewer = &b
+	}
+	if v, present := obj["autoMerge"]; present {
+		b, ok := v.(bool)
+		if !ok {
+			return c, fmt.Errorf("review.autoMerge must be a boolean")
+		}
+		c.AutoMerge = &b
 	}
 	return c, nil
 }

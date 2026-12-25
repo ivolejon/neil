@@ -276,8 +276,13 @@ esac`, map[string]any{
 	if err != nil {
 		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
-	if m := readMetrics(t, dir); m.Status != "completed" || m.TurnsByAgent["agent-1"] != 2 || m.AgentsUsed != 2 {
+	// The idle author is not woken by reviewer onboarding, and after approval
+	// the runner auto-merges and retires it without a second author turn.
+	if m := readMetrics(t, dir); m.Status != "completed" || m.TurnsByAgent["agent-1"] != 1 || m.AgentsUsed != 2 {
 		t.Fatalf("unexpected metrics (idle author woke before review decision?): %+v", m)
+	}
+	if m := readMetrics(t, dir); m.Main == "" {
+		t.Fatalf("approved branch was not auto-merged: %+v", m)
 	}
 }
 

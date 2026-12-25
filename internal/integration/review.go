@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -210,11 +212,33 @@ func Respond(runDir, cwd, slot, account, id, decision, note string) (string, err
 			note = "approved"
 		}
 	}
-	text := fmt.Sprintf("%s for %s (%s): %s", prefix, id, req.Branch, note)
-	if _, err := store.AppendMessage(runDir, store.Message{From: slot, FromAccount: account, To: req.AuthorSlot, Text: text}); err != nil {
-		return "", err
+	// With autoMerge enabled the runner performs the deterministic merge and
+	// only wakes the author if that merge fails or leaves other work. Suppress
+	// the approval message so a successful auto-merge does not wake an idle author.
+	if decision != "approve" || !autoMergeEnabled(runDir) {
+		text := fmt.Sprintf("%s for %s (%s): %s", prefix, id, req.Branch, note)
+		if _, err := store.AppendMessage(runDir, store.Message{From: slot, FromAccount: account, To: req.AuthorSlot, Text: text}); err != nil {
+			return "", err
+		}
 	}
 	return result + id, nil
+}
+
+// autoMergeEnabled reads the durable run setting. Legacy run directories
+// without the field keep the historical behavior where the author wakes and
+// merges itself.
+func autoMergeEnabled(runDir string) bool {
+	data, err := os.ReadFile(filepath.Join(runDir, "run.json"))
+	if err != nil {
+		return false
+	}
+	var config struct {
+		AutoMerge *bool `json:"autoMerge"`
+	}
+	if json.Unmarshal(data, &config) != nil || config.AutoMerge == nil {
+		return false
+	}
+	return *config.AutoMerge
 }
 
 type summary struct {
@@ -275,6 +299,52 @@ func openRequests(events []event) []event {
 		}
 	}
 	return open
+}
+
+// RequestInfo is the durable identity of one unmerged review request.
+type RequestInfo struct {
+	ID            string
+	Branch        string
+	Head          string
+	AuthorSlot    string
+	AuthorAccount string
+	Note          string
+}
+
+// UnmergedRequests returns the latest request per branch that has not been merged.
+func UnmergedRequests(runDir string) ([]RequestInfo, error) {
+	var requests []RequestInfo
+	err := store.WithLock(runDir, "reviews", func() error {
+		events, err := readEvents(runDir)
+		if err != nil {
+			return err
+		}
+		for _, e := range openRequests(events) {
+			requests = append(requests, RequestInfo{ID: e.ID, Branch: e.Branch, Head: e.Head, AuthorSlot: e.AuthorSlot, AuthorAccount: e.AuthorAccount, Note: e.Note})
+		}
+		return nil
+	})
+	return requests, err
+}
+
+// ApprovedRequests returns the latest unmerged requests that currently satisfy
+// the exact-head approval gate. The runner uses this to auto-merge them.
+func ApprovedRequests(runDir string) ([]RequestInfo, error) {
+	var approved []RequestInfo
+	err := store.WithLock(runDir, "reviews", func() error {
+		events, err := readEvents(runDir)
+		if err != nil {
+			return err
+		}
+		for _, e := range openRequests(events) {
+			if _, err := approvedRequest(events, e.Branch, e.Head); err != nil {
+				continue
+			}
+			approved = append(approved, RequestInfo{ID: e.ID, Branch: e.Branch, Head: e.Head, AuthorSlot: e.AuthorSlot, AuthorAccount: e.AuthorAccount, Note: e.Note})
+		}
+		return nil
+	})
+	return approved, err
 }
 
 // OpenRequest is the durable identity of a review request that still needs a

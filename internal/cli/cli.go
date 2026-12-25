@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ivolejon/neil/internal/gitutil"
 	"github.com/ivolejon/neil/internal/integration"
 	"github.com/ivolejon/neil/internal/store"
 )
@@ -62,6 +64,7 @@ Peer review and merge:
   neil review changes <id> --note <text>
   neil merge <branch>
   neil finish <branch> [--idea <text>]
+  neil check
 
 Specialist test reporting:
   neil test report --suite <name> --status <passed|failed|error|skipped> [--summary <text>] [--artifact <path>]
@@ -134,6 +137,7 @@ type runConfig struct {
 	Checks        string `json:"checks"`
 	InitialAgents *int   `json:"initialAgents"`
 	MaxAgents     int    `json:"maxAgents"`
+	AutoMerge     *bool  `json:"autoMerge"`
 }
 
 // Main dispatches an agent command. The executable handles run and dashboard.
@@ -236,6 +240,8 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		return integration.Merge(w.runDir, w.cwd, w.slot, w.account, pos[0], config.PeerReview == nil || *config.PeerReview, config.Checks)
 	case "finish":
 		return w.finish(args, config)
+	case "check":
+		return w.check(args, config)
 	default:
 		return "", fmt.Errorf("unknown command: %s", command)
 	}
@@ -269,28 +275,15 @@ func (w session) finish(args []string, config runConfig) (string, error) {
 	if idea == "" {
 		idea = "Finished " + branch
 	}
-	delegation := w.latestOpenDelegation()
+	delegation := store.LatestOpenDelegation(w.runDir, w.account)
 	note, err := store.AppendNote(w.runDir, store.Note{
-		Type: "PATCH_SUMMARY", Text: patchSummaryText(result.Files, idea, config.Checks),
+		Type: "PATCH_SUMMARY", Text: store.PatchSummaryText(result.Files, idea, config.Checks),
 		Slot: w.slot, Account: w.account, DelegationID: delegation,
 	})
 	if err != nil {
 		return "", fmt.Errorf("merged %s, but recording the patch summary failed: %w", branch, err)
 	}
-	var completed []string
-	items, workErr := store.ReadWorkItems(w.runDir)
-	if workErr == nil {
-		for _, item := range items {
-			if item.Status != store.WorkItemClaimed || item.Owner != w.account {
-				continue
-			}
-			if _, err := store.CompleteWorkItem(w.runDir, store.AgentActor(w.account), item.ID); err != nil {
-				workErr = errors.Join(workErr, fmt.Errorf("complete work item %s: %w", item.ID, err))
-				continue
-			}
-			completed = append(completed, item.ID)
-		}
-	}
+	completed, workErr := store.CompleteClaimedWorkItems(w.runDir, store.AgentActor(w.account))
 	_, _, retireErr := store.RetireIdentity(w.runDir, w.slot, w.account, "Finished "+branch)
 	if retireErr != nil {
 		return "", errors.Join(fmt.Errorf("merged %s and recorded %s, but retirement failed: %w", branch, note.Label, retireErr), workErr)
@@ -307,51 +300,65 @@ func (w session) finish(args []string, config runConfig) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// latestOpenDelegation keeps a finished agent's patch summary attached to its
-// latest open claim so the claim folds instead of lingering until its TTL.
-func (w session) latestOpenDelegation() string {
-	entries, err := store.ReadJSONL[store.Note](store.RunPaths(w.runDir).Board)
+// check runs the configured check once on a clean committed tree and records
+// the passing result for that exact tree. Merge and auto-merge reuse it only
+// for the same tree and exact command.
+func (w session) check(args []string, config runConfig) (string, error) {
+	if err := w.assertActive(); err != nil {
+		return "", err
+	}
+	pos, _, err := parseOptions(args)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	claims := store.OpenClaims(entries, time.Now())
-	for i := len(claims) - 1; i >= 0; i-- {
-		if claims[i].Account == w.account && claims[i].DelegationID != "" {
-			return claims[i].DelegationID
+	if len(pos) != 0 {
+		return "", errors.New("check takes no arguments")
+	}
+	checks := strings.TrimSpace(config.Checks)
+	if checks == "" {
+		return "no configured check", nil
+	}
+	status, err := gitutil.Run(context.Background(), w.cwd, "status", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(status) != "" {
+		return "", errors.New("neil check requires a clean working tree; commit changes first so the result is tied to an exact tree")
+	}
+	head, err := gitutil.Run(context.Background(), w.cwd, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	head = strings.TrimSpace(head)
+	tree, err := gitutil.Run(context.Background(), w.cwd, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return "", err
+	}
+	tree = strings.TrimSpace(tree)
+	short := tree
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	if cached, err := store.FindPassingCheck(w.runDir, tree, checks); err != nil {
+		return "", err
+	} else if cached != nil {
+		return fmt.Sprintf("check already passed for tree %s", short), nil
+	}
+	output, err := integration.RunChecks(context.Background(), w.cwd, checks)
+	if err != nil {
+		return "", fmt.Errorf("check failed for tree %s: %w", short, err)
+	}
+	if err := store.AppendPassingCheck(w.runDir, store.CheckResult{Tree: tree, Head: head, Checks: checks, Agent: w.account}); err != nil {
+		return "", fmt.Errorf("record check result: %w", err)
+	}
+	message := "check passed for tree " + short
+	if output = strings.TrimSpace(output); output != "" {
+		if runes := []rune(output); len(runes) > 500 {
+			output = string(runes[:499]) + "…"
 		}
+		message += ": " + output
 	}
-	return ""
-}
-
-// patchSummaryText fits a factual patch summary into the bounded board gist
-// without ever leaving a required field empty or over the 300-character cap.
-func patchSummaryText(files []string, idea, checks string) string {
-	fileText := "(none)"
-	if len(files) > 0 {
-		fileText = strings.Join(files, ",")
-	}
-	evidence := "merged without configured checks"
-	if checks = strings.TrimSpace(checks); checks != "" {
-		evidence = "checks passed: " + checks
-	}
-	clip := func(value string, limit int) string {
-		runes := []rune(strings.TrimSpace(value))
-		if len(runes) <= limit {
-			return string(runes)
-		}
-		if limit <= 1 {
-			return string(runes[:limit])
-		}
-		return string(runes[:limit-1]) + "…"
-	}
-	// Leave room for the field names and separators inside the 300-rune cap.
-	for _, limits := range [][3]int{{130, 90, 40}, {90, 70, 30}, {50, 40, 20}} {
-		text := fmt.Sprintf("files=%s | idea=%s | evidence=%s", clip(fileText, limits[0]), clip(idea, limits[1]), clip(evidence, limits[2]))
-		if len([]rune(text)) <= 300 {
-			return text
-		}
-	}
-	return clip(fmt.Sprintf("files=%s | idea=%s | evidence=merged", clip(fileText, 50), clip(idea, 40)), 300)
+	return message, nil
 }
 
 func loadRunConfig(dir string) (runConfig, error) {

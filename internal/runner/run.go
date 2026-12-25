@@ -41,6 +41,7 @@ type runRecord struct {
 	MaxAgents         int                 `json:"maxAgents"`
 	AgentLimitMode    string              `json:"agentLimitMode"`
 	PeerReview        bool                `json:"peerReview"`
+	AutoMerge         bool                `json:"autoMerge"`
 	Checks            string              `json:"checks"`
 	ClaimTTL          int                 `json:"claimTtlSeconds"`
 	Status            string              `json:"status"`
@@ -149,13 +150,15 @@ type agentState struct {
 }
 
 type roster struct {
-	agents               []*agentState
-	requestsHandled      int
-	turns                *turnRegistry
-	budget               *budgetPolicy
-	ids                  *agentAllocator
-	reviewDispatched     map[string]bool
-	autoReviewerBranches map[string]bool
+	agents                 []*agentState
+	requestsHandled        int
+	turns                  *turnRegistry
+	budget                 *budgetPolicy
+	ids                    *agentAllocator
+	reviewDispatched       map[string]bool
+	autoReviewerBranches   map[string]bool
+	autoMergeHandled       map[string]bool
+	pendingAutoMergeAgents map[string]bool
 }
 
 func writeJSON(path string, value any) error {
@@ -559,6 +562,13 @@ type turnOutcome struct {
 	err      error
 }
 
+type autoMergeOutcome struct {
+	agent   *agentState
+	request integration.RequestInfo
+	result  integration.MergeResult
+	err     error
+}
+
 func (r *roster) activeCount() int {
 	active := 0
 	for _, agent := range r.agents {
@@ -575,7 +585,7 @@ func reviewDispatchKey(branch, head string) string {
 
 func (r *roster) eligibleIdleReviewer(req integration.OpenRequest) *agentState {
 	for _, agent := range r.agents {
-		if agent.retired || agent.running || agent.reviewOnly {
+		if agent.retired || agent.running || agent.reviewOnly || r.pendingAutoMergeAgents[agent.id] {
 			continue
 		}
 		if agent.id == req.AuthorAccount || (req.AuthorSlot != "" && agent.id == req.AuthorSlot) {
@@ -771,6 +781,51 @@ func (r *roster) recruitAutoReviewer(ctx context.Context, p *progress, c config,
 	return nil
 }
 
+func (r *roster) agentByID(id string) *agentState {
+	for _, agent := range r.agents {
+		if agent.id == id && !agent.retired {
+			return agent
+		}
+	}
+	return nil
+}
+
+// autoMergeHasRemainingWork reports whether the author still owns unmerged
+// review work, open claims or claimed work items after an auto-merge.
+func autoMergeHasRemainingWork(dir, agentID string) bool {
+	if requests, err := integration.UnmergedRequests(dir); err == nil {
+		for _, req := range requests {
+			if req.AuthorAccount == agentID || (req.AuthorSlot != "" && req.AuthorSlot == agentID) {
+				return true
+			}
+		}
+	}
+	if notes, err := store.ReadJSONL[store.Note](store.RunPaths(dir).Board); err == nil {
+		for _, claim := range store.OpenClaims(notes, time.Now()) {
+			if claim.Account == agentID {
+				return true
+			}
+		}
+	}
+	if items, err := store.ReadWorkItems(dir); err == nil {
+		for _, item := range items {
+			if item.Status == store.WorkItemClaimed && item.Owner == agentID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func boundAutoMergeError(err error) string {
+	text := strings.TrimSpace(err.Error())
+	runes := []rune(text)
+	if len(runes) > 1200 {
+		return string(runes[:1199]) + "…"
+	}
+	return text
+}
+
 func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team, bin, task string) error {
 	if r.reviewDispatched == nil {
 		r.reviewDispatched = make(map[string]bool)
@@ -778,7 +833,15 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 	if r.autoReviewerBranches == nil {
 		r.autoReviewerBranches = make(map[string]bool)
 	}
+	if r.autoMergeHandled == nil {
+		r.autoMergeHandled = make(map[string]bool)
+	}
+	if r.pendingAutoMergeAgents == nil {
+		r.pendingAutoMergeAgents = make(map[string]bool)
+	}
 	outcomes := make(chan turnOutcome)
+	mergeOutcomes := make(chan autoMergeOutcome, 64)
+	pendingMerges := make(map[string]bool)
 	gate := &wakeGate{}
 	poll := time.NewTicker(recruitmentPollInterval)
 	defer poll.Stop()
@@ -839,6 +902,74 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		}()
 	}
 
+	startAutoMerge := func(agent *agentState, req integration.RequestInfo) {
+		key := reviewDispatchKey(req.Branch, req.Head)
+		if pendingMerges[key] || r.autoMergeHandled[key] || r.pendingAutoMergeAgents[agent.id] {
+			return
+		}
+		r.autoMergeHandled[key] = true
+		pendingMerges[key] = true
+		r.pendingAutoMergeAgents[agent.id] = true
+		p.log("Auto-merging approved %s branch=%s head=%s for %s\n", req.ID, req.Branch, req.Head, agent.id)
+		go func() {
+			result, err := integration.MergeWithResultContext(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks)
+			select {
+			case mergeOutcomes <- autoMergeOutcome{agent: agent, request: req, result: result, err: err}:
+			case <-ctx.Done():
+			}
+		}()
+	}
+
+	handleAutoMerge := func(out autoMergeOutcome) {
+		key := reviewDispatchKey(out.request.Branch, out.request.Head)
+		delete(pendingMerges, key)
+		delete(r.pendingAutoMergeAgents, out.agent.id)
+		if out.err != nil {
+			p.log("Auto-merge failed for %s branch=%s: %v\n", out.request.ID, out.request.Branch, out.err)
+			if active := r.agentByID(out.agent.id); active != nil {
+				text := fmt.Sprintf("Auto-merge failed for %s (%s): %s. Resolve the issue, push the updated branch and request review again.", out.request.ID, out.request.Branch, boundAutoMergeError(out.err))
+				if _, err := store.AppendMessage(dir, store.Message{From: "system", FromAccount: "system", To: active.id, Text: text}); err != nil {
+					recordError(fmt.Errorf("record auto-merge failure for %s: %w", active.id, err))
+				}
+			}
+			return
+		}
+		delegation := store.LatestOpenDelegation(dir, out.agent.id)
+		idea := strings.TrimSpace(out.request.Note)
+		if idea == "" {
+			idea = "Auto-finished " + out.request.Branch
+		}
+		note, err := store.AppendNote(dir, store.Note{
+			Type: "PATCH_SUMMARY", Text: store.PatchSummaryText(out.result.Files, idea, c.Checks),
+			Slot: out.agent.id, Account: out.agent.id, DelegationID: delegation,
+		})
+		if err != nil {
+			recordError(fmt.Errorf("auto-merge patch summary for %s: %w", out.agent.id, err))
+			return
+		}
+		completed, workErr := store.CompleteClaimedWorkItems(dir, store.AgentActor(out.agent.id))
+		if workErr != nil {
+			p.log("Auto-merge %s completed work items with warnings: %v\n", out.request.ID, workErr)
+		}
+		if autoMergeHasRemainingWork(dir, out.agent.id) {
+			text := fmt.Sprintf("Auto-merged %s (%s) into main and wrote %s. Continue with your remaining work.", out.request.ID, out.request.Branch, note.Label)
+			if _, err := store.AppendMessage(dir, store.Message{From: "system", FromAccount: "system", To: out.agent.id, Text: text}); err != nil {
+				recordError(fmt.Errorf("record auto-merge continuation for %s: %w", out.agent.id, err))
+			}
+		} else {
+			if _, _, err := store.RetireIdentity(dir, out.agent.id, out.agent.id, "Auto-merged approved review "+out.request.ID+" for "+out.request.Branch); err != nil {
+				recordError(fmt.Errorf("retire %s after auto-merge: %w", out.agent.id, err))
+			} else {
+				out.agent.retired = true
+			}
+		}
+		p.log("Auto-merged %s branch=%s commit=%s for %s (patch summary %s", out.request.ID, out.request.Branch, out.result.Commit, out.agent.id, note.Label)
+		if len(completed) > 0 {
+			p.log(", completed %s", strings.Join(completed, ","))
+		}
+		p.log(")\n")
+	}
+
 	for {
 		wakeAtBoundary := running == 0
 		if failureErr == nil {
@@ -870,6 +1001,24 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 
 		recruitPoll = false
 		if failureErr == nil && policyStop == nil {
+			if c.autoMergeEnabled() {
+				approved, err := integration.ApprovedRequests(dir)
+				if err != nil {
+					recordError(fmt.Errorf("read approved review requests: %w", err))
+				} else {
+					for _, req := range approved {
+						authorID := req.AuthorAccount
+						if authorID == "" {
+							authorID = req.AuthorSlot
+						}
+						author := r.agentByID(authorID)
+						if author == nil || author.reviewOnly || author.running || r.pendingAutoMergeAgents[author.id] {
+							continue
+						}
+						startAutoMerge(author, req)
+					}
+				}
+			}
 			var open []integration.OpenRequest
 			if c.wakeIdleEnabled() || c.autoReviewerEnabled() {
 				requests, err := integration.OpenRequests(dir)
@@ -937,7 +1086,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 					if failureErr != nil {
 						break
 					}
-					if agent.retired || agent.running {
+					if agent.retired || agent.running || r.pendingAutoMergeAgents[agent.id] {
 						continue
 					}
 					runnable := agent.turns == 0
@@ -956,7 +1105,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 		}
 
-		if running == 0 {
+		if running == 0 && len(pendingMerges) == 0 {
 			if failureErr != nil {
 				return r.processRecruitments(ctx, p, c.MaxAgents, dir, team, failureErr)
 			}
@@ -999,6 +1148,8 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			} else {
 				recordError(out.err)
 			}
+		case out := <-mergeOutcomes:
+			handleAutoMerge(out)
 		case <-pollC:
 			recruitPoll = true
 		case <-ctxDone:
@@ -1175,7 +1326,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	runFile := filepath.Join(dir, "run.json")
 	record := runRecord{
 		Repo: repo, Base: base, baseBranch: baseBranch, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents, AgentLimitMode: "concurrent",
-		PeerReview: c.PeerReview, Checks: c.Checks, ClaimTTL: c.ClaimTTL,
+		PeerReview: c.PeerReview, AutoMerge: c.autoMergeEnabled(), Checks: c.Checks, ClaimTTL: c.ClaimTTL,
 		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int), OutputVersion: 1,
 	}
 	for _, entry := range c.Skills.Entries {

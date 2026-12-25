@@ -942,6 +942,8 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 		"On approval, merge and finish promptly",
 		"neil finish <branch>",
 		"smallest verification",
+		"neil check",
+		"Neil auto-merges an approved branch",
 		"Stop when done",
 	)
 }
@@ -975,7 +977,7 @@ case "$NEIL_AGENT" in
 esac`, map[string]any{
 		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "maxTurnsPerAgent": 4,
 		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "checks": `test -f agent-1.txt`,
-		"output": legacyPatchOnly,
+		"review": map[string]any{"autoMerge": false}, "output": legacyPatchOnly,
 	})
 	if err != nil {
 		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
@@ -1013,6 +1015,113 @@ esac`, map[string]any{
 	}
 	if m.Phases == nil || m.Phases.CheckMs <= 0 || m.Phases.AdapterMs <= 0 || m.Phases.ReviewWaitMs <= 0 {
 		t.Fatalf("missing phase timings: %+v", m.Phases)
+	}
+	f.sourceUntouched()
+}
+
+func TestAutoMergeReusesAuthorCheckAndRetiresIdleAuthor(t *testing.T) {
+	f := setup(t)
+	countPath := filepath.Join(f.dir, "check-count")
+	checks := `printf x >> '` + countPath + `'; test -f agent-1.txt`
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    neil work add "Update greeting" --files agent-1.txt > /dev/null
+    neil work claim W1 > /dev/null
+    neil claim "auto merge greeting" --delegation auto-merge > /dev/null
+    make_branch agent-1/work agent-1.txt
+    neil check > "$NEIL_RUN/check-output"
+    neil review request agent-1/work --note "Auto merge reviewed greeting" > "$NEIL_RUN/request-output"
+    ;;
+  agent-2)
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "looks good"
+    neil retire --reason "review done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "checks": checks,
+		"output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "check-output"), "check passed for tree")
+	contains(t, read(t, dir, "request-output"), "requested R1")
+	if data, err := os.ReadFile(countPath); err != nil || string(data) != "x" {
+		t.Fatalf("configured check count = %q, %v, want one author run then cached merge; check output: %s", data, err, read(t, dir, "check-output"))
+	}
+	m := readMetrics(t, dir)
+	if m.Status != "completed" || m.AgentsUsed != 2 || m.TurnsByAgent["agent-1"] != 1 || m.TurnsByAgent["agent-2"] != 1 || m.Main == f.base {
+		t.Fatalf("unexpected metrics after auto-merge: %+v", m)
+	}
+	if m.Phases == nil || m.Phases.MergeMs <= 0 {
+		t.Fatalf("missing auto-merge phase timing: %+v", m.Phases)
+	}
+	items, err := store.ReadWorkItems(dir)
+	if err != nil || len(items) != 1 || items[0].Status != store.WorkItemDone {
+		t.Fatalf("work items after auto-merge = %+v, %v", items, err)
+	}
+	notes, err := store.ReadJSONL[store.Note](store.RunPaths(dir).Board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSummary := false
+	for _, note := range notes {
+		if note.Type == "PATCH_SUMMARY" {
+			foundSummary = true
+			contains(t, note.Text, "files=agent-1.txt", "idea=Auto merge reviewed greeting", "evidence=checks passed")
+			if note.DelegationID != "auto-merge" {
+				t.Errorf("patch summary delegation = %q, want auto-merge", note.DelegationID)
+			}
+		}
+	}
+	if !foundSummary {
+		t.Fatal("auto-merge did not record a patch summary")
+	}
+	identity, err := store.GetIdentity(dir, "agent-1")
+	if err != nil || identity == nil || identity.Status != "retired" {
+		t.Fatalf("agent-1 identity after auto-merge = %+v, %v", identity, err)
+	}
+	f.sourceUntouched()
+}
+
+func TestAutoMergeFailureWakesAuthorWithReason(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    if [ ! -e "$NEIL_RUN/a1-requested" ]; then
+      make_branch agent-1/work agent-1.txt
+      neil review request agent-1/work --note "needs required file" > "$NEIL_RUN/request-output"
+      touch "$NEIL_RUN/a1-requested"
+    else
+      touch "$NEIL_RUN/a1-woken"
+      neil retire --reason "saw auto-merge failure"
+    fi
+    ;;
+  agent-2)
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "approved head"
+    neil retire --reason "review done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "checks": `test -f required.txt`,
+		"output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "a1-woken"), "")
+	contains(t, read(t, dir, "turns/agent-1/t2/prompt.md"), "Auto-merge failed for R1", "agent-1/work", "Resolve the issue")
+	m := readMetrics(t, dir)
+	if m.Status != "completed" || m.Main != f.base || m.TurnsByAgent["agent-1"] != 2 {
+		t.Fatalf("unexpected metrics after failed auto-merge: %+v", m)
 	}
 	f.sourceUntouched()
 }
@@ -1080,7 +1189,7 @@ esac`, map[string]any{"maxAgents": 2})
 		t.Fatalf("unexpected acks: %+v, %v", acks, err)
 	}
 	contains(t, read(t, dir, "ack-reply"), "acknowledged M1")
-	contains(t, read(t, dir, "turns/agent-2/t2/prompt.md"), "[M1 agent-1 -> agent-2] check the greeting", "neil msg ack <id>", "## Continuing your work", "Do not re-read unchanged files, repeat a check that already passed", "If the new message is a review approval", "neil finish <branch>")
+	contains(t, read(t, dir, "turns/agent-2/t2/prompt.md"), "[M1 agent-1 -> agent-2] check the greeting", "neil msg ack <id>", "## Continuing your work", "Do not re-read unchanged files, repeat a check that already passed", "Neil auto-merges an approved branch", "neil finish <branch>")
 }
 
 func TestRecruitmentStartsWhilePeerTurnIsStillRunning(t *testing.T) {
