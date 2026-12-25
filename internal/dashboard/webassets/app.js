@@ -38,7 +38,8 @@ let playing = false;
 let lastFrame = 0;
 let animation;
 const panels = new Map();
-let mergeTab = 'merges';
+let deliveryTab = 'reviews';
+let teamTab = 'recruitments';
 let laneViews = new Map();
 
 function node(tag, className = '', text) {
@@ -853,17 +854,79 @@ function messageZigzag(input) {
   return wrap;
 }
 
-function applyMergeTab(panel) {
-  const merges = mergeTab === 'merges';
-  panel.mergeTabBtn.setAttribute('aria-selected', merges ? 'true' : 'false');
-  panel.codeTabBtn.setAttribute('aria-selected', merges ? 'false' : 'true');
-  panel.mergeTabBtn.tabIndex = merges ? 0 : -1;
-  panel.codeTabBtn.tabIndex = merges ? -1 : 0;
-  panel.mergePanelSection.hidden = !merges;
-  panel.codePanelSection.hidden = merges;
+function applyPanelTab(panel) {
+  for (const view of panel.tabs) {
+    const selected = view.key === panel.active;
+    view.button.setAttribute('aria-selected', selected ? 'true' : 'false');
+    view.button.tabIndex = selected ? 0 : -1;
+    view.body.hidden = !selected;
+  }
 }
 
-function mergeEventEntry(event) {
+function createTabbedPanel({ key, headingId, eyebrow, title, ariaLabel, tabs, active, onSelect }) {
+  const section = node('section', 'panel merge-code-panel');
+  section.setAttribute('aria-labelledby', headingId);
+  const head = node('div', 'panel-head');
+  const titleBox = node('div');
+  const heading = node('h3', '', title);
+  heading.id = headingId;
+  titleBox.append(node('p', 'eyebrow', eyebrow), heading);
+  const tablist = node('div', 'merge-tabs');
+  tablist.setAttribute('role', 'tablist');
+  tablist.setAttribute('aria-label', ariaLabel);
+  const views = [];
+  for (const tab of tabs) {
+    const button = node('button', 'merge-tab');
+    button.type = 'button';
+    button.id = tab.tabId;
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-controls', tab.panelId);
+    let chip = null;
+    if (tab.counted) {
+      button.append(document.createTextNode(`${tab.label} `));
+      chip = node('span', 'chip', '0');
+      button.append(chip);
+    } else {
+      button.textContent = tab.label;
+    }
+    const body = node('div', tab.bodyClass || 'merge-tab-panel');
+    body.id = tab.panelId;
+    body.setAttribute('role', 'tabpanel');
+    body.setAttribute('aria-labelledby', tab.tabId);
+    views.push({ ...tab, button, chip, body, list: null });
+    tablist.append(button);
+  }
+  head.append(titleBox, tablist);
+  section.append(head, ...views.map(view => view.body));
+  $('events').append(section);
+  const panel = { key, section, heading, tablist, tabs: views, active, onSelect: onSelect || (() => {}), signature: null };
+  for (const view of views) {
+    view.button.addEventListener('click', () => {
+      panel.active = view.key;
+      panel.onSelect(view.key);
+      render();
+    });
+  }
+  tablist.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = Math.max(0, panel.tabs.findIndex(view => view.key === panel.active));
+    let next = index;
+    if (event.key === 'ArrowRight') next = (index + 1) % panel.tabs.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + panel.tabs.length) % panel.tabs.length;
+    else if (event.key === 'Home') next = 0;
+    else next = panel.tabs.length - 1;
+    panel.active = panel.tabs[next].key;
+    panel.onSelect(panel.active);
+    applyPanelTab(panel);
+    render();
+    panel.tabs[next].button.focus();
+  });
+  applyPanelTab(panel);
+  return panel;
+}
+
+function plainEventEntry(event) {
   const entry = node('li', 'entry');
   if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
   const time = node('time', 'mono', clock(event.time));
@@ -876,90 +939,102 @@ function mergeEventEntry(event) {
   return entry;
 }
 
-function renderMergeCodePanel(group, noEvents, signature) {
-  let panel = panels.get('merge');
-  if (!panel) {
-    const section = node('section', 'panel merge-code-panel');
-    section.setAttribute('aria-labelledby', 'heading-merge');
-    const head = node('div', 'panel-head');
-    const titleBox = node('div');
-    const heading = node('h3', '', 'Git & code');
-    heading.id = 'heading-merge';
-    titleBox.append(node('p', 'eyebrow', 'CODE & GIT'), heading);
-    const tabs = node('div', 'merge-tabs');
-    tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', 'Repository activity view');
-    const mergeBtn = node('button', 'merge-tab');
-    mergeBtn.type = 'button';
-    mergeBtn.id = 'merge-tab-merges';
-    mergeBtn.setAttribute('role', 'tab');
-    mergeBtn.setAttribute('aria-controls', 'merge-tab-panel');
-    const chip = node('span', 'chip', '0');
-    mergeBtn.append(document.createTextNode('Merges '), chip);
-    const codeBtn = node('button', 'merge-tab', 'Code & Git');
-    codeBtn.type = 'button';
-    codeBtn.id = 'merge-tab-code';
-    codeBtn.setAttribute('role', 'tab');
-    codeBtn.setAttribute('aria-controls', 'code-panel');
-    tabs.append(mergeBtn, codeBtn);
-    head.append(titleBox, tabs);
-    const mergePanelSection = node('div', 'merge-tab-panel');
-    mergePanelSection.id = 'merge-tab-panel';
-    mergePanelSection.setAttribute('role', 'tabpanel');
-    mergePanelSection.setAttribute('aria-labelledby', 'merge-tab-merges');
-    const codePanelSection = node('div', 'code-tab-panel');
-    codePanelSection.id = 'code-panel';
-    codePanelSection.setAttribute('role', 'tabpanel');
-    codePanelSection.setAttribute('aria-labelledby', 'merge-tab-code');
-    section.append(head, mergePanelSection, codePanelSection);
-    $('events').append(section);
-    panel = { signature: null, section, heading, mergeTabBtn: mergeBtn, codeTabBtn: codeBtn, mergeChip: chip, mergePanelSection, codePanelSection, list: null };
-    panels.set('merge', panel);
-    mergeBtn.addEventListener('click', () => { mergeTab = 'merges'; render(); });
-    codeBtn.addEventListener('click', () => { mergeTab = 'code'; render(); });
-    tabs.addEventListener('keydown', event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault();
-      mergeTab = (event.key === 'ArrowLeft' || event.key === 'Home') ? 'merges' : 'code';
-      applyMergeTab(panel);
-      render();
-      (mergeTab === 'merges' ? mergeBtn : codeBtn).focus();
-    });
-  }
-  if (panel.signature === signature) {
-    applyMergeTab(panel);
+function renderTabEventList(view, group, noEvents) {
+  if (!group.length) {
+    view.list = null;
+    view.body.replaceChildren(empty(`${noEvents} for this selection at this point.`));
     return;
   }
-  panel.signature = signature;
-  panel.mergeChip.textContent = String(group.length);
-  if (!group.length) {
-    panel.list = null;
-    panel.mergePanelSection.replaceChildren(empty(`${noEvents} for this selection at this point.`));
+  const list = node('ol', 'event-list');
+  list.tabIndex = 0;
+  list.setAttribute('aria-labelledby', view.tabId);
+  for (const event of group) list.append(plainEventEntry(event));
+  if (view.list) {
+    const scroll = view.list.scrollTop;
+    view.list.replaceChildren(...list.childNodes);
+    view.list.scrollTop = scroll;
   } else {
-    const list = node('ol', 'event-list');
-    list.tabIndex = 0;
-    list.setAttribute('aria-labelledby', 'heading-merge');
-    for (const event of group) list.append(mergeEventEntry(event));
-    if (panel.list) {
-      const scroll = panel.list.scrollTop;
-      panel.list.replaceChildren(...list.childNodes);
-      panel.list.scrollTop = scroll;
-    } else {
-      panel.mergePanelSection.replaceChildren(list);
-      panel.list = list;
-    }
+    view.body.replaceChildren(list);
+    view.list = list;
   }
-  applyMergeTab(panel);
+}
+
+function renderDeliveryPanel(reviews, merges, reviewNoEvents, mergeNoEvents, signature) {
+  let panel = panels.get('delivery');
+  if (!panel) {
+    panel = createTabbedPanel({
+      key: 'delivery', headingId: 'heading-delivery', eyebrow: 'DELIVERY', title: 'Delivery', ariaLabel: 'Delivery views',
+      active: deliveryTab, onSelect: key => { deliveryTab = key; },
+      tabs: [
+        { key: 'reviews', label: 'Reviews', tabId: 'delivery-tab-reviews', panelId: 'delivery-reviews-panel', counted: true, bodyClass: 'merge-tab-panel' },
+        { key: 'merges', label: 'Merges', tabId: 'delivery-tab-merges', panelId: 'delivery-merges-panel', counted: true, bodyClass: 'merge-tab-panel' },
+        { key: 'code', label: 'Code & Git', tabId: 'delivery-tab-code', panelId: 'code-panel', counted: false, bodyClass: 'code-tab-panel' },
+      ],
+    });
+    panels.set('delivery', panel);
+  }
+  panel.active = deliveryTab;
+  applyPanelTab(panel);
+  if (panel.signature === signature) return;
+  panel.signature = signature;
+  const views = new Map(panel.tabs.map(view => [view.key, view]));
+  views.get('reviews').chip.textContent = String(reviews.length);
+  views.get('merges').chip.textContent = String(merges.length);
+  renderTabEventList(views.get('reviews'), reviews, reviewNoEvents);
+  renderTabEventList(views.get('merges'), merges, mergeNoEvents);
+}
+
+function renderTeamPanel(recruitments, reviewers, recruitNoEvents, reviewerNoEvents, signature) {
+  let panel = panels.get('team');
+  if (!panel) {
+    panel = createTabbedPanel({
+      key: 'team', headingId: 'heading-team', eyebrow: 'TEAM', title: 'Team', ariaLabel: 'Team views',
+      active: teamTab, onSelect: key => { teamTab = key; },
+      tabs: [
+        { key: 'recruitments', label: 'Recruitment', tabId: 'team-tab-recruitments', panelId: 'team-recruitments-panel', counted: true, bodyClass: 'merge-tab-panel' },
+        { key: 'reviewers', label: 'Reviewers', tabId: 'team-tab-reviewers', panelId: 'team-reviewers-panel', counted: true, bodyClass: 'merge-tab-panel' },
+      ],
+    });
+    panels.set('team', panel);
+  }
+  panel.active = teamTab;
+  applyPanelTab(panel);
+  if (panel.signature === signature) return;
+  panel.signature = signature;
+  const views = new Map(panel.tabs.map(view => [view.key, view]));
+  views.get('recruitments').chip.textContent = String(recruitments.length);
+  views.get('reviewers').chip.textContent = String(reviewers.length);
+  renderTabEventList(views.get('recruitments'), recruitments, recruitNoEvents);
+  renderTabEventList(views.get('reviewers'), reviewers, reviewerNoEvents);
 }
 
 function renderEvents(events) {
-  for (const [kind, title, noEvents] of eventKinds()) {
-    const group = events.filter(e => e.kind === kind).reverse();
-    const signature = JSON.stringify(kind === 'message' ? [group, group.map(e => e.acks.map(a => [a.deliveredAt <= position, a.ackedAt <= position]))] : group);
-    if (kind === 'merge') {
-      renderMergeCodePanel(group, noEvents, signature);
+  const kinds = eventKinds();
+  const groups = new Map(kinds.map(([kind]) => [kind, events.filter(e => e.kind === kind).reverse()]));
+  const meta = new Map(kinds.map(([kind, title, noEvents]) => [kind, { title, noEvents }]));
+  let deliveryRendered = false;
+  let teamRendered = false;
+  for (const [kind, title, noEvents] of kinds) {
+    if (kind === 'review' || kind === 'merge') {
+      if (!deliveryRendered) {
+        deliveryRendered = true;
+        const reviews = groups.get('review') || [];
+        const merges = groups.get('merge') || [];
+        renderDeliveryPanel(reviews, merges, noEvents, meta.get('merge')?.noEvents || 'No merge events yet', JSON.stringify([reviews, merges]));
+      }
       continue;
     }
+    if (kind === 'recruit' || kind === 'reviewer') {
+      if (!teamRendered) {
+        teamRendered = true;
+        const recruitments = groups.get('recruit') || [];
+        const reviewers = groups.get('reviewer') || [];
+        renderTeamPanel(recruitments, reviewers, meta.get('recruit')?.noEvents || 'No recruitment activity yet', meta.get('reviewer')?.noEvents || 'No dedicated reviewer activity yet', JSON.stringify([recruitments, reviewers]));
+      }
+      continue;
+    }
+    const group = groups.get(kind) || [];
+    const signature = JSON.stringify(kind === 'message' ? [group, group.map(e => e.acks.map(a => [a.deliveredAt <= position, a.ackedAt <= position]))] : group);
     let panel = panels.get(kind);
     if (panel?.signature === signature) continue;
     if (!panel) {
@@ -995,19 +1070,18 @@ function renderEvents(events) {
       const time = node('time', 'mono', clock(event.time));
       time.dateTime = event.at;
       time.title = event.at;
-      let meta;
-      if (event.kind === 'message') meta = messageMeta(event, time);
+      let metaRow;
+      if (event.kind === 'message') metaRow = messageMeta(event, time);
       else {
-        meta = node('div', 'entry-meta');
-        meta.append(node('strong', '', event.label), node('span', '', event.account || event.slot || 'Run'), time);
+        metaRow = node('div', 'entry-meta');
+        metaRow.append(node('strong', '', event.label), node('span', '', event.account || event.slot || 'Run'), time);
       }
-      entry.append(meta);
+      entry.append(metaRow);
       if (event.text) entry.append(node('p', 'entry-text', event.text));
       list.append(entry);
     }
     if (panel.list) {
       const scroll = panel.list.scrollTop;
-      // Preserve keyboard focus when a new record updates a scrollable panel.
       panel.list.replaceChildren(...list.childNodes);
       panel.list.scrollTop = scroll;
     } else {

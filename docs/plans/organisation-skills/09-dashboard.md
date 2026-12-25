@@ -91,3 +91,8 @@ Opt-in `--show-code` visas nu som en **Code & Git**-flik bredvid **Merges** i **
 ## Live file changes
 
 Med `--show-code` visas nu även en samlad **Live file changes**-logg i **Code & Git**-fliken: uncommitted filer från validerade `agents/agent-N/checkout` (spårade diffar och untracked filer), sorterade nyast först med fil, status, `+/-`, tid och bounded diff. Ingen per-agent-gruppering görs. Loggen uppdateras vid varje snapshot-poll medan agenterna skriver och filtreras av replaytiden; symlänkar, prompts, stdout/stderr och filer utanför agent-checkouts läses aldrig. Utan `--show-code` exponeras fortfarande ingen `code`-projektion.
+
+
+## Paneldelning i Coordination
+
+Coordination & repository visar **Context** (board notes/claims), **Messages**, **Delivery** med flikarna **Reviews**, **Merges** och **Code & Git**, samt **Team** med flikarna **Recruitment** och **Reviewers**. Skill/hook- och watchdog-paneler visas fortsatt bara när sådana events finns.
