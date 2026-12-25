@@ -106,4 +106,4 @@ Standard är nu att `neil dashboard` visar kod/Git; `--no-show-code` stänger av
 
 ## Turn timeline: Turns och Usage & cost
 
-Turn timeline-panelen har nu två flikar: **Turns** (agent-lanes med en kompakt usage-rad per agent) och **Usage & cost** (summering, per agent och cumulative usage over time). Flikarna delar replayposition och fokusfilter; klick på en agents usage-rad byter till Usage & cost med agenten fokuserad, och Usage-flikens etikett visar en kompakt live-summa.
+Turn timeline-panelen har nu två flikar: **Turns** (agent-lanes) och **Usage & cost** (summering, per agent och cumulative usage over time). Flikarna delar replayposition och fokusfilter, och Usage-flikens etikett visar en kompakt live-summa.

@@ -361,15 +361,8 @@ function makeLane(slot) {
   return { row, desc, decoration, markerLayer, list, markers: new Map() };
 }
 
-function renderLanes(identities, turns, events, usage = []) {
+function renderLanes(identities, turns, events) {
   const lanes = new Map();
-  const usageByAgent = new Map();
-  for (const record of usage) {
-    const name = usageAgentName(record);
-    if (!name) continue;
-    if (!usageByAgent.has(name)) usageByAgent.set(name, []);
-    usageByAgent.get(name).push(record);
-  }
   const reviewerByAgent = new Map((run.reviewers || []).map(reviewer => [reviewer.agent, reviewer]));
   const include = (slot, account) => {
     const key = identityKey(slot, account);
@@ -421,33 +414,7 @@ function renderLanes(identities, turns, events, usage = []) {
     const workingText = workingOnLabel(lane.events, reviewer, retired);
     const working = workingText ? node('span', 'lane-working', workingText) : null;
     if (working) working.title = working.textContent;
-    const usageKey = account || slot;
-    const laneUsage = summarizeUsageCoverage(usageByAgent.get(usageKey) || [], lane.turns);
-    const laneTokenState = usageMetricState(laneUsage, 'tokens');
-    const laneCostState = usageMetricState(laneUsage, 'cost');
-    const laneUsageState = laneTokenState === 'known' && laneCostState === 'known' ? 'known'
-      : laneTokenState === 'unknown' && laneCostState === 'unknown' ? 'unknown' : 'partial';
-    const tokenText = laneTokenState === 'unknown' ? 'unknown'
-      : `${formatCompactTokens(laneUsage.totalTokens)}${laneTokenState === 'partial' ? ' + unknown' : ''}`;
-    const costText = laneCostState === 'unknown' ? 'unknown'
-      : `${formatUsageUsd(laneUsage.costUsd)}${laneCostState === 'partial' ? ' + unknown' : ''}`;
-    const usageButton = node('button', 'lane-usage');
-    usageButton.type = 'button';
-    usageButton.dataset.state = laneUsageState;
-    usageButton.append(`${tokenText} tok · ${costText}`);
-    const usageChip = node('span', 'chip usage-chip', laneUsageState === 'known' ? 'complete' : laneUsageState === 'partial' ? 'partial unknown' : 'unknown');
-    usageChip.dataset.state = laneUsageState;
-    usageButton.append(usageChip);
-    usageButton.title = `Visa Usage & cost för ${label}`;
-    if (usageKey) {
-      usageButton.addEventListener('click', () => {
-        const focus = $('focus');
-        if ([...focus.options].some(option => option.value === usageKey)) focus.value = usageKey;
-        activityTab = 'usage';
-        render();
-      });
-    }
-    desc.replaceChildren(title, ...(working ? [working] : []), node('span', 'lane-summary', summary), usageButton);
+    desc.replaceChildren(title, ...(working ? [working] : []), node('span', 'lane-summary', summary));
     const bars = [];
     const entries = [];
     list.setAttribute('aria-label', `${label} turn intervals`);
@@ -1625,7 +1592,7 @@ function render() {
   const coordination = received.length ? [...events, ...received].sort((a, b) => a.time - b.time) : events;
   const usage = run.usage.filter(u => Number.isFinite(u.time) && u.time <= position && inUsageFocus(u));
   applyActivityTab();
-  renderLanes(identities, turns, events, usage);
+  renderLanes(identities, turns, events);
   renderUsage(usage, turns, identities);
   renderEvents(coordination);
   renderCode(run.code, position, finished);
