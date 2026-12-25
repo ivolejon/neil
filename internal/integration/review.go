@@ -28,6 +28,7 @@ type event struct {
 	ReviewerAccount string `json:"reviewerAccount,omitempty"`
 	Decision        string `json:"decision,omitempty"`
 	Note            string `json:"note"`
+	DelegationID    string `json:"delegationId,omitempty"`
 	Commit          string `json:"commit,omitempty"`
 	MergedBySlot    string `json:"mergedBySlot,omitempty"`
 	MergedByAccount string `json:"mergedByAccount,omitempty"`
@@ -85,7 +86,7 @@ func Request(runDir, cwd, slot, account, branch, note string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req := event{Kind: "request", Branch: branch, Head: head, AuthorSlot: slot, AuthorAccount: account, Note: strings.TrimSpace(note)}
+	req := event{Kind: "request", Branch: branch, Head: head, AuthorSlot: slot, AuthorAccount: account, Note: strings.TrimSpace(note), DelegationID: store.LatestOpenDelegation(runDir, account)}
 	if err := store.WithLock(runDir, "reviews", func() error {
 		events, err := readEvents(runDir)
 		if err != nil {
@@ -309,6 +310,7 @@ type RequestInfo struct {
 	AuthorSlot    string
 	AuthorAccount string
 	Note          string
+	DelegationID  string
 }
 
 // UnmergedRequests returns the latest request per branch that has not been merged.
@@ -320,7 +322,7 @@ func UnmergedRequests(runDir string) ([]RequestInfo, error) {
 			return err
 		}
 		for _, e := range openRequests(events) {
-			requests = append(requests, RequestInfo{ID: e.ID, Branch: e.Branch, Head: e.Head, AuthorSlot: e.AuthorSlot, AuthorAccount: e.AuthorAccount, Note: e.Note})
+			requests = append(requests, RequestInfo{ID: e.ID, Branch: e.Branch, Head: e.Head, AuthorSlot: e.AuthorSlot, AuthorAccount: e.AuthorAccount, Note: e.Note, DelegationID: e.DelegationID})
 		}
 		return nil
 	})
@@ -340,7 +342,7 @@ func ApprovedRequests(runDir string) ([]RequestInfo, error) {
 			if _, err := approvedRequest(events, e.Branch, e.Head); err != nil {
 				continue
 			}
-			approved = append(approved, RequestInfo{ID: e.ID, Branch: e.Branch, Head: e.Head, AuthorSlot: e.AuthorSlot, AuthorAccount: e.AuthorAccount, Note: e.Note})
+			approved = append(approved, RequestInfo{ID: e.ID, Branch: e.Branch, Head: e.Head, AuthorSlot: e.AuthorSlot, AuthorAccount: e.AuthorAccount, Note: e.Note, DelegationID: e.DelegationID})
 		}
 		return nil
 	})

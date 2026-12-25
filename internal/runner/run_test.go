@@ -1149,6 +1149,22 @@ esac`, map[string]any{
 		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
 	}
 	contains(t, read(t, dir, "turns/agent-1/t2/prompt.md"), "Auto-merged R1", "agent-1/first", "Continue with your remaining work")
+	notes, err := store.ReadJSONL[store.Note](store.RunPaths(dir).Board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSummary := false
+	for _, note := range notes {
+		if note.Type == "PATCH_SUMMARY" {
+			foundSummary = true
+			if note.DelegationID != "first" {
+				t.Fatalf("auto-merge patch summary delegation = %q, want first", note.DelegationID)
+			}
+		}
+	}
+	if !foundSummary {
+		t.Fatal("missing auto-merge patch summary")
+	}
 	m := readMetrics(t, dir)
 	if m.Status != "completed" || m.TurnsByAgent["agent-1"] != 2 || m.TurnsByAgent["agent-2"] != 1 || m.Main == f.base {
 		t.Fatalf("unexpected metrics with remaining work: %+v", m)

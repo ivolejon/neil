@@ -942,7 +942,10 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 			return
 		}
-		delegation := store.LatestOpenDelegation(dir, out.agent.id)
+		delegation := out.request.DelegationID
+		if delegation == "" {
+			delegation = store.LatestOpenDelegation(dir, out.agent.id)
+		}
 		idea := strings.TrimSpace(out.request.Note)
 		if idea == "" {
 			idea = "Auto-finished " + out.request.Branch
