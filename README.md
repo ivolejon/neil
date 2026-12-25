@@ -1,4 +1,4 @@
-<img src="docs/logo.svg" alt="Neil logo" width="200">
+<img src="docs/logo.svg" alt="Neil logo" width="240">
 
 # neil
 
