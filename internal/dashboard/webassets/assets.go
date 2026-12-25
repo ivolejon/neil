@@ -6,8 +6,8 @@ import (
 	"io/fs"
 )
 
-//go:embed index.html app.js style.css
+//go:embed index.html app.js style.css favicon.svg
 var files embed.FS
 
-// FS contains the three public dashboard assets at the root.
+// FS contains the four public dashboard assets at the root.
 var FS fs.FS = files

@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="Neil logo" width="240">
+
 # neil
 
 **Neil lets a team of agents organize its own work and delivers the result as a local Git branch.**

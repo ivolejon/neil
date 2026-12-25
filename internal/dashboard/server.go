@@ -45,9 +45,10 @@ func ServeWithOptions(ctx context.Context, dir string, out io.Writer, assets fs.
 		return err
 	}
 	pages := map[string]asset{
-		"/":          {name: "index.html", contentType: "text/html; charset=utf-8"},
-		"/app.js":    {name: "app.js", contentType: "text/javascript; charset=utf-8"},
-		"/style.css": {name: "style.css", contentType: "text/css; charset=utf-8"},
+		"/":            {name: "index.html", contentType: "text/html; charset=utf-8"},
+		"/app.js":      {name: "app.js", contentType: "text/javascript; charset=utf-8"},
+		"/style.css":   {name: "style.css", contentType: "text/css; charset=utf-8"},
+		"/favicon.svg": {name: "favicon.svg", contentType: "image/svg+xml"},
 	}
 	for path, page := range pages {
 		page.data, err = fs.ReadFile(assets, page.name)
@@ -102,7 +103,7 @@ func handlerWithOptions(run runFiles, host string, assets map[string]asset, opts
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Referrer-Policy", "no-referrer")
 		// Use the exact numeric authority printed for this listener. Binding

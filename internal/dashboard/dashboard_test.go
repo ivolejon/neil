@@ -286,7 +286,7 @@ func TestServe(t *testing.T) {
 	publish(t, dir, turnPath, `{"slot":"worker1","account":"worker1-g1","turn":1,"startedAt":"2026-02-01T10:00:02Z","status":"running","durationMs":0}`)
 	publish(t, dir, "turns/worker1/g1-t1/stdout.txt", "PRIVATE_OUTPUT")
 	assets := fstest.MapFS{
-		"index.html": {Data: []byte("index")}, "app.js": {Data: []byte("app")}, "style.css": {Data: []byte("style")},
+		"index.html": {Data: []byte("index")}, "app.js": {Data: []byte("app")}, "style.css": {Data: []byte("style")}, "favicon.svg": {Data: []byte("icon")},
 		"private.txt": {Data: []byte("not public")},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -326,7 +326,7 @@ func TestServe(t *testing.T) {
 		}
 		return string(body), resp.Header
 	}
-	for _, tc := range []struct{ path, data, mime string }{{"", "index", "text/html"}, {"app.js", "app", "text/javascript"}, {"style.css", "style", "text/css"}} {
+	for _, tc := range []struct{ path, data, mime string }{{"", "index", "text/html"}, {"app.js", "app", "text/javascript"}, {"style.css", "style", "text/css"}, {"favicon.svg", "icon", "image/svg+xml"}} {
 		if body, h := request(http.MethodGet, tc.path, "", 200); body != tc.data || !strings.HasPrefix(h.Get("Content-Type"), tc.mime) || h.Get("Content-Security-Policy") == "" {
 			t.Errorf("asset %q: body=%q headers=%v", tc.path, body, h)
 		}

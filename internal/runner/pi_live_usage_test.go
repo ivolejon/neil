@@ -81,7 +81,7 @@ printf '%s' '{"type":"message_end","message":{"role":"assistant","model":"live-m
 }
 
 func observeLivePiUsage(ctx context.Context, dir string) error {
-	assets := fstest.MapFS{"index.html": {}, "app.js": {}, "style.css": {}}
+	assets := fstest.MapFS{"index.html": {}, "app.js": {}, "style.css": {}, "favicon.svg": {}}
 	ctx, cancel := context.WithCancel(ctx)
 	r, w := io.Pipe()
 	serverDone := make(chan struct{})

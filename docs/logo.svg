@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 520" role="img" aria-label="Neil logo: a cartoon folk rocker in a black hat playing an acoustic guitar">
+<g stroke="#1B1B1B" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+  <!-- hair behind head -->
+  <path d="M158 130 C136 180 140 230 128 282 L148 274 L152 300 L172 282 L186 304 L300 304 L312 284 L330 300 L332 274 L350 280 C338 230 342 180 322 130Z" fill="#8C7B68"/>
+  <!-- jacket -->
+  <path d="M84 516 C82 430 92 356 136 332 C170 316 206 312 240 312 C274 312 310 316 344 332 C388 356 398 430 396 516Z" fill="#A8652E"/>
+  <!-- shirt -->
+  <path d="M196 314 L186 516 H294 L284 314Z" fill="#2B2B30"/>
+  <!-- neck -->
+  <path d="M206 268 V318 Q240 350 274 318 V268Z" fill="#E9A98A"/>
+  <!-- lapels -->
+  <path d="M198 306 L158 326 L176 378 L190 372 L188 420 L206 330Z" fill="#8F5223"/>
+  <path d="M282 306 L322 326 L304 378 L290 372 L292 420 L274 330Z" fill="#8F5223"/>
+  <!-- head -->
+  <path d="M172 126 V240 C172 280 200 300 238 300 C280 300 308 280 308 240 V126Z" fill="#E9A98A"/>
+  <!-- sideburns -->
+  <path d="M170 130 L170 236 L180 250 L184 238 L194 248 L196 226 C188 200 192 170 190 130Z" fill="#C9C4BA"/>
+  <path d="M310 130 L310 236 L302 250 L298 240 L290 246 L290 226 C296 200 292 170 294 130Z" fill="#C9C4BA"/>
+  <!-- mouth -->
+  <path d="M204 252 Q244 276 284 250 Q276 282 244 282 Q214 280 204 252Z" fill="#7A1F1F"/>
+  <path d="M212 257 Q244 273 277 255 L274 264 Q244 280 217 265Z" fill="#fff" stroke-width="3"/>
+  <path d="M199 247 Q202 251 204 252 M284 250 Q288 248 290 244" fill="none"/>
+  <!-- eyes -->
+  <path d="M198 190 Q213 176 228 190 Q213 200 198 190Z M254 190 Q269 176 284 190 Q269 200 254 190Z" fill="#fff" stroke-width="4"/>
+  <circle cx="214" cy="189" r="4" fill="#3F6070"/>
+  <circle cx="268" cy="189" r="4" fill="#3F6070"/>
+  <path d="M200 203 Q212 210 224 204 M258 204 Q270 210 282 203" fill="none" stroke="#B9745A" stroke-width="3"/>
+  <!-- brows -->
+  <path d="M190 156 Q212 140 236 154" fill="none" stroke="#C9C4BA" stroke-width="10"/>
+  <path d="M250 154 Q274 140 296 156" fill="none" stroke="#C9C4BA" stroke-width="10"/>
+  <!-- nose -->
+  <path d="M236 184 C234 204 224 216 228 224 Q240 234 254 224" fill="none" stroke-width="4"/>
+  <!-- hat -->
+  <path d="M158 122 C160 70 172 30 198 18 C216 10 228 20 240 24 C252 20 264 10 282 18 C308 30 320 70 322 122Z" fill="#4B4B57"/>
+  <path d="M157 98 Q240 126 323 98 V124 H157Z" fill="#6B4A2B"/>
+  <path d="M74 98 C92 86 118 108 160 120 C210 134 270 134 320 120 C362 108 388 86 406 98 C412 118 366 146 312 154 C264 162 216 162 168 154 C114 146 68 118 74 98Z" fill="#4B4B57"/>
+  <!-- guitar -->
+  <g transform="rotate(-24 220 430)">
+    <rect x="270" y="417" width="172" height="24" fill="#5A3418"/>
+    <path d="M440 411 L488 405 V453 L440 447Z" fill="#5A3418"/>
+    <g fill="#D9D9D9" stroke-width="3"><circle cx="452" cy="401" r="5"/><circle cx="474" cy="398" r="5"/><circle cx="452" cy="457" r="5"/><circle cx="474" cy="460" r="5"/></g>
+    <path d="M92 429 C92 380 128 362 166 368 C194 372 200 384 222 382 C254 378 290 390 290 429 C290 468 254 480 222 476 C200 474 194 486 166 490 C128 496 92 478 92 429Z" fill="#E9A84A"/>
+    <circle cx="230" cy="429" r="23" fill="#3A2313"/>
+    <path d="M216 458 Q236 474 262 458 L254 446 Q236 456 224 450Z" fill="#7A3B1C" stroke-width="3"/>
+    <rect x="138" y="408" width="13" height="42" fill="#5A3418" stroke-width="3"/>
+    <path d="M144 421 H486 M144 426 H486 M144 432 H486 M144 437 H486" fill="none" stroke="#F4F0E4" stroke-width="1.6"/>
+  </g>
+  <!-- strumming arm -->
+  <path d="M104 364 C70 400 58 440 74 466 C90 486 130 478 172 462 L162 424 C142 432 126 434 122 430 C122 420 132 406 144 392Z" fill="#A8652E"/>
+  <path d="M166 424 C186 412 208 414 222 424 C232 430 228 440 218 438 C226 446 220 454 210 450 C214 460 204 466 196 460 C188 466 178 464 173 461Z" fill="#E9A98A"/>
+  <!-- fretting arm -->
+  <path d="M376 364 C412 400 428 434 412 452 C396 466 366 440 352 414 L380 388 C384 392 386 394 388 392 C384 384 372 380 356 392Z" fill="#A8652E"/>
+  <path d="M352 416 C338 402 334 384 342 366 C346 356 356 358 356 366 C360 354 370 354 371 364 C376 354 387 358 385 368 C394 366 396 378 390 386 L380 398Z" fill="#E9A98A"/>
+  <!-- fringe -->
+  <g fill="none" stroke="#7C461D" stroke-width="5">
+    <path d="M78 412 l-16 22 M70 430 l-18 20 M66 450 l-18 16 M78 474 l-8 24 M94 480 l-4 26 M112 480 l0 26 M130 477 l4 24"/>
+    <path d="M404 400 l18 18 M414 418 l20 14 M417 436 l20 10 M408 456 l10 20 M392 456 l4 22"/>
+  </g>
+</g>
+</svg>
