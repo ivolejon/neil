@@ -657,18 +657,20 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
     commits: [{ sha: 'c'.repeat(40), subject: 'COMMIT_SECRET', author: 'agent-1', at: time(5), merge: true,
       files: [{ path: 'one.txt', status: 'M', additions: 1, deletions: 1 }] }],
     contributors: [{ name: 'agent-1', commits: 1, files: ['one.txt'] }],
+    liveEdits: [{ path: 'live.go', status: 'M', additions: 2, deletions: 1, updatedAt: time(5),
+      diff: 'diff --git a/live.go b/live.go\n-OLD_LIVE\n+DIFF_SECRET' }],
     branches: [{ name: 'main', head: 'c'.repeat(40), main: true, merged: true,
       commits: [{ sha: 'c'.repeat(40), subject: 'COMMIT_SECRET', author: 'agent-1', at: time(5), merge: true }],
       files: [{ path: 'one.txt', status: 'M', additions: 1, deletions: 1 }], contributors: ['agent-1'] }],
   };
   renderCode(code, Date.parse(time(5)), Date.parse(time(10)));
   const liveText = textOf(panel);
-  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Read-only live view']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
+  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Read-only live view', 'Live file changes', 'live.go', 'No prompts, stdout, stderr']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
 
   renderCode(code, Date.parse(time(10)), Date.parse(time(10)));
   const fullText = textOf(panel);
   for (const expected of ['feat/demo', 'bbbbbbbbbbbb', 'hhhhhhhhhhhh', 'main', 'Main', 'Merged',
-    'COMMIT_SECRET', 'agent-1', 'one.txt', 'Modified', '+1 -1', 'DIFF_SECRET', 'Truncated response']) {
+    'COMMIT_SECRET', 'agent-1', 'one.txt', 'Modified', '+1 -1', 'DIFF_SECRET', 'Truncated response', 'Live file changes', 'live.go']) {
     assert.ok(fullText.includes(expected), `rendered code panel missing ${expected}`);
   }
   const pre = findTag(panel, 'PRE');

@@ -122,6 +122,10 @@ function prepare(snapshot) {
         if (Number.isFinite(time)) end = Math.max(end, time);
       }
     }
+    for (const edit of Array.isArray(code.liveEdits) ? code.liveEdits : []) {
+      const time = stamp(edit?.updatedAt);
+      if (Number.isFinite(time)) end = Math.max(end, time);
+    }
   }
   return { ...snapshot, start, end, finished, identities, turns, events, usage, testResults };
 }
@@ -1073,9 +1077,12 @@ function codeAt(code, position, finished) {
   const commits = codeVisibleCommits(allCommits, position);
   const allVisible = allCommits.length === 0 || commits.length === allCommits.length;
   const files = Array.isArray(code.files) ? code.files.filter(file => file && typeof file === 'object') : [];
+  const liveEdits = (Array.isArray(code.liveEdits) ? code.liveEdits : [])
+    .filter(edit => edit && typeof edit === 'object' && codeTime(edit.updatedAt) <= position);
   return {
     available: true,
     truncated: Boolean(code.truncated),
+    liveTruncated: Boolean(code.liveTruncated),
     base: typeof code.base === 'string' ? code.base : '',
     head: typeof code.head === 'string' ? code.head : '',
     branch: typeof code.branch === 'string' ? code.branch : '',
@@ -1083,6 +1090,7 @@ function codeAt(code, position, finished) {
     files: allVisible ? files : [],
     filesOmitted: !allVisible,
     partial: !allVisible,
+    liveEdits,
     commits,
     contributors: codeContributorsFor(code.contributors, commits, allCommits),
     branches: codeVisibleBranches(code.branches, position),
@@ -1223,10 +1231,42 @@ function renderCode(code, position, finished) {
   addSummary('Head', view.head ? codeShortSha(view.head) : 'unknown', view.head);
   if (view.truncated) summary.append(node('span', 'chip', 'Truncated response'));
   children.push(summary);
-  children.push(node('p', 'muted hint', 'Read-only live view of committed objects from the run base, branches and team main. No working-tree files, prompts, stdout, stderr, symlinks or uncommitted files are read.'));
+  children.push(node('p', 'muted hint', 'Read-only live view of committed branches/main plus uncommitted working-tree changes from validated agent checkouts. No prompts, stdout, stderr, symlinks or files outside agent checkouts are read.'));
   if (view.partial) {
     children.push(node('p', 'muted hint', 'Showing commits up to the selected time. Active branch diffs and files appear once all their commits are included; the aggregate base-to-main file list and diff appear once all main commits are included.'));
   }
+  const liveSection = node('div', 'code-section live-edits-section');
+  liveSection.append(node('h3', '', 'Live file changes'));
+  liveSection.append(node('p', 'muted hint', 'Uncommitted working-tree files from agent checkouts, newest first. This single log updates in real time before commit; no per-agent grouping is shown.'));
+  if (view.liveTruncated) liveSection.append(node('p', 'muted hint', 'Live edit list or diffs are truncated.'));
+  if (view.liveEdits.length) {
+    const liveList = node('ul', 'live-edit-list');
+    for (const edit of view.liveEdits) {
+      const item = node('li', 'live-edit');
+      const editHead = node('div', 'live-edit-head');
+      const badge = node('span', 'chip code-file-status', codeStatusLabel(edit.status));
+      badge.dataset.status = edit.status || '';
+      editHead.append(badge, node('span', 'code-path mono', typeof edit.path === 'string' ? edit.path : ''));
+      const counts = [];
+      if (Number.isFinite(edit.additions)) counts.push(`+${edit.additions}`);
+      if (Number.isFinite(edit.deletions)) counts.push(`-${edit.deletions}`);
+      if (edit.binary) counts.push('binary');
+      if (counts.length) editHead.append(node('span', 'code-counts muted mono', counts.join(' ')));
+      const editTime = codeTime(edit.updatedAt);
+      if (Number.isFinite(editTime)) {
+        const stampEl = node('time', 'mono muted', clock(editTime));
+        stampEl.dateTime = iso(editTime);
+        editHead.append(stampEl);
+      }
+      item.append(editHead);
+      if (edit.diff) item.append(codeDiffPre(edit.diff));
+      liveList.append(item);
+    }
+    liveSection.append(liveList);
+  } else {
+    liveSection.append(node('p', 'empty', 'No uncommitted working-tree file changes at this point.'));
+  }
+  children.push(liveSection);
   if (view.branches.length) {
     const section = node('div', 'code-section');
     section.append(node('h3', '', 'Branches'), codeBranchList(view.branches));

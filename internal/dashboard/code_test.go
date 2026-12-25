@@ -199,6 +199,59 @@ func TestCodeViewProjectsCommittedHistoryAndDiff(t *testing.T) {
 	}
 }
 
+func TestCodeViewLiveEditsFromCheckout(t *testing.T) {
+	dir, _, _ := makeCodeFixture(t)
+	team := filepath.Join(dir, "shared", "team.git")
+	checkout := filepath.Join(dir, "agents", "agent-1", "checkout")
+	if err := os.RemoveAll(checkout); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(checkout), 0700); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, filepath.Dir(checkout), "2026-02-01T10:00:06Z", "agent-1", "clone", "-q", team, checkout)
+	writeTestFile(t, filepath.Join(checkout, "base.txt"), "LIVE_TRACKED_CHANGE\n")
+	writeTestFile(t, filepath.Join(checkout, "new_live.txt"), "LIVE_UNTRACKED_CODE\n")
+	secret := filepath.Join(dir, "PRIVATE_SECRET_OUTSIDE")
+	writeTestFile(t, secret, "PRIVATE_SECRET\n")
+	if err := os.Symlink(secret, filepath.Join(checkout, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hidden.Code != nil {
+		t.Fatalf("flag-off snapshot exposed live edits: %+v", hidden.Code)
+	}
+	s, err := runFiles(dir).snapshotWithOptions(snapshotOptions{ShowCode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Code == nil || !s.Code.Available {
+		t.Fatalf("code view unavailable: %+v", s.Code)
+	}
+	byPath := make(map[string]codeLiveEdit)
+	for _, edit := range s.Code.LiveEdits {
+		byPath[edit.Path] = edit
+	}
+	tracked, ok := byPath["base.txt"]
+	if !ok || tracked.Status != "M" || !strings.Contains(tracked.Diff, "+LIVE_TRACKED_CHANGE") || tracked.UpdatedAt.IsZero() {
+		t.Errorf("missing live tracked edit: %+v", tracked)
+	}
+	added, ok := byPath["new_live.txt"]
+	if !ok || added.Status != "A" || added.Additions != 1 || !strings.Contains(added.Diff, "+LIVE_UNTRACKED_CODE") {
+		t.Errorf("missing live untracked edit: %+v", added)
+	}
+	if _, ok := byPath["link.txt"]; ok {
+		t.Errorf("live edit followed symlink: %+v", byPath["link.txt"])
+	}
+	body, _ := json.Marshal(s)
+	if strings.Contains(string(body), "PRIVATE_SECRET") {
+		t.Errorf("live edit exposed outside symlink target: %s", body)
+	}
+}
+
 func TestCodeViewSymlinkAndPathSafety(t *testing.T) {
 	t.Run("symlinked team repository is not followed", func(t *testing.T) {
 		fixture, base, main := makeCodeFixture(t)

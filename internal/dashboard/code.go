@@ -44,17 +44,19 @@ var (
 )
 
 type codeView struct {
-	Available    bool              `json:"available"`
-	Reason       string            `json:"reason,omitempty"`
-	Base         string            `json:"base,omitempty"`
-	Head         string            `json:"head,omitempty"`
-	Branch       string            `json:"branch,omitempty"`
-	Truncated    bool              `json:"truncated,omitempty"`
-	Diff         string            `json:"diff,omitempty"`
-	Files        []codeFile        `json:"files,omitempty"`
-	Commits      []codeCommit      `json:"commits,omitempty"`
-	Contributors []codeContributor `json:"contributors,omitempty"`
-	Branches     []codeBranch      `json:"branches,omitempty"`
+	Available     bool              `json:"available"`
+	Reason        string            `json:"reason,omitempty"`
+	Base          string            `json:"base,omitempty"`
+	Head          string            `json:"head,omitempty"`
+	Branch        string            `json:"branch,omitempty"`
+	Truncated     bool              `json:"truncated,omitempty"`
+	Diff          string            `json:"diff,omitempty"`
+	Files         []codeFile        `json:"files,omitempty"`
+	Commits       []codeCommit      `json:"commits,omitempty"`
+	Contributors  []codeContributor `json:"contributors,omitempty"`
+	Branches      []codeBranch      `json:"branches,omitempty"`
+	LiveEdits     []codeLiveEdit    `json:"liveEdits,omitempty"`
+	LiveTruncated bool              `json:"liveTruncated,omitempty"`
 }
 
 type codeFile struct {
@@ -157,6 +159,10 @@ func collectCodeView(r runFiles, run runRecord) *codeView {
 		v.Truncated = true
 	}
 	v.Branches = branches
+	v.LiveEdits, v.LiveTruncated = collectLiveEdits(r)
+	if v.LiveTruncated {
+		v.Truncated = true
+	}
 	return v
 }
 
@@ -165,21 +171,36 @@ func collectCodeView(r runFiles, run runRecord) *codeView {
 // Standard output is bounded; a truncated result is reported instead of being
 // allowed to grow without limit.
 func runGit(parent context.Context, dir string, limit int, args ...string) ([]byte, bool, int, error) {
+	return runGitAt(parent, dir, "", limit, args...)
+}
+
+func runGitAt(parent context.Context, gitDir, workTree string, limit int, args ...string) ([]byte, bool, int, error) {
 	if limit <= 0 {
 		limit = 4096
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	gitDir := filepath.Clean(dir)
+	gitDir = filepath.Clean(gitDir)
 	if abs, err := filepath.Abs(gitDir); err == nil {
 		gitDir = abs
 	}
-	cmdArgs := append([]string{
+	cmdArgs := []string{
 		"--no-pager", "--git-dir=" + gitDir,
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-	}, args...)
+	}
+	if workTree != "" {
+		workTree = filepath.Clean(workTree)
+		if abs, err := filepath.Abs(workTree); err == nil {
+			workTree = abs
+		}
+		cmdArgs = append(cmdArgs, "--work-tree="+workTree)
+	}
+	cmdArgs = append(cmdArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
 	cmd.Dir = gitDir
+	if workTree != "" {
+		cmd.Dir = workTree
+	}
 	cmd.Env = append(gitutil.Env(),
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1",

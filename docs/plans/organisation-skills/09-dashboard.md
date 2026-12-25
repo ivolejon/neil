@@ -86,3 +86,8 @@ När flaggan är av: `code` utelämnas helt. När flaggan är på finns `code` a
 ## Live code/Git-flik
 
 Opt-in `--show-code` visas nu som en **Code & Git**-flik bredvid **Merges** i **Git & code**-panelen. Fliken uppdateras live med committade brancher, commits, filer, contributors samt bounded diffar för aktiva brancher och main; utan flaggan visas bara en opt-in-hint och ingen `code`-projektion.
+
+
+## Live file changes
+
+Med `--show-code` visas nu även en samlad **Live file changes**-logg i **Code & Git**-fliken: uncommitted filer från validerade `agents/agent-N/checkout` (spårade diffar och untracked filer), sorterade nyast först med fil, status, `+/-`, tid och bounded diff. Ingen per-agent-gruppering görs. Loggen uppdateras vid varje snapshot-poll medan agenterna skriver och filtreras av replaytiden; symlänkar, prompts, stdout/stderr och filer utanför agent-checkouts läses aldrig. Utan `--show-code` exponeras fortfarande ingen `code`-projektion.
