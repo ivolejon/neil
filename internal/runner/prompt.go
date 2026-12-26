@@ -19,6 +19,9 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	if review != nil {
 		return reviewerPrompt(task, dir, head, c, agentID, cwd, review, reviewContext, snapshot)
 	}
+	if !c.PeerReview && notice == nil {
+		return noReviewPrompt(task, dir, head, c, agentID, cwd, first, request, snapshot)
+	}
 	reviewSection := ""
 	if notice != nil {
 		reviewSection = fmt.Sprintf("\n## Open review request needing a reviewer\n\n- Review request: %s\n- Branch: %s\n- Exact head: %s\n\nThe runner preloaded the exact branch diff below when available. Use it first instead of spending a round re-fetching just to read the diff; still verify the exact head and run the configured check before approving or requesting changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'.\n", notice.RequestID, notice.Branch, notice.Head, notice.RequestID, notice.RequestID)
@@ -83,6 +86,59 @@ Board notes: FACT/OBSERVED/FAIL/CLAIM (max 100 chars), INVENTORY/PATCH_SUMMARY/S
 Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>.
 
 Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation)
+}
+
+func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, snapshot store.Snapshot) string {
+	delegation := ""
+	if request != nil {
+		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
+	}
+	boardBlock := ""
+	if len(snapshot.Board) > 0 {
+		title := "Shared context board (unread since your last turn)"
+		if first {
+			title = "Shared context board (recent)"
+		}
+		boardBlock = fmt.Sprintf("## %s\n\n%s\n\n", title, store.RenderBoardEntries(snapshot.Board, true))
+	}
+	messageBlock := ""
+	if len(snapshot.Messages) > 0 {
+		messageBlock = fmt.Sprintf("## Messages (unread)\n\n%s\n\n", store.RenderMessages(snapshot.Messages))
+	}
+	continuation := ""
+	if !first {
+		continuation = "\n## Continuing your work\n\nThis is a later turn in your existing checkout. Handle only the new messages or failure and finish; do not re-read unchanged files or repeat a check that already passed on the current tree.\n"
+	}
+	checks := "the repository tests (no automatic check is configured)"
+	if c.Checks != "" {
+		checks = "the configured check (" + c.Checks + ")"
+	}
+	return fmt.Sprintf(`You are %[1]s. Your team started with %[2]d agent(s) and can have at most %[3]d active at once.
+Peer review is off in this run. Do not request review; verify your own work and merge directly.
+
+## Overall goal
+
+%[4]s
+%[5]s%[11]s%[6]s%[7]s## Workspace
+
+- Run directory: %[8]s
+- Your checkout: %[9]s. Its origin is the local team repository; main is at %[10]s.
+- The 'neil' CLI is on PATH with NEIL_RUN and NEIL_AGENT set for you.
+- Do not push to any external remote or change external systems. Only the local team repository and your checkout are part of this run.
+
+## Workflow
+
+1. **Act immediately.** Do not write a plan or progress message before your first tool call. Read only the files named in the task plus the minimal build/test config needed; do not browse or copy unrelated solutions or files. Batch those reads in one shell call, and skip generic ls, find, git status, git log, board, inbox and recruit orientation unless you actually need fresh coordination state.
+2. **Keep it simple unless splitting clearly pays off.** For a small or single-unit task, do the work directly in one agent and skip inventory, work-item, claim and recruitment bookkeeping. Only when the task has multiple truly large independent units and free capacity exists, publish work items and queue one concrete, self-contained recruit request `+"'neil recruit \"<task>\"'"+` per unit. Claim only the work you will do yourself and do not create a claim for a unit you delegate; the recruited agent owns its own claim. Do not recruit overlapping editors or duplicate work, and when in doubt, keep it solo.
+3. **Implement on a branch.** From the checkout:
+   git fetch origin main && git checkout -b "$NEIL_AGENT/<topic>" origin/main
+   ... edit and test ...
+   git add -A && git commit -m "..."
+   neil check
+   git push origin "$NEIL_AGENT/<topic>"
+4. **Finish in one command.** Run `+"'neil finish \"$NEIL_AGENT/<topic>\" --idea \"<short description>\"'"+`. It runs %[12]s, merges, writes `+"'PATCH_SUMMARY'"+` from the real merged files and check evidence, completes claimed work items and retires you. Do not run separate merge, board summary or retire commands.
+5. **Stop when done.** Use the smallest verification that proves the result; report it and end your turn. Do not expand scope or rerun unrelated experiments after the acceptance criteria are met.
+`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardBlock, messageBlock, dir, cwd, head, continuation, checks)
 }
 
 func reviewerPrompt(task, dir, head string, c config, agentID, cwd string, review *reviewAssignment, reviewContext string, snapshot store.Snapshot) string {
