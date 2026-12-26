@@ -115,6 +115,9 @@ func (f fixture) runContext(ctx context.Context, script string, overrides map[st
 			config["initialAgents"] = 2
 		}
 	}
+	if _, explicit := config["partitionInitialAgents"]; !explicit {
+		config["partitionInitialAgents"] = false
+	}
 	data, err := json.Marshal(config)
 	if err != nil {
 		f.t.Fatal(err)
@@ -1015,6 +1018,143 @@ esac`, map[string]any{
 	}
 	if m.Phases == nil || m.Phases.CheckMs <= 0 || m.Phases.AdapterMs <= 0 || m.Phases.ReviewWaitMs <= 0 {
 		t.Fatalf("missing phase timings: %+v", m.Phases)
+	}
+	f.sourceUntouched()
+}
+
+func TestBuildCacheDirPropagatesToAgentAndMergeChecks(t *testing.T) {
+	f := setup(t)
+	cacheRoot := filepath.Join(f.dir, "build-cache")
+	cacheFile := filepath.Join(f.dir, "check-cache-env")
+	checks := `printf '%s' "$NEIL_BUILD_CACHE_DIR" > '` + cacheFile + `'; test "$(cat greeting.txt)" = hello`
+	dir, output, err := f.run(`
+printf '%s' "$NEIL_BUILD_CACHE_DIR" > "$NEIL_RUN/agent-cache"
+printf 'cache\n' > cache.txt
+git fetch origin main
+git checkout -b agent-1/cache origin/main
+git add cache.txt
+git commit -m "cache test"
+git push origin agent-1/cache
+neil merge agent-1/cache
+neil retire --reason "cache test done"
+`, map[string]any{
+		"peerReview": false, "buildCacheDir": cacheRoot, "checks": checks, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	agentCache := strings.TrimSpace(read(t, dir, "agent-cache"))
+	checkCache := strings.TrimSpace(readFile(t, cacheFile))
+	if agentCache == "" || agentCache != checkCache {
+		t.Fatalf("cache env mismatch: agent=%q check=%q", agentCache, checkCache)
+	}
+	if !strings.HasPrefix(agentCache, cacheRoot+string(filepath.Separator)) {
+		t.Fatalf("cache dir %q is not under configured root %q", agentCache, cacheRoot)
+	}
+	info, err := os.Stat(agentCache)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("cache scope dir = %v, %v", info, err)
+	}
+	f.sourceUntouched()
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestPartitionedInitialAgentsRetireUnneededStarter(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(`
+case "$NEIL_AGENT" in
+  agent-1)
+    printf 'one\n' > agent-1.txt
+    git fetch origin main
+    git checkout -b agent-1/solo origin/main
+    git add agent-1.txt
+    git commit -m "solo"
+    git push origin agent-1/solo
+    neil merge agent-1/solo
+    neil retire --reason "done alone"
+    ;;
+  *) echo "waiting starter should not run" >&2; exit 12 ;;
+esac`, map[string]any{
+		"peerReview": false, "initialAgents": 2, "maxAgents": 2, "partitionInitialAgents": true,
+		"output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "turns/agent-1/t1/prompt.md"), "Partitioned starter team", "1 other starter agent(s) are waiting")
+	contains(t, output, "Retired agent-2")
+	m := readMetrics(t, dir)
+	if m.Status != "completed" || m.AgentsUsed != 2 || m.TurnsByAgent["agent-1"] != 1 || m.TurnsByAgent["agent-2"] != 0 || m.Main == f.base {
+		t.Fatalf("unexpected metrics for retired waiting starter: %+v", m)
+	}
+	identity, err := store.GetIdentity(dir, "agent-2")
+	if err != nil || identity == nil || identity.Status != "retired" {
+		t.Fatalf("waiting starter identity = %+v, %v", identity, err)
+	}
+	f.sourceUntouched()
+}
+
+func TestPartitionedInitialAgentsAssignWorkItemsAndRunParallel(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    neil work add "First unit" --files a.txt > /dev/null
+    neil work claim W1 > /dev/null
+    neil work add "Second unit" --files b.txt > /dev/null
+    neil claim "first unit" --delegation W1 > /dev/null
+    touch "$NEIL_RUN/a1-started"
+    wait_for a2-started
+    printf 'a\n' > a.txt
+    git fetch origin main
+    git checkout -b agent-1/first origin/main
+    git add a.txt
+    git commit -m "first"
+    git push origin agent-1/first
+    neil merge agent-1/first
+    neil work done W1 > /dev/null
+    neil retire --reason "first done"
+    ;;
+  agent-2)
+    touch "$NEIL_RUN/a2-started"
+    neil claim "second unit" --delegation W2 > /dev/null
+    printf 'b\n' > b.txt
+    git fetch origin main
+    git checkout -b agent-2/second origin/main
+    git add b.txt
+    git commit -m "second"
+    git push origin agent-2/second
+    neil merge agent-2/second
+    neil work done W2 > /dev/null
+    neil retire --reason "second done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": false, "initialAgents": 2, "maxAgents": 2, "partitionInitialAgents": true,
+		"output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "turns/agent-1/t1/prompt.md"), "Partitioned starter team", "1 other starter agent(s) are waiting")
+	contains(t, read(t, dir, "turns/agent-2/t1/prompt.md"),
+		"Assigned work unit (partitioned startup)", "Work item: W2", "Second unit", "Files: b.txt")
+	contains(t, read(t, dir, "implementation.patch"), "a.txt", "b.txt", "+a", "+b")
+	items, err := store.ReadWorkItems(dir)
+	if err != nil || len(items) != 2 || items[0].Status != store.WorkItemDone || items[1].Status != store.WorkItemDone {
+		t.Fatalf("work items after partitioned run = %+v, %v", items, err)
+	}
+	m := readMetrics(t, dir)
+	if m.Status != "completed" || m.TurnsByAgent["agent-1"] != 1 || m.TurnsByAgent["agent-2"] != 1 || m.Main == f.base {
+		t.Fatalf("unexpected metrics for partitioned parallel run: %+v", m)
 	}
 	f.sourceUntouched()
 }

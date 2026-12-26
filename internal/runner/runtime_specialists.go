@@ -323,7 +323,7 @@ func (rt *skillRuntime) runSpecialistTurns(principal store.Principal, sub *skill
 		if piJSONMode(rt.c.Agent) {
 			stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
 		}
-		failure := runAdapter(turnCtx, rt.c.Agent, turnTimeout, cwd, rt.dir, rt.bin, id, prompt, turnDir)
+		failure := runAdapter(turnCtx, rt.c.Agent, turnTimeout, cwd, rt.dir, rt.bin, id, prompt, turnDir, rt.c.buildCacheDir)
 		if stopFollowing != nil {
 			live = stopFollowing()
 		}

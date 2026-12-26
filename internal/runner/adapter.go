@@ -30,7 +30,7 @@ func adapterCommand(name, cwd, path string) (string, error) {
 	return "", fmt.Errorf("%s: %w", name, exec.ErrNotFound)
 }
 
-func runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, runDir, binDir, agent, prompt, logDir string) error {
+func runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, runDir, binDir, agent, prompt, logDir, buildCacheDir string) error {
 	promptPath := filepath.Join(logDir, "prompt.md")
 	if err := os.WriteFile(promptPath, []byte(prompt), 0600); err != nil {
 		return err
@@ -81,13 +81,16 @@ func runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, 
 	for _, entry := range gitutil.Env() {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case "NEIL_RUN", "NEIL_AGENT", "NEIL_SLOT", "NEIL_ACCOUNT", "PWD", "PATH":
+		case "NEIL_RUN", "NEIL_AGENT", "NEIL_SLOT", "NEIL_ACCOUNT", "NEIL_BUILD_CACHE_DIR", "PWD", "PATH":
 			continue
 		}
 		cmd.Env = append(cmd.Env, entry)
 	}
 	usageFile := filepath.Join(logDir, "usage-report.json")
 	cmd.Env = append(cmd.Env, "PWD="+cwd, "NEIL_RUN="+runDir, "NEIL_AGENT="+agent, "PATH="+path, "NEIL_USAGE_FILE="+usageFile)
+	if buildCacheDir != "" {
+		cmd.Env = append(cmd.Env, "NEIL_BUILD_CACHE_DIR="+buildCacheDir)
+	}
 	if err := cmd.Start(); err != nil {
 		return failure(err)
 	}

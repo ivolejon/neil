@@ -7,7 +7,7 @@ import (
 	"github.com/ivolejon/neil/internal/store"
 )
 
-func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, reviewContext string, snapshot store.Snapshot) string {
+func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, reviewContext string, assigned *store.WorkItem, partitionPeers int, snapshot store.Snapshot) string {
 	boardTitle := "Shared context board (unread since your last turn)"
 	if first {
 		boardTitle = "Shared context board (recent)"
@@ -38,6 +38,16 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	if !first {
 		continuation = "\n## Continuing your work\n\nThis is a later turn in your existing checkout, not a fresh start. The board and inbox above show what changed. Continue from your existing branch: handle only the new messages or review decision and finish. Do not re-read unchanged files, repeat a check that already passed on the current tree, or rerun unrelated experiments. Neil auto-merges an approved branch after the configured check passes; if you are woken because auto-merge failed or was disabled, fix the reported issue or run 'neil finish <branch> --idea \"<one short line>\"' when the branch is already approved and only finish steps remain. Do not inspect the board or re-read files first.\n"
 	}
+	partitionSection := ""
+	if assigned != nil {
+		files := strings.Join(assigned.Files, ", ")
+		if files == "" {
+			files = "(none recorded)"
+		}
+		partitionSection = fmt.Sprintf("\n## Assigned work unit (partitioned startup)\n\n- Work item: %s\n- Title: %s\n- Files: %s\n\nThis work item is already claimed for you. Work only on this unit; claim its board area with 'neil claim \"<area>\" --delegation %s' in your first shell call, verify and merge your change, mark the item done with 'neil work done %s', and retire when finished. Do not implement other agents' work items.\n", assigned.ID, assigned.Title, files, assigned.ID, assigned.ID)
+	} else if first && request == nil && review == nil && partitionPeers > 0 {
+		partitionSection = fmt.Sprintf("\n## Partitioned starter team\n\n%d other starter agent(s) are waiting for work assignments. If the task has multiple substantial independent units, publish INVENTORY and create structured work items (one per independent unit) and claim your own first item in your first shell call so waiting agents can be assigned the remaining items; do not implement all units yourself. For a small one-pass task, do the work directly; waiting starters will be retired without a turn.\n", partitionPeers)
+	}
 	return fmt.Sprintf(`You are %[1]s. Your team started with %[2]d agent(s) and can have at most %[3]d active at once, including agents waiting for a turn.
 Claim work, do it, verify it, coordinate through the shared board and messages, and merge work into the local team main.
 Self-organize both the work and the team: use available capacity when independent work can proceed in parallel, without waiting for the task text to mention recruitment.
@@ -45,7 +55,7 @@ Self-organize both the work and the team: use available capacity when independen
 ## Overall goal
 
 %[4]s
-%[5]s%[14]s
+%[5]s%[14]s%[16]s
 ## %[6]s
 
 %[7]s
@@ -82,7 +92,7 @@ Acknowledge messages in the same shell call as your next concrete action (batch 
 Board notes: FACT/OBSERVED/FAIL/CLAIM (max 100 chars), INVENTORY/PATCH_SUMMARY/SUGGESTION (max 300 chars; PATCH_SUMMARY needs files= | idea= | evidence=; SUGGESTION needs change= | evidence=). Use neil board read, neil board grep "a&b|c", neil board unfold G1,G2.
 Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>.
 
-Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation)
+Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation, partitionSection)
 }
 
 func reviewerPrompt(task, dir, head string, c config, agentID, cwd string, review *reviewAssignment, reviewContext string, snapshot store.Snapshot) string {
