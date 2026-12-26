@@ -220,12 +220,8 @@ const eventTime = e => `${iso(e.time).slice(0, 10)} ${clock(e.time)}`;
 const eventToastDurationMs = 7000;
 
 function fillEventToast(event) {
-  const title = node('strong', '', eventTitle(event));
-  const time = node('time', 'mono', eventTime(event));
-  time.dateTime = event.at;
-  const meta = node('div', 'entry-meta');
-  meta.append(node('span', '', eventActor(event)), time);
-  eventToast.replaceChildren(title, meta, node('p', 'entry-text', event.text || 'No recorded text.'));
+  eventToast.style.setProperty('--agent', event.slot ? agentColor(event.slot) : '');
+  eventToast.replaceChildren(eventEntryMeta(event), eventCodeText(event.text || 'No recorded text.'));
 }
 
 function positionEventToast() {
@@ -1019,16 +1015,20 @@ function eventCodeText(text) {
   return body;
 }
 
-function plainEventEntry(event) {
-  const entry = node('li', 'entry');
-  if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
+function eventEntryMeta(event) {
   const time = node('time', 'mono', clock(event.time));
   time.dateTime = event.at;
   time.title = event.at;
+  if (event.kind === 'message') return messageMeta(event, time);
   const meta = node('div', 'entry-meta');
-  meta.append(node('span', 'msg-pill event-type', event.label),
-    node('span', '', event.account || event.slot || 'Run'), time);
-  entry.append(meta);
+  meta.append(node('span', 'msg-pill event-type', event.label), node('span', '', eventActor(event)), time);
+  return meta;
+}
+
+function eventEntry(event) {
+  const entry = node('li', 'entry');
+  if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
+  entry.append(eventEntryMeta(event));
   if (event.text) entry.append(eventCodeText(event.text));
   return entry;
 }
@@ -1042,7 +1042,7 @@ function renderTabEventList(view, group, noEvents) {
   const list = node('ol', 'event-list');
   list.tabIndex = 0;
   list.setAttribute('aria-labelledby', view.tabId);
-  for (const event of group) list.append(plainEventEntry(event));
+  for (const event of group) list.append(eventEntry(event));
   if (view.list) {
     const scroll = view.list.scrollTop;
     view.list.replaceChildren(...list.childNodes);
@@ -1106,7 +1106,7 @@ function renderTeamPanel(recruitments, noEvents, signature) {
   const list = node('ol', 'event-list');
   list.tabIndex = 0;
   list.setAttribute('aria-labelledby', 'heading-team');
-  for (const event of recruitments) list.append(plainEventEntry(event));
+  for (const event of recruitments) list.append(eventEntry(event));
   if (panel.list) {
     const scroll = panel.list.scrollTop;
     panel.list.replaceChildren(...list.childNodes);
@@ -1115,17 +1115,6 @@ function renderTeamPanel(recruitments, noEvents, signature) {
     panel.body.replaceChildren(list);
     panel.list = list;
   }
-}
-
-function messageEventEntry(event) {
-  const entry = node('li', 'entry');
-  if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
-  const time = node('time', 'mono', clock(event.time));
-  time.dateTime = event.at;
-  time.title = event.at;
-  entry.append(messageMeta(event, time));
-  if (event.text) entry.append(eventCodeText(event.text));
-  return entry;
 }
 
 function renderMessagePanel(group, noEvents, signature) {
@@ -1158,7 +1147,7 @@ function renderMessagePanel(group, noEvents, signature) {
   const list = node('ol', 'event-list');
   list.tabIndex = 0;
   list.setAttribute('aria-labelledby', 'message-tab-messages');
-  for (const event of group) list.append(messageEventEntry(event));
+  for (const event of group) list.append(eventEntry(event));
   if (panel.list) {
     const scroll = panel.list.scrollTop;
     panel.list.replaceChildren(...list.childNodes);
@@ -1223,7 +1212,7 @@ function renderEvents(events) {
     const list = node('ol', 'event-list');
     list.tabIndex = 0;
     list.setAttribute('aria-labelledby', panel.heading.id);
-    for (const event of group) list.append(plainEventEntry(event));
+    for (const event of group) list.append(eventEntry(event));
     if (panel.list) {
       const scroll = panel.list.scrollTop;
       panel.list.replaceChildren(...list.childNodes);

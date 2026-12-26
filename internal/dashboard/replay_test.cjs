@@ -631,13 +631,12 @@ function createRenderContext() {
 
 test('Recorded event types use pills and event text renders literally as code', () => {
   const { renderContext } = createRenderContext();
-  const plainEntry = vm.runInContext('plainEventEntry', renderContext);
-  const messageEntry = vm.runInContext('messageEventEntry', renderContext);
+  const eventEntry = vm.runInContext('eventEntry', renderContext);
   const event = { at: time(0), time: Date.parse(time(0)), text: '<em>Fix imports</em>\nThen test them' };
-  const claim = plainEntry({ ...event, kind: 'board', label: 'CLAIM' });
-  const update = plainEntry({ ...event, kind: 'board', label: 'SET' });
-  const review = plainEntry({ ...event, kind: 'review', label: 'Approved' });
-  const message = messageEntry({ ...event, kind: 'message', label: 'To team', to: 'team' });
+  const claim = eventEntry({ ...event, kind: 'board', label: 'CLAIM' });
+  const update = eventEntry({ ...event, kind: 'board', label: 'SET' });
+  const review = eventEntry({ ...event, kind: 'review', label: 'Approved' });
+  const message = eventEntry({ ...event, kind: 'message', label: 'To team', to: 'team' });
 
   for (const [entry, label] of [[claim, 'CLAIM'], [update, 'SET'], [review, 'Approved']]) {
     const [pill] = entry.children[0].children;
@@ -650,6 +649,28 @@ test('Recorded event types use pills and event text renders literally as code', 
     assert.equal(code.tagName, 'CODE');
     assert.equal(code.textContent, event.text);
   }
+});
+
+test('timeline popover shares Messages markup and follows replay acknowledgements', () => {
+  const { renderContext } = createRenderContext();
+  const { eventEntry, fillEventToast, eventToast } = vm.runInContext('({ eventEntry, fillEventToast, eventToast })', renderContext);
+  const message = {
+    kind: 'message', slot: 'agent-1', account: 'agent-1', to: 'team', label: 'To team',
+    at: time(0), time: Date.parse(time(0)), text: 'Ready for review.\n<literal>',
+    acks: [{ account: 'agent-2', ackedAt: Date.parse(time(5)) }],
+  };
+  const shape = el => [el.tagName, el.className, el.textContent, el.children.map(shape)];
+  for (const [ms, expected] of [[4, 'Ack 0/1'], [5, 'Ack 1/1']]) {
+    vm.runInContext(`position = ${Date.parse(time(ms))}`, renderContext);
+    fillEventToast(message);
+    const [meta, body] = eventToast.children;
+    assert.deepEqual(eventToast.children.map(shape), eventEntry(message).children.map(shape));
+    assert.equal(meta.children[2].textContent, expected);
+    assert.equal(body.children[0].tagName, 'CODE');
+  }
+  fillEventToast({ ...message, kind: 'board', label: 'CLAIM', text: '' });
+  assert.equal(eventToast.children[0].children[0].className, 'msg-pill event-type');
+  assert.equal(eventToast.children[1].children[0].textContent, 'No recorded text.');
 });
 
 test('live tree groups paths, opens diffs on demand, and only pulses changes while following', () => {
