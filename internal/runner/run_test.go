@@ -1170,6 +1170,57 @@ esac`, map[string]any{
 	f.sourceUntouched()
 }
 
+func TestPartitionRejectsRecruitForAlreadyAssignedWorkItem(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    neil work add "First unit" --files a.txt > /dev/null
+    neil work claim W1 > /dev/null
+    neil work add "Second unit" --files b.txt > /dev/null
+    neil recruit "Work item W2: duplicate second unit" > "$NEIL_RUN/recruit-out" 2>&1 || true
+    wait_for_file agent2-ran
+    neil retire --reason "duplicate recruit checked"
+    ;;
+  agent-2)
+    touch "$NEIL_RUN/agent2-ran"
+    neil retire --reason "assigned work item done"
+    ;;
+  *) echo "duplicate recruit spawned an extra agent" >&2; exit 12 ;;
+esac`, map[string]any{
+		"peerReview": false, "initialAgents": 2, "maxAgents": 4, "partitionInitialAgents": true,
+		"output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	decisions, err := store.ReadRecruitDecisions(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundReason := false
+	for _, decision := range decisions {
+		if decision.Status == "accepted" {
+			t.Fatalf("work-item duplicate recruit was accepted: %+v", decision)
+		}
+		if decision.Status == "rejected" && strings.Contains(decision.Reason, "work item W2") {
+			foundReason = true
+		}
+	}
+	if !foundReason {
+		if data, readErr := os.ReadFile(filepath.Join(dir, "recruit-out")); readErr == nil && strings.Contains(string(data), "work item W2") {
+			foundReason = true
+		}
+	}
+	if !foundReason {
+		t.Fatalf("missing work item duplicate rejection; decisions=%+v output=%s", decisions, output)
+	}
+	if m := readMetrics(t, dir); m.AgentsUsed != 2 {
+		t.Fatalf("duplicate recruit increased agents: %+v", m)
+	}
+	f.sourceUntouched()
+}
+
 func TestPartitionedInitialAgentsRetireUnneededStarter(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(`
