@@ -81,6 +81,27 @@ func remoteHead(cwd, branch string) (string, error) {
 	return "", fmt.Errorf("branch %s not found on origin; push it first", branch)
 }
 
+// BranchHasChangesDecision reports whether any review on branch requested
+// changes. The review scheduler uses this to allow a fresh dedicated reviewer
+// for a re-reviewed head after the previous reviewer already retired.
+func BranchHasChangesDecision(runDir, branch string) (bool, error) {
+	found := false
+	err := store.WithLock(runDir, "reviews", func() error {
+		events, err := readEvents(runDir)
+		if err != nil {
+			return err
+		}
+		for _, e := range events {
+			if e.Kind == "review" && e.Branch == branch && e.Decision == "changes" {
+				found = true
+				return nil
+			}
+		}
+		return nil
+	})
+	return found, err
+}
+
 // RequestDelegation returns the author claim delegation captured on the
 // latest review request for branch, or an empty string when none was recorded.
 func RequestDelegation(runDir, branch string) string {

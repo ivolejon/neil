@@ -908,6 +908,32 @@ command -v neil
 	}
 }
 
+func TestCompactReviewAuthorPromptKeepsSafetyRules(t *testing.T) {
+	f := setup(t)
+	f.write(f.task, "Update greeting.txt safely and merge after review.\n", 0600)
+	dir := f.runOK(`neil retire --reason "prompt inspected"`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "output": legacyPatchOnly,
+	})
+	prompt := read(t, dir, "turns/agent-1/t1/prompt.md")
+	contains(t, prompt,
+		"Peer approval is required in this run",
+		"may not merge your own branch until another agent approves its exact current head",
+		"neil review request",
+		"Do not review your own branch and do not recruit a reviewer for your own request",
+		"Neil auto-merges the exact approved head",
+		"never merge without the required approval",
+		"neil review approve <id>",
+		"neil check",
+		"neil finish",
+		"Preloaded files from team main",
+		"### greeting.txt",
+		"Stop when done",
+	)
+	if strings.Contains(prompt, "## Continuing your work") {
+		t.Error("first turn must not be described as a continuation")
+	}
+}
+
 func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 	f := setup(t)
 	dir := f.runOK(`:`, map[string]any{"peerReview": false, "maxAgents": 4})

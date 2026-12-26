@@ -730,6 +730,21 @@ func (r *roster) retireSkippedReviewer(p *progress, dir string, a *agentState, r
 	return nil
 }
 
+// hasActiveAutoReviewerForBranch reports whether a dedicated reviewer for this
+// branch is still active on any head. Once that reviewer retires (for example
+// after requesting changes), a later head may recruit a fresh reviewer.
+func (r *roster) hasActiveAutoReviewerForBranch(branch string) bool {
+	for _, agent := range r.agents {
+		if agent.retired || !agent.reviewOnly || agent.review == nil {
+			continue
+		}
+		if agent.review.Branch == branch {
+			return true
+		}
+	}
+	return false
+}
+
 // hasOtherActiveReviewer reports whether any non-author ordinary agent is
 // still active, even if busy. Active peers are preferred over dedicated
 // fallback reviewers; fallback recruitment is only for the case where no
@@ -1181,7 +1196,16 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				// No idle eligible agent exists. Recruit a dedicated reviewer as
 				// fallback when capacity allows; at the cap the request stays
 				// available for active agents without spawning another one.
-				if c.autoReviewerEnabled() && !r.autoReviewerBranches[req.Branch] && r.activeCount() < c.MaxAgents && !r.hasOtherActiveReviewer(req) {
+				allowAutoReviewer := !r.autoReviewerBranches[req.Branch]
+				if !allowAutoReviewer && c.autoReviewerEnabled() {
+					if changed, err := integration.BranchHasChangesDecision(dir, req.Branch); err != nil {
+						failureErr = errors.Join(failureErr, fmt.Errorf("check prior review changes for %s: %w", req.ID, err))
+						continue
+					} else {
+						allowAutoReviewer = changed
+					}
+				}
+				if c.autoReviewerEnabled() && allowAutoReviewer && !r.hasActiveAutoReviewerForBranch(req.Branch) && r.activeCount() < c.MaxAgents && !r.hasOtherActiveReviewer(req) {
 					actionable, reason, checkErr := integration.RequestState(dir, req.ID, req.Branch, req.Head)
 					if checkErr != nil {
 						failureErr = errors.Join(failureErr, fmt.Errorf("check review request %s: %w", req.ID, checkErr))
