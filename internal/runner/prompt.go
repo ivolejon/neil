@@ -102,7 +102,11 @@ func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first 
 		if compactFinish {
 			finish = "finish with your 'neil finish' command (it completes the work item for you)"
 		}
-		return fmt.Sprintf("\n## Assigned work unit (partitioned startup)\n\n- Work item: %s\n- Title: %s\n- Files: %s\n\nThis work item is already claimed for you. Work only on this unit; claim its board area with 'neil claim \"<area>\" --delegation %s' in your first shell call, verify and merge your change, %s, and retire when finished. Do not implement other agents' work items.\n", assigned.ID, assigned.Title, files, assigned.ID, finish)
+		creator := ""
+		if assigned.CreatedBy != "" {
+			creator = " (created by " + assigned.CreatedBy + ")"
+		}
+		return fmt.Sprintf("\n## Assigned work unit (partitioned startup)\n\n- Work item: %s%s\n- Title: %s\n- Files: %s\n\nThis work item is already claimed for you. Work only on this unit; claim its board area with 'neil claim \"<area>\" --delegation %s' in your first shell call, verify and merge your change, %s, and retire when finished. Do not implement other agents' work items.\n", assigned.ID, creator, assigned.Title, files, assigned.ID, finish)
 	}
 	if first && request == nil && review == nil && partitionPeers > 0 {
 		return fmt.Sprintf("\n## Partitioned starter team\n\n%d other starter agent(s) are waiting for work assignments. If the task has multiple substantial independent units, publish INVENTORY and create structured work items (one per independent unit) and claim your own first item in your first shell call so waiting agents can be assigned the remaining items; do not implement all units yourself. For a small one-pass task, do the work directly; waiting starters will be retired without a turn.\n", partitionPeers)

@@ -31,7 +31,7 @@ func clipRosterText(value string, limit int) string {
 // buildTeamRosterContext gives each author a compact view of active peers and
 // what those peers currently own, so targeted coordination can go directly to
 // the owning agent instead of always routing through one hub agent.
-func buildTeamRosterContext(dir, selfID string) string {
+func buildTeamRosterContext(dir, selfID, coordinator string) string {
 	records, err := store.ReadIdentities(dir)
 	if err != nil {
 		return ""
@@ -66,8 +66,12 @@ func buildTeamRosterContext(dir, selfID string) string {
 	}
 	var b strings.Builder
 	b.WriteString("\n## Team roster (active peers)\n\n")
+	var workerPeers []string
 	for _, id := range peers {
 		identity := latest[id]
+		if !identity.ReviewOnly && id != coordinator {
+			workerPeers = append(workerPeers, id)
+		}
 		var parts []string
 		if identity.ReviewOnly {
 			role := "dedicated reviewer"
@@ -103,6 +107,14 @@ func buildTeamRosterContext(dir, selfID string) string {
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", id, strings.Join(parts, " | "))
 	}
-	b.WriteString("\nCoordinate directly with the owning peer using `neil msg send <agent-N> \"...\"` when you need a specific dependency, file overlap, handoff, or blocker resolved. Prefer a direct peer message over a team broadcast for targeted coordination; use team broadcasts only for broad status. Reply/ack direct messages to their sender in the same shell call as your next action.\n")
+	b.WriteString("\n### Peer coordination protocol (required when peers are listed above)\n\n- In your first shell call, send one concise direct message with `neil msg send <agent-N> \"...\"` to the most relevant active peer, stating what you own and what files or contract you will touch. Prefer the owner of an overlapping or dependent work item. If none overlap, and you were recruited or assigned by a coordinator/requester, choose another active worker peer from the roster rather than the coordinator/requester when another worker exists, and introduce your unit. Do not route routine coordination through the starter agent or a team broadcast.\n- When a peer sends you a direct message, read your inbox, reply directly if a response is needed, and acknowledge it with `neil msg ack <id>` in the same shell call as your next action. Prefer a direct peer message over a team broadcast for targeted coordination; use team broadcasts only for broad status. Reply/ack direct messages to their sender in the same shell call as your next action.\n- If a direct message send fails because the peer already retired, choose another active peer from the roster; do not block your work on the message.\n")
+	if len(workerPeers) > 0 {
+		suggestion := workerPeers[0]
+		if coordinator != "" {
+			fmt.Fprintf(&b, "- Concrete first check-in for this turn: send it to `%s` (not coordinator `%s`), for example `neil msg send %s \"I own ...; touching ...\"`.\n", suggestion, coordinator, suggestion)
+		} else {
+			fmt.Fprintf(&b, "- Concrete first check-in for this turn: send it to `%s`, for example `neil msg send %s \"I own ...; touching ...\"`.\n", suggestion, suggestion)
+		}
+	}
 	return b.String()
 }

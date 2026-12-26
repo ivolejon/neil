@@ -250,7 +250,13 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	}
 	rosterContext := ""
 	if review == nil {
-		rosterContext = buildTeamRosterContext(dir, id)
+		coordinator := ""
+		if assigned != nil {
+			coordinator = assigned.CreatedBy
+		} else if request != nil {
+			coordinator = request.Requester
+		}
+		rosterContext = buildTeamRosterContext(dir, id, coordinator)
 	}
 	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, reviewContext, preloadContext, rosterContext, assigned, partitionPeers, snapshot)
 	// Read live usage after preparation, before committing to launch. A peer

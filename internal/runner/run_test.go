@@ -1108,6 +1108,7 @@ case "$NEIL_AGENT" in
     neil work add "First unit" --files a.txt > /dev/null
     neil work claim W1 > /dev/null
     neil work add "Second unit" --files b.txt > /dev/null
+    neil work add "Third unit" --files c.txt > /dev/null
     wait_for_file agent2-messaged
     neil retire --reason "peer roster checked"
     ;;
@@ -1116,9 +1117,12 @@ case "$NEIL_AGENT" in
     touch "$NEIL_RUN/agent2-messaged"
     neil retire --reason "sent peer message"
     ;;
+  agent-3)
+    neil retire --reason "third starter done"
+    ;;
   *) exit 12 ;;
 esac`, map[string]any{
-		"peerReview": false, "initialAgents": 2, "maxAgents": 2, "partitionInitialAgents": true,
+		"peerReview": false, "initialAgents": 3, "maxAgents": 3, "partitionInitialAgents": true,
 		"output": legacyPatchOnly,
 	})
 	if err != nil {
@@ -1129,7 +1133,8 @@ esac`, map[string]any{
 		"- agent-1: work W1 [claimed]: First unit files=a.txt",
 		"neil msg send <agent-N>",
 		"Prefer a direct peer message over a team broadcast",
-		"Reply/ack direct messages to their sender")
+		"Reply/ack direct messages to their sender",
+		"Concrete first check-in for this turn: send it to `agent-3` (not coordinator `agent-1`)")
 	messages, err := store.ReadMessages(dir)
 	if err != nil {
 		t.Fatal(err)
