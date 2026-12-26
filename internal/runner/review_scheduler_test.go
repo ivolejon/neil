@@ -389,6 +389,54 @@ esac`, map[string]any{
 	}
 }
 
+func TestAutoReviewerRecruitedAgainAfterChangesRequested(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    if [ ! -e "$NEIL_RUN/a1-requested" ]; then
+      make_branch agent-1/work agent-1.txt
+      neil review request agent-1/work --note "first head" > /dev/null
+      touch "$NEIL_RUN/a1-requested"
+    else
+      printf 'second\n' > second.txt
+      git add second.txt
+      git commit -m "second head"
+      git push origin agent-1/work
+      neil review request agent-1/work --note "second head" > /dev/null
+    fi
+    ;;
+  agent-2)
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review changes "$id" --note "add second file"
+    neil retire --reason "changes requested"
+    ;;
+  agent-3)
+    id=$(neil review list | awk '$2 == "branch=agent-1/work" {print $1}')
+    test -n "$id"
+    neil review approve "$id" --note "second head approved"
+    neil retire --reason "second review done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": true, "initialAgents": 1, "maxAgents": 3, "maxTurnsPerAgent": 4,
+		"timeoutSeconds": 15, "runTimeoutSeconds": 25, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	if m := readMetrics(t, dir); m.Status != "completed" || m.AgentsUsed != 3 || m.TurnsByAgent["agent-1"] != 2 || m.Main == f.base {
+		t.Fatalf("unexpected metrics after re-review: %+v", m)
+	}
+	contains(t, read(t, dir, "implementation.patch"), "agent-1.txt", "second.txt")
+	outcomes, err := store.ReadReviewerOutcomes(dir)
+	if err != nil || len(outcomes) != 2 {
+		t.Fatalf("reviewer outcomes = %+v, %v", outcomes, err)
+	}
+	f.sourceUntouched()
+}
+
 func TestReviewSchedulerHandlesRapidReviewWritesWithRaceDetector(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(reviewTestHelpers+`
