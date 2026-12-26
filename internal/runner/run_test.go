@@ -323,7 +323,7 @@ else
   neil merge "$branch"
   neil board write PATCH_SUMMARY "files=$file | idea=add $file | evidence=git diff --check passes" --delegation "$NEIL_AGENT"
   neil retire --reason "$file merged"
-fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerAgent": 2, "output": legacyPatchOnly})
+fi`, map[string]any{"wakeStaggerSeconds": 0.01, "maxTurnsPerAgent": 2, "output": legacyPatchOnly, "review": map[string]any{"autoMerge": false}})
 	contains(t, read(t, dir, "implementation.patch"), "agent-1.txt", "agent-2.txt", "+agent-1", "+agent-2")
 	contains(t, read(t, dir, "shared/board.jsonl"), `"type":"ONBOARD"`, `"type":"CLAIM"`, `"type":"PATCH_SUMMARY"`, `"type":"RETIRE"`)
 	m := readMetrics(t, dir)
