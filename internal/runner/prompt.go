@@ -7,15 +7,22 @@ import (
 	"github.com/ivolejon/neil/internal/store"
 )
 
+const splitWorkInstruction = `**Decide early what can run in parallel.** For a small or single-unit task, do it directly and skip inventory, work-item, claim and recruitment bookkeeping. If you own a repository-wide migration, rewrite, or other multi-module task, inspect just enough of the repository to identify independent units, shared setup, dependencies and verification. Before broad implementation, publish a short 'neil board write INVENTORY "..."' with that split and any concrete reason not to recruit now. Create structured items with 'neil work add "<title>" --files <files> [--depends W1,W2]'. Keep shared setup with one owner; do not make independent units depend on setup they do not need.
+   Use 'neil work list' and 'neil recruit --status' to check ownership, waiting starters and free capacity. Use waiting starters first. If you can keep working on your own unit while another unowned, unblocked unit can start, use available capacity now: queue one concrete, self-contained recruit request ('neil recruit "<task>"') per extra unit, with its work-item ID, files, expected result and check. Claim only the work you will do yourself and do not create a claim for a unit you delegate; the recruited agent owns its own claim. For your own structured item use 'neil work claim <id>' and 'neil claim "<area>" --delegation <id>'. Do not duplicate work, overlap file scopes or start blocked items. If shared setup blocks the split, do only that setup first and revisit recruitment as soon as the dependency clears. If you already have an assigned or delegated unit, focus on that unit; do not repartition the overall task.`
+
+func delegationPrompt(request *store.RecruitRequest) string {
+	if request == nil {
+		return ""
+	}
+	return fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. If the task names a structured work-item ID, claim that item with 'neil work claim <id>' and use its ID for the board claim; otherwise use the recruit request ID. Start working immediately and publish your own claim on the shared board in your first shell call with 'neil claim \"CLAIM <area>\" --delegation <id>'; do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
+}
+
 func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, reviewContext, preloadContext, rosterContext string, assigned *store.WorkItem, partitionPeers int, snapshot store.Snapshot) string {
 	boardTitle := "Shared context board (unread since your last turn)"
 	if first {
 		boardTitle = "Shared context board (recent)"
 	}
-	delegation := ""
-	if request != nil {
-		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
-	}
+	delegation := delegationPrompt(request)
 	if review != nil {
 		return reviewerPrompt(task, dir, head, c, agentID, cwd, review, reviewContext, snapshot)
 	}
@@ -73,8 +80,8 @@ Acknowledge messages in the same shell call as your next concrete action (batch 
 ## How to work efficiently
 
 1. **Act now.** The board and inbox above are current: do not re-run 'neil board read', 'neil msg inbox', 'neil work list', or 'neil recruit --status' before acting unless you need fresh state to coordinate or recruit. When the task names files or modules, read those directly and skip generic orientation such as ls, find, git status, and git log; batch the reads you actually need in one shell call and start the highest-value work immediately. Do not spend a turn only inspecting status or announcing a plan. Batch bookkeeping (claims, board notes, acknowledgements, retirement) with your next concrete action in one shell call. If a task is small enough to finish in one quick pass, keep it in one agent and do it directly, even if it touches a few files or needs a couple of tests: skip the inventory, work-item, claim and recruitment bookkeeping and just do the work. For a single clear unit (one bug, file, or test), likewise skip that bookkeeping. Use the smallest verification that proves the requested result; run a check once on the current tree and repeat it only after code changes or when a review asks for it. Do not expand scope or run unrelated experiments after the acceptance criteria are met.
-2. **Split only when it pays off.** When the task has multiple independent units (separate modules, files, bugs, tests, or groups of items), inventory independent work units and their dependencies. Split only when at least one unit is substantial enough that parallel work saves more time than coordination: a small edit or test in several files is still one quick pass for one agent, so do not recruit for it. Publish that work inventory on the shared board with 'neil board write INVENTORY "..."', and create structured items with 'neil work add "<title>" --files <files> [--depends W1,W2]' before claiming or recruiting. Use 'neil work list' to see owners, file scopes, unowned items and blocked items. Claim only the work you will do yourself; do not create a claim for a unit you delegate. Claim your item with 'neil work claim <id>' and publish the matching board claim with 'neil claim "<area>" --delegation <id>' in the same shell call. Do not claim work owned by another agent, blocked by unfinished dependencies, or overlapping another owner's file scope; claimed areas and queued requests are already owned, so do not duplicate another agent's work.
-3. **Right-size the team as work changes.** Check active claims, work items, messages and FAIL notes before starting. Check 'neil recruit --status' for active agents, free capacity and pending requests. If unclaimed independent units outnumber active agents and free capacity remains, queue 'neil recruit "<one concrete task>"' for each extra unit you can usefully start now, up to the limit; do not wait for the task text to mention recruitment. If free capacity exists but you do not recruit, state why in the inventory (for example "no independent unit left", "small one-pass work", or "blocked on X"). Do not recruit overlapping editors or duplicate work, and do not recruit to split small one-pass edits. Keep the team right-sized as work changes. Re-evaluate and update your work inventory after each completed unit or merge, not only on the first turn. When useful parallel work is exhausted, do not recruit. One request needs one concrete, self-contained recruit request: name the area/files, expected result, and how to verify it so the recruited agent can start without waiting for you. The requester must not claim work it delegates, and the recruited agent owns its own claim. Neil processes queued requests promptly in order while active capacity is available, including while other turns are still running; remaining requests are decided at the round boundary. A queued request is not an acceptance. Check 'neil recruit --status' for active/free capacity and decisions. Durable context belongs on the board or in Git, not only in your checkout.
+2. `+splitWorkInstruction+`
+3. **Right-size the team as work changes.** Revisit the inventory after a completed unit or merge. A queued request is not an acceptance: check 'neil recruit --status' for decisions and treat queued units as already assigned to avoid duplicate work. Keep durable context on the board or in Git, not only in your checkout.
 4. **Implement and report.** Work on a branch from the latest main:
    git fetch origin main
    git checkout -b "$NEIL_AGENT/<topic>" origin/main
@@ -115,10 +122,7 @@ func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first 
 }
 
 func reviewAuthorPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext, rosterContext string, snapshot store.Snapshot) string {
-	delegation := ""
-	if request != nil {
-		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
-	}
+	delegation := delegationPrompt(request)
 	boardBlock := ""
 	if len(snapshot.Board) > 0 {
 		title := "Shared context board (unread since your last turn)"
@@ -154,8 +158,8 @@ Peer approval is required in this run. You may not merge your own branch until a
 
 ## Workflow
 
-1. **Act immediately.** Do not write a plan or progress message before your first tool call. Read only the files named in the task plus the minimal build/test config needed; do not browse or copy unrelated files. Preloaded files above are already current; open them only if you changed them or need more context.
-2. **Keep it simple unless splitting clearly pays off.** For a small or single-unit task, do the work directly in one agent and skip inventory, work-item, claim and recruitment bookkeeping. Only when the task has multiple truly large independent units and free capacity exists, publish work items and queue one concrete, self-contained recruit request `+"'neil recruit \"<task>\"'"+` per unit. Claim only the work you will do yourself and do not create a claim for a unit you delegate; the recruited agent owns its own claim. When in doubt, keep it solo.
+1. **Act immediately.** Do not write a plan or progress message before your first tool call. Read the files named in the task and the minimal build/test config; for broad tasks, inspect the repository structure to find work boundaries. Do not browse or copy unrelated files. Preloaded files above are already current; open them only if you changed them or need more context.
+2. `+splitWorkInstruction+`
 3. **Implement, commit and request review.**
    git fetch origin main && git checkout -b "$NEIL_AGENT/<topic>" origin/main
    ... edit and test ...
@@ -171,10 +175,7 @@ Peer approval is required in this run. You may not merge your own branch until a
 }
 
 func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext, rosterContext string, snapshot store.Snapshot) string {
-	delegation := ""
-	if request != nil {
-		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
-	}
+	delegation := delegationPrompt(request)
 	boardBlock := ""
 	if len(snapshot.Board) > 0 {
 		title := "Shared context board (unread since your last turn)"
@@ -210,8 +211,8 @@ Peer review is off in this run. Do not request review; verify your own work and 
 
 ## Workflow
 
-1. **Act immediately.** Do not write a plan or progress message before your first tool call. Read only the files named in the task plus the minimal build/test config needed; do not browse or copy unrelated solutions or files. Batch those reads in one shell call, and skip generic ls, find, git status, git log, board, inbox and recruit orientation unless you actually need fresh coordination state.
-2. **Keep it simple unless splitting clearly pays off.** For a small or single-unit task, do the work directly in one agent and skip inventory, work-item, claim and recruitment bookkeeping. Only when the task has multiple truly large independent units and free capacity exists, publish work items and queue one concrete, self-contained recruit request `+"'neil recruit \"<task>\"'"+` per unit. Claim only the work you will do yourself and do not create a claim for a unit you delegate; the recruited agent owns its own claim. Do not recruit overlapping editors or duplicate work, and when in doubt, keep it solo.
+1. **Act immediately.** Do not write a plan or progress message before your first tool call. Read the files named in the task and the minimal build/test config; for broad tasks, inspect the repository structure to find work boundaries. Do not browse or copy unrelated solutions or files. Batch those reads in one shell call, and skip generic ls, find, git status, git log, board, inbox and recruit orientation unless needed to find work boundaries or refresh coordination state.
+2. `+splitWorkInstruction+`
 3. **Implement on a branch.** From the checkout:
    git fetch origin main && git checkout -b "$NEIL_AGENT/<topic>" origin/main
    ... edit and test ...
