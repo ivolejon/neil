@@ -941,6 +941,9 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 	if strings.Contains(prompt, "## Continuing your work") {
 		t.Error("first turn must not be described as a continuation")
 	}
+	if strings.Contains(prompt, "Team roster (active peers)") {
+		t.Error("single-agent prompt should not include an empty team roster")
+	}
 	contains(t, prompt,
 		"Peer review is off in this run. Do not request review; verify your own work and merge directly.",
 		"Do not write a plan or progress message before your first tool call",
@@ -1093,6 +1096,57 @@ func TestFirstTurnPreloadsTaskNamedFiles(t *testing.T) {
 	}
 	if strings.Contains(prompt, "### internal/missing.txt") {
 		t.Error("missing file appeared in preloaded section")
+	}
+	f.sourceUntouched()
+}
+
+func TestPeerRosterEncouragesDirectAgentMessages(t *testing.T) {
+	f := setup(t)
+	dir, output, err := f.run(reviewTestHelpers+adapterFunctions+`
+case "$NEIL_AGENT" in
+  agent-1)
+    neil work add "First unit" --files a.txt > /dev/null
+    neil work claim W1 > /dev/null
+    neil work add "Second unit" --files b.txt > /dev/null
+    neil work add "Third unit" --files c.txt > /dev/null
+    wait_for_file agent2-messaged
+    neil retire --reason "peer roster checked"
+    ;;
+  agent-2)
+    neil msg send agent-1 "I own b.txt; ping me for changes" > "$NEIL_RUN/msg-sent"
+    touch "$NEIL_RUN/agent2-messaged"
+    neil retire --reason "sent peer message"
+    ;;
+  agent-3)
+    neil retire --reason "third starter done"
+    ;;
+  *) exit 12 ;;
+esac`, map[string]any{
+		"peerReview": false, "initialAgents": 3, "maxAgents": 3, "partitionInitialAgents": true,
+		"output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	contains(t, read(t, dir, "turns/agent-2/t1/prompt.md"),
+		"Team roster (active peers)",
+		"- agent-1: work W1 [claimed]: First unit files=a.txt",
+		"neil msg send <agent-N>",
+		"Prefer a direct peer message over a team broadcast",
+		"Reply/ack direct messages to their sender",
+		"Concrete first check-in for this turn: send it to `agent-3` (not coordinator `agent-1`)")
+	messages, err := store.ReadMessages(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, message := range messages {
+		if message.From == "agent-2" && message.To == "agent-1" && strings.Contains(message.Text, "I own b.txt") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("direct peer message missing: %+v", messages)
 	}
 	f.sourceUntouched()
 }

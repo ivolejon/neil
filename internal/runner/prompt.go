@@ -7,7 +7,7 @@ import (
 	"github.com/ivolejon/neil/internal/store"
 )
 
-func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, reviewContext, preloadContext string, assigned *store.WorkItem, partitionPeers int, snapshot store.Snapshot) string {
+func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, reviewContext, preloadContext, rosterContext string, assigned *store.WorkItem, partitionPeers int, snapshot store.Snapshot) string {
 	boardTitle := "Shared context board (unread since your last turn)"
 	if first {
 		boardTitle = "Shared context board (recent)"
@@ -21,10 +21,10 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	}
 	partitionSection := partitionPromptSection(assigned, partitionPeers, first, request, review, !c.PeerReview && notice == nil)
 	if !c.PeerReview && notice == nil {
-		return noReviewPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, preloadContext, snapshot)
+		return noReviewPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, preloadContext, rosterContext, snapshot)
 	}
 	if c.PeerReview && notice == nil {
-		return reviewAuthorPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, preloadContext, snapshot)
+		return reviewAuthorPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, preloadContext, rosterContext, snapshot)
 	}
 	reviewSection := ""
 	if notice != nil {
@@ -52,7 +52,7 @@ Self-organize both the work and the team: use available capacity when independen
 ## Overall goal
 
 %[4]s
-%[5]s%[14]s%[16]s%[17]s
+%[5]s%[14]s%[16]s%[17]s%[18]s
 ## %[6]s
 
 %[7]s
@@ -89,7 +89,7 @@ Acknowledge messages in the same shell call as your next concrete action (batch 
 Board notes: FACT/OBSERVED/FAIL/CLAIM (max 100 chars), INVENTORY/PATCH_SUMMARY/SUGGESTION (max 300 chars; PATCH_SUMMARY needs files= | idea= | evidence=; SUGGESTION needs change= | evidence=). Use neil board read, neil board grep "a&b|c", neil board unfold G1,G2.
 Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>.
 
-Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation, partitionSection, preloadContext)
+Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation, partitionSection, preloadContext, rosterContext)
 }
 
 func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first bool, request *store.RecruitRequest, review *reviewAssignment, compactFinish bool) string {
@@ -102,7 +102,11 @@ func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first 
 		if compactFinish {
 			finish = "finish with your 'neil finish' command (it completes the work item for you)"
 		}
-		return fmt.Sprintf("\n## Assigned work unit (partitioned startup)\n\n- Work item: %s\n- Title: %s\n- Files: %s\n\nThis work item is already claimed for you. Work only on this unit; claim its board area with 'neil claim \"<area>\" --delegation %s' in your first shell call, verify and merge your change, %s, and retire when finished. Do not implement other agents' work items.\n", assigned.ID, assigned.Title, files, assigned.ID, finish)
+		creator := ""
+		if assigned.CreatedBy != "" {
+			creator = " (created by " + assigned.CreatedBy + ")"
+		}
+		return fmt.Sprintf("\n## Assigned work unit (partitioned startup)\n\n- Work item: %s%s\n- Title: %s\n- Files: %s\n\nThis work item is already claimed for you. Work only on this unit; claim its board area with 'neil claim \"<area>\" --delegation %s' in your first shell call, verify and merge your change, %s, and retire when finished. Do not implement other agents' work items.\n", assigned.ID, creator, assigned.Title, files, assigned.ID, finish)
 	}
 	if first && request == nil && review == nil && partitionPeers > 0 {
 		return fmt.Sprintf("\n## Partitioned starter team\n\n%d other starter agent(s) are waiting for work assignments. If the task has multiple substantial independent units, publish INVENTORY and create structured work items (one per independent unit) and claim your own first item in your first shell call so waiting agents can be assigned the remaining items; do not implement all units yourself. For a small one-pass task, do the work directly; waiting starters will be retired without a turn.\n", partitionPeers)
@@ -110,7 +114,7 @@ func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first 
 	return ""
 }
 
-func reviewAuthorPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext string, snapshot store.Snapshot) string {
+func reviewAuthorPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext, rosterContext string, snapshot store.Snapshot) string {
 	delegation := ""
 	if request != nil {
 		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
@@ -141,7 +145,7 @@ Peer approval is required in this run. You may not merge your own branch until a
 ## Overall goal
 
 %[4]s
-%[5]s%[6]s%[7]s%[8]s%[9]s%[10]s## Workspace
+%[5]s%[6]s%[7]s%[15]s%[8]s%[9]s%[10]s## Workspace
 
 - Run directory: %[11]s
 - Your checkout: %[12]s. Its origin is the local team repository; main is at %[13]s.
@@ -163,10 +167,10 @@ Peer approval is required in this run. You may not merge your own branch until a
 4. **Review and finish.** On approval Neil auto-merges the exact approved head after %[14]s and writes the patch summary; you are woken only if auto-merge fails, changes were requested, or other work remains. When woken by changes, address them, verify, push and request review again. When a branch is already approved but not merged, run `+"'neil finish \"$NEIL_AGENT/<topic>\" --idea \"<short description>\"'"+` in one shell call; never merge without the required approval.
 5. **Review peers when needed.** If another agent has an open review request, run 'neil review list', confirm the request is still open for that exact head with no decision from another agent, fetch the branch, inspect the diff, run relevant tests/checks once, then 'neil review approve <id> --note "..."' or 'neil review changes <id> --note "..."'. Do not duplicate a review that is already resolved or superseded.
 6. **Stop when done.** Use the smallest verification that proves the result; report it and end your turn. End it when blocked on a peer; unread messages and review decisions wake you in a later turn.
-`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, partitionSection, preloadContext, boardBlock, messageBlock, continuation, dir, cwd, head, checks)
+`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, partitionSection, preloadContext, boardBlock, messageBlock, continuation, dir, cwd, head, checks, rosterContext)
 }
 
-func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext string, snapshot store.Snapshot) string {
+func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext, rosterContext string, snapshot store.Snapshot) string {
 	delegation := ""
 	if request != nil {
 		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
@@ -197,7 +201,7 @@ Peer review is off in this run. Do not request review; verify your own work and 
 ## Overall goal
 
 %[4]s
-%[5]s%[13]s%[14]s%[11]s%[6]s%[7]s## Workspace
+%[5]s%[13]s%[14]s%[15]s%[11]s%[6]s%[7]s## Workspace
 
 - Run directory: %[8]s
 - Your checkout: %[9]s. Its origin is the local team repository; main is at %[10]s.
@@ -216,7 +220,7 @@ Peer review is off in this run. Do not request review; verify your own work and 
    git push origin "$NEIL_AGENT/<topic>"
 4. **Finish in one command.** Run `+"'neil finish \"$NEIL_AGENT/<topic>\" --idea \"<short description>\"'"+`. It runs %[12]s, merges, writes `+"'PATCH_SUMMARY'"+` from the real merged files and check evidence, completes claimed work items and retires you. Do not run separate merge, board summary or retire commands.
 5. **Stop when done.** Use the smallest verification that proves the result; report it and end your turn. Do not expand scope or rerun unrelated experiments after the acceptance criteria are met.
-`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardBlock, messageBlock, dir, cwd, head, continuation, checks, partitionSection, preloadContext)
+`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardBlock, messageBlock, dir, cwd, head, continuation, checks, partitionSection, preloadContext, rosterContext)
 }
 
 func reviewerPrompt(task, dir, head string, c config, agentID, cwd string, review *reviewAssignment, reviewContext string, snapshot store.Snapshot) string {
