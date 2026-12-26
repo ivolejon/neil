@@ -23,6 +23,9 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	if !c.PeerReview && notice == nil {
 		return noReviewPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, preloadContext, snapshot)
 	}
+	if c.PeerReview && notice == nil {
+		return reviewAuthorPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, preloadContext, snapshot)
+	}
 	reviewSection := ""
 	if notice != nil {
 		reviewSection = fmt.Sprintf("\n## Open review request needing a reviewer\n\n- Review request: %s\n- Branch: %s\n- Exact head: %s\n\nThe runner preloaded the exact branch diff below when available. Use it first instead of spending a round re-fetching just to read the diff; still verify the exact head and run the configured check before approving or requesting changes with 'neil review approve %s --note \"...\"' or 'neil review changes %s --note \"...\"'.\n", notice.RequestID, notice.Branch, notice.Head, notice.RequestID, notice.RequestID)
@@ -105,6 +108,62 @@ func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first 
 		return fmt.Sprintf("\n## Partitioned starter team\n\n%d other starter agent(s) are waiting for work assignments. If the task has multiple substantial independent units, publish INVENTORY and create structured work items (one per independent unit) and claim your own first item in your first shell call so waiting agents can be assigned the remaining items; do not implement all units yourself. For a small one-pass task, do the work directly; waiting starters will be retired without a turn.\n", partitionPeers)
 	}
 	return ""
+}
+
+func reviewAuthorPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext string, snapshot store.Snapshot) string {
+	delegation := ""
+	if request != nil {
+		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
+	}
+	boardBlock := ""
+	if len(snapshot.Board) > 0 {
+		title := "Shared context board (unread since your last turn)"
+		if first {
+			title = "Shared context board (recent)"
+		}
+		boardBlock = fmt.Sprintf("## %s\n\n%s\n\n", title, store.RenderBoardEntries(snapshot.Board, true))
+	}
+	messageBlock := ""
+	if len(snapshot.Messages) > 0 {
+		messageBlock = fmt.Sprintf("## Messages (unread)\n\n%s\n\nAcknowledge messages in the same shell call as your next concrete action (batch 'neil msg ack <id>'); do not spend a turn on acknowledgements alone.\n\n", store.RenderMessages(snapshot.Messages))
+	}
+	continuation := ""
+	if !first {
+		continuation = "\n## Continuing your work\n\nThis is a later turn in your existing checkout. Handle only the new messages or review decision and finish. Do not re-read unchanged files, repeat a check that already passed on the current tree, or rerun unrelated experiments. If a review requested changes, address them, verify, push and request review again. On approval Neil auto-merges an approved branch after the configured check; if you are woken because auto-merge failed or was disabled, fix the issue or run 'neil finish <branch> --idea \"<one short line>\"' when the branch is approved and only finish steps remain. Do not inspect the board or re-read files first.\n"
+	}
+	checks := "the repository tests (no automatic check is configured)"
+	if c.Checks != "" {
+		checks = "the configured check (" + c.Checks + ")"
+	}
+	return fmt.Sprintf(`You are %[1]s. Your team started with %[2]d agent(s) and can have at most %[3]d active at once.
+Peer approval is required in this run. You may not merge your own branch until another agent approves its exact current head.
+
+## Overall goal
+
+%[4]s
+%[5]s%[6]s%[7]s%[8]s%[9]s%[10]s## Workspace
+
+- Run directory: %[11]s
+- Your checkout: %[12]s. Its origin is the local team repository; main is at %[13]s.
+- The 'neil' CLI is on PATH with NEIL_RUN and NEIL_AGENT set for you.
+- Do not push to any external remote or change external systems. Only the local team repository and your checkout are part of this run.
+
+## Workflow
+
+1. **Act immediately.** Do not write a plan or progress message before your first tool call. Read only the files named in the task plus the minimal build/test config needed; do not browse or copy unrelated files. Preloaded files above are already current; open them only if you changed them or need more context.
+2. **Keep it simple unless splitting clearly pays off.** For a small or single-unit task, do the work directly in one agent and skip inventory, work-item, claim and recruitment bookkeeping. Only when the task has multiple truly large independent units and free capacity exists, publish work items and queue one concrete, self-contained recruit request `+"'neil recruit \"<task>\"'"+` per unit. Claim only the work you will do yourself and do not create a claim for a unit you delegate; the recruited agent owns its own claim. When in doubt, keep it solo.
+3. **Implement, commit and request review.**
+   git fetch origin main && git checkout -b "$NEIL_AGENT/<topic>" origin/main
+   ... edit and test ...
+   git add -A && git commit -m "..."
+   neil check
+   git push origin "$NEIL_AGENT/<topic>"
+   neil review request "$NEIL_AGENT/<topic>" --note "<short summary>"
+   After requesting review, end your turn; the review decision wakes you. Do not review your own branch and do not recruit a reviewer for your own request: Neil schedules an eligible peer or a dedicated reviewer automatically.
+4. **Review and finish.** On approval Neil auto-merges the exact approved head after %[14]s and writes the patch summary; you are woken only if auto-merge fails, changes were requested, or other work remains. When woken by changes, address them, verify, push and request review again. When a branch is already approved but not merged, run `+"'neil finish \"$NEIL_AGENT/<topic>\" --idea \"<short description>\"'"+` in one shell call; never merge without the required approval.
+5. **Review peers when needed.** If another agent has an open review request, run 'neil review list', confirm the request is still open for that exact head with no decision from another agent, fetch the branch, inspect the diff, run relevant tests/checks once, then 'neil review approve <id> --note "..."' or 'neil review changes <id> --note "..."'. Do not duplicate a review that is already resolved or superseded.
+6. **Stop when done.** Use the smallest verification that proves the result; report it and end your turn. End it when blocked on a peer; unread messages and review decisions wake you in a later turn.
+`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, partitionSection, preloadContext, boardBlock, messageBlock, continuation, dir, cwd, head, checks)
 }
 
 func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext string, snapshot store.Snapshot) string {
