@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"time"
 )
@@ -23,6 +24,8 @@ func (c DuplicateConflict) Describe() string {
 	kind := "active claim"
 	if c.Kind == "recruit" {
 		kind = "queued recruit request"
+	} else if c.Kind == "work-item" {
+		kind = "work item"
 	}
 	owner := ""
 	if c.Owner != "" {
@@ -45,6 +48,8 @@ func (c DuplicateConflict) Target() string {
 	kind := "active claim"
 	if c.Kind == "recruit" {
 		kind = "queued recruit request"
+	} else if c.Kind == "work-item" {
+		kind = "work item"
 	}
 	if c.Owner == "" {
 		return kind + " " + c.ID
@@ -139,10 +144,46 @@ func FindClaimConflict(dir, account, text string) (*DuplicateConflict, error) {
 	return findClaimConflict(dir, entries, account, text, time.Now())
 }
 
-// FindRecruitConflict checks a recruitment request against active claims and
-// earlier recruitment requests that are still pending or were accepted. The
-// request itself and already-rejected requests do not block it.
+var recruitWorkItemID = regexp.MustCompile(`\bW[1-9][0-9]*\b`)
+
+func workItemRecruitConflict(dir, task string) (*DuplicateConflict, error) {
+	ids := recruitWorkItemID.FindAllString(task, -1)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	items, err := ReadWorkItems(dir)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]WorkItem, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	for _, id := range ids {
+		item, ok := byID[id]
+		if !ok {
+			continue
+		}
+		switch item.Status {
+		case WorkItemClaimed, WorkItemDone:
+			owner := item.Owner
+			if owner == "" && item.Status == WorkItemDone {
+				owner = "completed"
+			}
+			return &DuplicateConflict{Kind: "work-item", ID: item.ID, Owner: owner, Text: item.Title, Score: 1}, nil
+		}
+	}
+	return nil, nil
+}
+
+// FindRecruitConflict checks a recruitment request against active claims,
+// assigned/done work items and earlier recruitment requests that are still
+// pending or were accepted. The request itself and already-rejected requests
+// do not block it.
 func FindRecruitConflict(dir string, request RecruitRequest) (*DuplicateConflict, error) {
+	if conflict, err := workItemRecruitConflict(dir, request.Task); err != nil || conflict != nil {
+		return conflict, err
+	}
 	entries, err := ReadJSONL[Note](RunPaths(dir).Board)
 	if err != nil {
 		return nil, err
