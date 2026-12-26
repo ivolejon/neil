@@ -19,8 +19,9 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	if review != nil {
 		return reviewerPrompt(task, dir, head, c, agentID, cwd, review, reviewContext, snapshot)
 	}
+	partitionSection := partitionPromptSection(assigned, partitionPeers, first, request, review, !c.PeerReview && notice == nil)
 	if !c.PeerReview && notice == nil {
-		return noReviewPrompt(task, dir, head, c, agentID, cwd, first, request, snapshot)
+		return noReviewPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, snapshot)
 	}
 	reviewSection := ""
 	if notice != nil {
@@ -40,16 +41,6 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	continuation := ""
 	if !first {
 		continuation = "\n## Continuing your work\n\nThis is a later turn in your existing checkout, not a fresh start. The board and inbox above show what changed. Continue from your existing branch: handle only the new messages or review decision and finish. Do not re-read unchanged files, repeat a check that already passed on the current tree, or rerun unrelated experiments. Neil auto-merges an approved branch after the configured check passes; if you are woken because auto-merge failed or was disabled, fix the reported issue or run 'neil finish <branch> --idea \"<one short line>\"' when the branch is already approved and only finish steps remain. Do not inspect the board or re-read files first.\n"
-	}
-	partitionSection := ""
-	if assigned != nil {
-		files := strings.Join(assigned.Files, ", ")
-		if files == "" {
-			files = "(none recorded)"
-		}
-		partitionSection = fmt.Sprintf("\n## Assigned work unit (partitioned startup)\n\n- Work item: %s\n- Title: %s\n- Files: %s\n\nThis work item is already claimed for you. Work only on this unit; claim its board area with 'neil claim \"<area>\" --delegation %s' in your first shell call, verify and merge your change, mark the item done with 'neil work done %s', and retire when finished. Do not implement other agents' work items.\n", assigned.ID, assigned.Title, files, assigned.ID, assigned.ID)
-	} else if first && request == nil && review == nil && partitionPeers > 0 {
-		partitionSection = fmt.Sprintf("\n## Partitioned starter team\n\n%d other starter agent(s) are waiting for work assignments. If the task has multiple substantial independent units, publish INVENTORY and create structured work items (one per independent unit) and claim your own first item in your first shell call so waiting agents can be assigned the remaining items; do not implement all units yourself. For a small one-pass task, do the work directly; waiting starters will be retired without a turn.\n", partitionPeers)
 	}
 	return fmt.Sprintf(`You are %[1]s. Your team started with %[2]d agent(s) and can have at most %[3]d active at once, including agents waiting for a turn.
 Claim work, do it, verify it, coordinate through the shared board and messages, and merge work into the local team main.
@@ -98,7 +89,25 @@ Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>
 Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation, partitionSection)
 }
 
-func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, snapshot store.Snapshot) string {
+func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first bool, request *store.RecruitRequest, review *reviewAssignment, compactFinish bool) string {
+	if assigned != nil {
+		files := strings.Join(assigned.Files, ", ")
+		if files == "" {
+			files = "(none recorded)"
+		}
+		finish := "mark the item done with 'neil work done " + assigned.ID + "'"
+		if compactFinish {
+			finish = "finish with your 'neil finish' command (it completes the work item for you)"
+		}
+		return fmt.Sprintf("\n## Assigned work unit (partitioned startup)\n\n- Work item: %s\n- Title: %s\n- Files: %s\n\nThis work item is already claimed for you. Work only on this unit; claim its board area with 'neil claim \"<area>\" --delegation %s' in your first shell call, verify and merge your change, %s, and retire when finished. Do not implement other agents' work items.\n", assigned.ID, assigned.Title, files, assigned.ID, finish)
+	}
+	if first && request == nil && review == nil && partitionPeers > 0 {
+		return fmt.Sprintf("\n## Partitioned starter team\n\n%d other starter agent(s) are waiting for work assignments. If the task has multiple substantial independent units, publish INVENTORY and create structured work items (one per independent unit) and claim your own first item in your first shell call so waiting agents can be assigned the remaining items; do not implement all units yourself. For a small one-pass task, do the work directly; waiting starters will be retired without a turn.\n", partitionPeers)
+	}
+	return ""
+}
+
+func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection string, snapshot store.Snapshot) string {
 	delegation := ""
 	if request != nil {
 		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
@@ -129,7 +138,7 @@ Peer review is off in this run. Do not request review; verify your own work and 
 ## Overall goal
 
 %[4]s
-%[5]s%[11]s%[6]s%[7]s## Workspace
+%[5]s%[13]s%[11]s%[6]s%[7]s## Workspace
 
 - Run directory: %[8]s
 - Your checkout: %[9]s. Its origin is the local team repository; main is at %[10]s.
@@ -148,7 +157,7 @@ Peer review is off in this run. Do not request review; verify your own work and 
    git push origin "$NEIL_AGENT/<topic>"
 4. **Finish in one command.** Run `+"'neil finish \"$NEIL_AGENT/<topic>\" --idea \"<short description>\"'"+`. It runs %[12]s, merges, writes `+"'PATCH_SUMMARY'"+` from the real merged files and check evidence, completes claimed work items and retires you. Do not run separate merge, board summary or retire commands.
 5. **Stop when done.** Use the smallest verification that proves the result; report it and end your turn. Do not expand scope or rerun unrelated experiments after the acceptance criteria are met.
-`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardBlock, messageBlock, dir, cwd, head, continuation, checks)
+`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardBlock, messageBlock, dir, cwd, head, continuation, checks, partitionSection)
 }
 
 func reviewerPrompt(task, dir, head string, c config, agentID, cwd string, review *reviewAssignment, reviewContext string, snapshot store.Snapshot) string {
