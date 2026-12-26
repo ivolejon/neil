@@ -7,7 +7,7 @@ import (
 	"github.com/ivolejon/neil/internal/store"
 )
 
-func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, reviewContext string, assigned *store.WorkItem, partitionPeers int, snapshot store.Snapshot) string {
+func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, review, notice *reviewAssignment, reviewContext, preloadContext string, assigned *store.WorkItem, partitionPeers int, snapshot store.Snapshot) string {
 	boardTitle := "Shared context board (unread since your last turn)"
 	if first {
 		boardTitle = "Shared context board (recent)"
@@ -21,7 +21,7 @@ func agentPrompt(task, dir, head string, c config, agentID, cwd string, first bo
 	}
 	partitionSection := partitionPromptSection(assigned, partitionPeers, first, request, review, !c.PeerReview && notice == nil)
 	if !c.PeerReview && notice == nil {
-		return noReviewPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, snapshot)
+		return noReviewPrompt(task, dir, head, c, agentID, cwd, first, request, partitionSection, preloadContext, snapshot)
 	}
 	reviewSection := ""
 	if notice != nil {
@@ -49,7 +49,7 @@ Self-organize both the work and the team: use available capacity when independen
 ## Overall goal
 
 %[4]s
-%[5]s%[14]s%[16]s
+%[5]s%[14]s%[16]s%[17]s
 ## %[6]s
 
 %[7]s
@@ -86,7 +86,7 @@ Acknowledge messages in the same shell call as your next concrete action (batch 
 Board notes: FACT/OBSERVED/FAIL/CLAIM (max 100 chars), INVENTORY/PATCH_SUMMARY/SUGGESTION (max 300 chars; PATCH_SUMMARY needs files= | idea= | evidence=; SUGGESTION needs change= | evidence=). Use neil board read, neil board grep "a&b|c", neil board unfold G1,G2.
 Messages: neil msg send <agent-N|team> "text", neil msg inbox, neil msg ack <id>.
 
-Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation, partitionSection)
+Stop when done: once the requested result is verified, report it and end your turn; do not keep investigating after the goal is met. End your turn when blocked on a peer; unread board notes and messages wake you in a later turn.`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardTitle, store.RenderBoardEntries(snapshot.Board, true), store.RenderMessages(snapshot.Messages), dir, cwd, head, reviewInstruction, checks, reviewSection, continuation, partitionSection, preloadContext)
 }
 
 func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first bool, request *store.RecruitRequest, review *reviewAssignment, compactFinish bool) string {
@@ -107,7 +107,7 @@ func partitionPromptSection(assigned *store.WorkItem, partitionPeers int, first 
 	return ""
 }
 
-func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection string, snapshot store.Snapshot) string {
+func noReviewPrompt(task, dir, head string, c config, agentID, cwd string, first bool, request *store.RecruitRequest, partitionSection, preloadContext string, snapshot store.Snapshot) string {
 	delegation := ""
 	if request != nil {
 		delegation = fmt.Sprintf("\n## Delegated task from %s (recruit request %s)\n\n%s\n\nThis delegated task is yours to own. Start working immediately and publish your own claim on the shared board in your first shell call (for example 'neil claim \"CLAIM <area>\" --delegation <id>'); do not spend a separate turn on bookkeeping. Do not wait for the requester to answer unless you are blocked; make a reasonable local decision and record it on the board or in Git.\n", request.Requester, request.ID, request.Task)
@@ -138,7 +138,7 @@ Peer review is off in this run. Do not request review; verify your own work and 
 ## Overall goal
 
 %[4]s
-%[5]s%[13]s%[11]s%[6]s%[7]s## Workspace
+%[5]s%[13]s%[14]s%[11]s%[6]s%[7]s## Workspace
 
 - Run directory: %[8]s
 - Your checkout: %[9]s. Its origin is the local team repository; main is at %[10]s.
@@ -157,7 +157,7 @@ Peer review is off in this run. Do not request review; verify your own work and 
    git push origin "$NEIL_AGENT/<topic>"
 4. **Finish in one command.** Run `+"'neil finish \"$NEIL_AGENT/<topic>\" --idea \"<short description>\"'"+`. It runs %[12]s, merges, writes `+"'PATCH_SUMMARY'"+` from the real merged files and check evidence, completes claimed work items and retires you. Do not run separate merge, board summary or retire commands.
 5. **Stop when done.** Use the smallest verification that proves the result; report it and end your turn. Do not expand scope or rerun unrelated experiments after the acceptance criteria are met.
-`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardBlock, messageBlock, dir, cwd, head, continuation, checks, partitionSection)
+`, agentID, c.InitialAgents, c.MaxAgents, task, delegation, boardBlock, messageBlock, dir, cwd, head, continuation, checks, partitionSection, preloadContext)
 }
 
 func reviewerPrompt(task, dir, head string, c config, agentID, cwd string, review *reviewAssignment, reviewContext string, snapshot store.Snapshot) string {
