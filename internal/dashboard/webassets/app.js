@@ -20,7 +20,7 @@ const eventKinds = (current = run) => {
     ...(events.some(event => event.kind === 'action') ? [actionKind] : []),
   ];
 };
-const palette = ['#7bdcc9', '#b9afff', '#91baff', '#f9bb80', '#eba8d0', '#bedb8b'];
+const palette = ['var(--color-primary)', 'var(--color-ruby)', 'var(--color-magenta)', 'var(--color-primary-soft)', 'var(--color-lemon)', 'var(--color-primary-deep)'];
 const stamp = Date.parse;
 const iso = ms => new Date(ms).toISOString();
 const clock = ms => `${iso(ms).slice(11, 23)} UTC`;

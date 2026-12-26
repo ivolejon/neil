@@ -45,10 +45,12 @@ func ServeWithOptions(ctx context.Context, dir string, out io.Writer, assets fs.
 		return err
 	}
 	pages := map[string]asset{
-		"/":            {name: "index.html", contentType: "text/html; charset=utf-8"},
-		"/app.js":      {name: "app.js", contentType: "text/javascript; charset=utf-8"},
-		"/style.css":   {name: "style.css", contentType: "text/css; charset=utf-8"},
-		"/favicon.svg": {name: "favicon.svg", contentType: "image/svg+xml"},
+		"/":                  {name: "index.html", contentType: "text/html; charset=utf-8"},
+		"/app.js":            {name: "app.js", contentType: "text/javascript; charset=utf-8"},
+		"/style.css":         {name: "style.css", contentType: "text/css; charset=utf-8"},
+		"/design-tokens.css": {name: "design-tokens.css", contentType: "text/css; charset=utf-8"},
+		"/mesh.svg":          {name: "mesh.svg", contentType: "image/svg+xml"},
+		"/favicon.svg":       {name: "favicon.svg", contentType: "image/svg+xml"},
 	}
 	for path, page := range pages {
 		page.data, err = fs.ReadFile(assets, page.name)

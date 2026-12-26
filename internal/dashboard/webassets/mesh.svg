@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 620" preserveAspectRatio="none" role="presentation">
+  <defs>
+    <filter id="mesh-blur" x="-25%" y="-40%" width="150%" height="180%">
+      <feGaussianBlur stdDeviation="72"/>
+    </filter>
+    <linearGradient id="mesh-fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f6f9fc" stop-opacity="0"/>
+      <stop offset="0.62" stop-color="#f6f9fc" stop-opacity="0"/>
+      <stop offset="1" stop-color="#f6f9fc" stop-opacity="1"/>
+    </linearGradient>
+  </defs>
+  <g filter="url(#mesh-blur)">
+    <ellipse cx="160" cy="120" rx="430" ry="230" fill="#f5e9d4"/>
+    <ellipse cx="470" cy="300" rx="380" ry="250" fill="#9b6829" fill-opacity="0.22"/>
+    <ellipse cx="640" cy="210" rx="420" ry="270" fill="#b9b9f9" fill-opacity="0.9"/>
+    <ellipse cx="1010" cy="120" rx="430" ry="250" fill="#665efd" fill-opacity="0.38"/>
+    <ellipse cx="1240" cy="310" rx="380" ry="260" fill="#f96bee" fill-opacity="0.34"/>
+    <ellipse cx="820" cy="400" rx="460" ry="230" fill="#ea2261" fill-opacity="0.24"/>
+  </g>
+  <rect width="1440" height="620" fill="url(#mesh-fade)"/>
+</svg>
