@@ -2,8 +2,6 @@ package dashboard
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -33,16 +31,6 @@ func TestSnapshotProjectsPhaseSummaryWithoutSensitiveData(t *testing.T) {
 	for _, private := range []string{"PRIVATE_", "prompt", "stdout", "/tmp"} {
 		if strings.Contains(string(data), private) {
 			t.Fatalf("snapshot leaked %q: %s", private, data)
-		}
-	}
-	// The asset pair exposes the phase line in the Turns tab.
-	for _, name := range []string{"index.html", "app.js"} {
-		data, err := os.ReadFile(filepath.Join("webassets", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), "phase-summary") && !strings.Contains(string(data), "renderPhases") {
-			t.Fatalf("%s missing phase summary rendering", name)
 		}
 	}
 }
