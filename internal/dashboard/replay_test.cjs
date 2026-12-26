@@ -586,7 +586,7 @@ test('code view shows live commits before finish and cuts off future commit time
   assert.equal(empty.files.length, 1);
 });
 
-test('renderCode hides the panel with flag off and renders safe DOM-only code details', () => {
+function createRenderContext() {
   const makeElement = tag => ({
     tagName: String(tag).toUpperCase(), className: '', id: '', hidden: false,
     dataset: {}, style: { setProperty: noop }, children: [], textContent: '',
@@ -619,6 +619,36 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
     fetch: () => new Promise(noop),
   });
   vm.runInContext(readFileSync(join(__dirname, 'webassets/app.js'), 'utf8'), renderContext);
+  return { document, renderContext };
+}
+
+test('Context types use pills and claim and message text render literally as code', () => {
+  const { renderContext } = createRenderContext();
+  const plainEntry = vm.runInContext('plainEventEntry', renderContext);
+  const messageEntry = vm.runInContext('messageEventEntry', renderContext);
+  const event = { at: time(0), time: Date.parse(time(0)), text: '<em>Fix imports</em>\nThen test them' };
+  const claim = plainEntry({ ...event, kind: 'board', label: 'CLAIM' });
+  const update = plainEntry({ ...event, kind: 'board', label: 'SET' });
+  const review = plainEntry({ ...event, kind: 'review', label: 'Approved' });
+  const message = messageEntry({ ...event, kind: 'message', label: 'To team', to: 'team' });
+
+  assert.equal(claim.children[0].children[0].className, 'chip entry-type');
+  assert.equal(claim.children[0].children[0].textContent, 'CLAIM');
+  assert.equal(update.children[0].children[0].className, 'chip entry-type');
+  assert.equal(review.children[0].children[0].className, '');
+  for (const entry of [claim, message]) {
+    const [code] = entry.children[1].children;
+    assert.equal(code.tagName, 'CODE');
+    assert.equal(code.textContent, event.text);
+  }
+  for (const entry of [update, review]) {
+    assert.equal(entry.children[1].textContent, event.text);
+    assert.equal(entry.children[1].children.length, 0);
+  }
+});
+
+test('renderCode hides the panel with flag off and renders safe DOM-only code details', () => {
+  const { document, renderContext } = createRenderContext();
   const renderCode = vm.runInContext('renderCode', renderContext);
   const panel = document.getElementById('code-panel');
   assert.ok(panel);

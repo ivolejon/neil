@@ -1042,6 +1042,12 @@ function createTabbedPanel({ key, headingId, eyebrow, ariaLabel, tabs, active, o
   return panel;
 }
 
+function eventCodeText(text) {
+  const body = node('p', 'entry-text');
+  body.append(node('code', '', text));
+  return body;
+}
+
 function plainEventEntry(event) {
   const entry = node('li', 'entry');
   if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
@@ -1049,9 +1055,15 @@ function plainEventEntry(event) {
   time.dateTime = event.at;
   time.title = event.at;
   const meta = node('div', 'entry-meta');
-  meta.append(node('strong', '', event.label), node('span', '', event.account || event.slot || 'Run'), time);
+  const isContext = event.kind === 'board';
+  meta.append(node('strong', isContext ? 'chip entry-type' : '', event.label),
+    node('span', '', event.account || event.slot || 'Run'), time);
   entry.append(meta);
-  if (event.text) entry.append(node('p', 'entry-text', event.text));
+  if (event.text) {
+    entry.append(isContext && event.label === 'CLAIM'
+      ? eventCodeText(event.text)
+      : node('p', 'entry-text', event.text));
+  }
   return entry;
 }
 
@@ -1146,7 +1158,7 @@ function messageEventEntry(event) {
   time.dateTime = event.at;
   time.title = event.at;
   entry.append(messageMeta(event, time));
-  if (event.text) entry.append(node('p', 'entry-text', event.text));
+  if (event.text) entry.append(eventCodeText(event.text));
   return entry;
 }
 
@@ -1245,22 +1257,7 @@ function renderEvents(events) {
     const list = node('ol', 'event-list');
     list.tabIndex = 0;
     list.setAttribute('aria-labelledby', panel.heading.id);
-    for (const event of group) {
-      const entry = node('li', 'entry');
-      if (event.slot) entry.style.setProperty('--agent', agentColor(event.slot));
-      const time = node('time', 'mono', clock(event.time));
-      time.dateTime = event.at;
-      time.title = event.at;
-      let metaRow;
-      if (event.kind === 'message') metaRow = messageMeta(event, time);
-      else {
-        metaRow = node('div', 'entry-meta');
-        metaRow.append(node('strong', '', event.label), node('span', '', event.account || event.slot || 'Run'), time);
-      }
-      entry.append(metaRow);
-      if (event.text) entry.append(node('p', 'entry-text', event.text));
-      list.append(entry);
-    }
+    for (const event of group) list.append(plainEventEntry(event));
     if (panel.list) {
       const scroll = panel.list.scrollTop;
       panel.list.replaceChildren(...list.childNodes);

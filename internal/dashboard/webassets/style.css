@@ -81,7 +81,7 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .interval.open { border-style: dashed; border-color: var(--amber); background: transparent; }
 .interval.failed { border-color: var(--error); background: repeating-linear-gradient(130deg, var(--error) 0 2px, var(--inset) 2px 4px); }
 .panel-head .eyebrow, .section-head .eyebrow, .event-grid > .panel > .eyebrow { display: flex; align-items: center; gap: .45rem; margin: 0; }
-.activity-subhead { justify-content: flex-end; }
+.activity-subhead { margin-block-end: .75rem; }
 .usage-head { justify-content: flex-end; }
 .activity-tabs { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
 .activity-tab { min-height: 2rem; padding: .3rem .68rem; border-radius: 999px; color: var(--muted); font-size: .78rem; }
@@ -141,6 +141,7 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .entry { padding: .55rem .55rem .65rem .7rem; border-top: 1px solid var(--edge); border-left: .18rem solid var(--agent, var(--edge)); }
 .entry-meta { color: var(--muted); gap: .2rem .55rem; overflow-wrap: anywhere; }
 .entry-meta strong { color: var(--fg); }
+.entry-meta .entry-type { color: var(--accent); font-family: var(--mono); }
 .panel-note { margin: .25rem 0 0; font-size: .76rem; }
 .message-zigzag { margin: .65rem 0 .25rem; }
 .message-zigzag-legend { display: flex; flex-wrap: wrap; gap: .35rem .75rem; color: var(--muted); font-size: .74rem; margin-bottom: .3rem; }
@@ -178,6 +179,7 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .msg-pill.ack-pill[data-ack="pending"] { color: var(--amber); border-color: currentColor; border-style: dashed; }
 .msg-pill.ack-pill[data-ack="none"] { color: var(--muted); }
 .entry-text { margin-top: .25rem; font-size: .88rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.entry-text code { font: .9em/1.6 var(--mono); background: color-mix(in srgb, var(--edge) 60%, var(--panel)); border-radius: .25rem; padding: .12em .4em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .empty { color: var(--muted); font-size: .88rem; padding-top: .5rem; }
 .merge-code-panel { min-height: 0; }
 .merge-tabs { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
