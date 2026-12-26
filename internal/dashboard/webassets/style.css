@@ -86,8 +86,6 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .activity-tabs { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
 .activity-tab { min-height: 2rem; padding: .3rem .68rem; border-radius: 999px; color: var(--muted); font-size: .78rem; }
 .activity-tab[aria-selected="true"] { color: var(--accent); border-color: var(--accent); background: #193139; }
-.activity-tab-summary { font-size: .7rem; color: var(--muted); margin-left: .15rem; }
-.activity-tab[aria-selected="true"] .activity-tab-summary { color: var(--accent); }
 .activity-view[hidden] { display: none !important; }
 .activity-subhead, .usage-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .5rem .85rem; flex-wrap: wrap; }
 .activity-subhead .hint, .usage-head .hint { margin-bottom: .35rem; }
