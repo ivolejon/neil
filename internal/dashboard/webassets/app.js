@@ -1026,15 +1026,10 @@ function plainEventEntry(event) {
   time.dateTime = event.at;
   time.title = event.at;
   const meta = node('div', 'entry-meta');
-  const isContext = event.kind === 'board';
-  meta.append(node('strong', isContext ? 'chip entry-type' : '', event.label),
+  meta.append(node('span', 'msg-pill event-type', event.label),
     node('span', '', event.account || event.slot || 'Run'), time);
   entry.append(meta);
-  if (event.text) {
-    entry.append(isContext && event.label === 'CLAIM'
-      ? eventCodeText(event.text)
-      : node('p', 'entry-text', event.text));
-  }
+  if (event.text) entry.append(eventCodeText(event.text));
   return entry;
 }
 

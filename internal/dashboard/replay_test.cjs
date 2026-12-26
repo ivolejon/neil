@@ -622,7 +622,7 @@ function createRenderContext() {
   return { document, renderContext };
 }
 
-test('Context types use pills and claim and message text render literally as code', () => {
+test('Recorded event types use pills and event text renders literally as code', () => {
   const { renderContext } = createRenderContext();
   const plainEntry = vm.runInContext('plainEventEntry', renderContext);
   const messageEntry = vm.runInContext('messageEventEntry', renderContext);
@@ -632,18 +632,16 @@ test('Context types use pills and claim and message text render literally as cod
   const review = plainEntry({ ...event, kind: 'review', label: 'Approved' });
   const message = messageEntry({ ...event, kind: 'message', label: 'To team', to: 'team' });
 
-  assert.equal(claim.children[0].children[0].className, 'chip entry-type');
-  assert.equal(claim.children[0].children[0].textContent, 'CLAIM');
-  assert.equal(update.children[0].children[0].className, 'chip entry-type');
-  assert.equal(review.children[0].children[0].className, '');
-  for (const entry of [claim, message]) {
+  for (const [entry, label] of [[claim, 'CLAIM'], [update, 'SET'], [review, 'Approved']]) {
+    const [pill] = entry.children[0].children;
+    assert.equal(pill.className, 'msg-pill event-type');
+    assert.equal(pill.textContent, label);
+  }
+  assert.equal(message.children[0].children[1].className, 'msg-pill protocol');
+  for (const entry of [claim, update, review, message]) {
     const [code] = entry.children[1].children;
     assert.equal(code.tagName, 'CODE');
     assert.equal(code.textContent, event.text);
-  }
-  for (const entry of [update, review]) {
-    assert.equal(entry.children[1].textContent, event.text);
-    assert.equal(entry.children[1].children.length, 0);
   }
 });
 
