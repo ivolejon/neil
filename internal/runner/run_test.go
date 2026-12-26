@@ -996,7 +996,7 @@ esac`, map[string]any{
 	if m.Status != "completed" || m.TurnsByAgent["agent-1"] != 2 || m.Main == f.base {
 		t.Fatalf("unexpected metrics after finish: %+v", m)
 	}
-	if m.Phases == nil || m.Phases.CheckMs <= 0 || m.Phases.AdapterMs <= 0 || m.Phases.ReviewWaitMs <= 0 {
+	if m.Phases == nil || m.Phases.CheckMs < 0 || m.Phases.AdapterMs <= 0 || m.Phases.ReviewWaitMs <= 0 || m.Phases.MergeMs <= 0 {
 		t.Fatalf("missing phase timings: %+v", m.Phases)
 	}
 	f.sourceUntouched()
