@@ -39,6 +39,17 @@ func MergeWithResult(runDir, cwd, slot, account, branch string, peerReview bool,
 // MergeWithResultContext is MergeWithResult bound to a caller context so a
 // background auto-merge stops promptly when its run is cancelled.
 func MergeWithResultContext(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks string) (MergeResult, error) {
+	return mergeWithResult(parentCtx, runDir, cwd, slot, account, branch, peerReview, checks, "")
+}
+
+// MergeWithResultWithCache is MergeWithResultContext with the resolved,
+// repository-scoped build cache directory exposed to checks via
+// NEIL_BUILD_CACHE_DIR.
+func MergeWithResultWithCache(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks, cacheDir string) (MergeResult, error) {
+	return mergeWithResult(parentCtx, runDir, cwd, slot, account, branch, peerReview, checks, cacheDir)
+}
+
+func mergeWithResult(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks, cacheDir string) (MergeResult, error) {
 	mergeStarted := time.Now()
 	var result MergeResult
 	runDir, err := filepath.Abs(runDir)
@@ -139,7 +150,7 @@ func MergeWithResultContext(parentCtx context.Context, runDir, cwd, slot, accoun
 				checkOutput = "checks passed (reused exact-tree result)"
 			} else {
 				checkStarted := time.Now()
-				checkOutput, err = runChecks(ctx, checkout, checks)
+				checkOutput, err = runChecks(ctx, checkout, checks, buildCacheEnv(cacheDir)...)
 				result.CheckMs = time.Since(checkStarted).Milliseconds()
 				if err != nil {
 					return fmt.Errorf("checks failed for %s: %s", branch, diagnostic(err.Error()))
@@ -215,15 +226,33 @@ func diagnostic(s string) string {
 	return s
 }
 
+// BuildCacheEnv returns the environment entry exposing a resolved build cache
+// directory to checks.
+func BuildCacheEnv(cacheDir string) []string {
+	return buildCacheEnv(cacheDir)
+}
+
+func buildCacheEnv(cacheDir string) []string {
+	if strings.TrimSpace(cacheDir) == "" {
+		return nil
+	}
+	return []string{"NEIL_BUILD_CACHE_DIR=" + cacheDir}
+}
+
 // RunChecks executes the configured check with the same bounded process-group
 // semantics used by merge so agents can record an authoritative result.
 func RunChecks(ctx context.Context, dir, checks string) (string, error) {
 	return runChecks(ctx, dir, checks)
 }
 
+// RunChecksWithCache is RunChecks with NEIL_BUILD_CACHE_DIR set for the check.
+func RunChecksWithCache(ctx context.Context, dir, checks, cacheDir string) (string, error) {
+	return runChecks(ctx, dir, checks, buildCacheEnv(cacheDir)...)
+}
+
 // Keep checks in the worker's process group so the runner can kill their
 // descendants too if the worker exceeds its turn timeout.
-func runChecks(ctx context.Context, dir, checks string) (string, error) {
+func runChecks(ctx context.Context, dir, checks string, extraEnv ...string) (string, error) {
 	if checks == "" {
 		return "", nil
 	}
@@ -231,7 +260,16 @@ func runChecks(ctx context.Context, dir, checks string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", checks)
 	cmd.Dir = dir
-	cmd.Env = append(gitutil.Env(), "PWD="+dir)
+	baseEnv := gitutil.Env()
+	filtered := baseEnv[:0]
+	for _, entry := range baseEnv {
+		if strings.HasPrefix(entry, "NEIL_BUILD_CACHE_DIR=") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	cmd.Env = append(filtered, "PWD="+dir)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.WaitDelay = time.Second
 	var stdout, stderr checkBuffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

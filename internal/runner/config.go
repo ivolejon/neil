@@ -10,12 +10,15 @@ import (
 
 type config struct {
 	InitialAgents, MaxAgents, MaxTurnsPerAgent, ClaimTTL int
+	PartitionInitialAgents                               *bool
 	// SkillAgents is a separate active-agent cap for opt-in specialist
 	// skills. It never consumes or changes the regular team's maxAgents.
 	SkillAgents                      int
 	Agent                            []string
 	Timeout, RunTimeout, WakeStagger time.Duration
 	Checks                           string
+	BuildCacheDir                    string
+	buildCacheDir                    string
 	PeerReview                       bool
 	Output                           outputConfig
 	Skills                           skillSettings
@@ -51,6 +54,13 @@ func (c config) autoReviewerEnabled() bool {
 func (c config) autoMergeEnabled() bool {
 	if c.Review.AutoMerge != nil {
 		return *c.Review.AutoMerge
+	}
+	return true
+}
+
+func (c config) partitionInitialAgentsEnabled() bool {
+	if c.PartitionInitialAgents != nil {
+		return *c.PartitionInitialAgents
 	}
 	return true
 }
@@ -129,6 +139,12 @@ func parseConfig(data []byte) (config, error) {
 			return c, fmt.Errorf("checks must be a string")
 		}
 	}
+	if v := fields["buildCacheDir"]; v != nil {
+		var ok bool
+		if c.BuildCacheDir, ok = v.(string); !ok || strings.ContainsRune(c.BuildCacheDir, '\x00') {
+			return c, fmt.Errorf("buildCacheDir must be a string")
+		}
+	}
 	c.PeerReview = true
 	if v := fields["peerReview"]; v != nil {
 		var ok bool
@@ -145,6 +161,13 @@ func parseConfig(data []byte) (config, error) {
 	// recruits a dedicated reviewer when no idle peer can take it.
 	if c.InitialAgents, err = integer("initialAgents", 1, 1, c.MaxAgents); err != nil {
 		return c, err
+	}
+	if v := fields["partitionInitialAgents"]; v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			return c, fmt.Errorf("partitionInitialAgents must be a boolean")
+		}
+		c.PartitionInitialAgents = &b
 	}
 	if v, present := fields["review"]; present && v != nil {
 		if c.Review, err = parseReviewConfig(v); err != nil {

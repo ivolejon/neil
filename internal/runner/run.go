@@ -35,35 +35,37 @@ func (p *progress) log(format string, args ...any) {
 }
 
 type runRecord struct {
-	Repo              string              `json:"repo"`
-	Base              string              `json:"base"`
-	InitialAgents     int                 `json:"initialAgents"`
-	MaxAgents         int                 `json:"maxAgents"`
-	AgentLimitMode    string              `json:"agentLimitMode"`
-	PeerReview        bool                `json:"peerReview"`
-	AutoMerge         bool                `json:"autoMerge"`
-	Checks            string              `json:"checks"`
-	ClaimTTL          int                 `json:"claimTtlSeconds"`
-	Status            string              `json:"status"`
-	StartedAt         string              `json:"startedAt"`
-	Main              string              `json:"main,omitempty"`
-	OutputVersion     int                 `json:"outputVersion"`
-	ResultBranch      string              `json:"resultBranch,omitempty"`
-	PatchPath         string              `json:"patchPath,omitempty"`
-	PullRequestURL    string              `json:"pullRequestUrl,omitempty"`
-	AgentsUsed        int                 `json:"agentsUsed"`
-	Turns             int                 `json:"turns"`
-	TurnsByAgent      map[string]int      `json:"turnsByAgent"`
-	SkillAgents       int                 `json:"skillAgents,omitempty"`
-	SkillAgentsUsed   int                 `json:"skillAgentsUsed,omitempty"`
-	SkillTurns        int                 `json:"skillTurns,omitempty"`
-	SkillTurnsByAgent map[string]int      `json:"skillTurnsByAgent,omitempty"`
-	StopReason        string              `json:"stopReason,omitempty"`
-	Usage             *store.UsageSummary `json:"usage,omitempty"`
-	Phases            *phaseSummary       `json:"phases,omitempty"`
-	Budget            *budgetRunSummary   `json:"budget,omitempty"`
-	Error             string              `json:"error,omitempty"`
-	FinishedAt        string              `json:"finishedAt,omitempty"`
+	Repo                   string              `json:"repo"`
+	Base                   string              `json:"base"`
+	InitialAgents          int                 `json:"initialAgents"`
+	PartitionInitialAgents bool                `json:"partitionInitialAgents,omitempty"`
+	MaxAgents              int                 `json:"maxAgents"`
+	AgentLimitMode         string              `json:"agentLimitMode"`
+	PeerReview             bool                `json:"peerReview"`
+	AutoMerge              bool                `json:"autoMerge"`
+	Checks                 string              `json:"checks"`
+	BuildCache             bool                `json:"buildCache,omitempty"`
+	ClaimTTL               int                 `json:"claimTtlSeconds"`
+	Status                 string              `json:"status"`
+	StartedAt              string              `json:"startedAt"`
+	Main                   string              `json:"main,omitempty"`
+	OutputVersion          int                 `json:"outputVersion"`
+	ResultBranch           string              `json:"resultBranch,omitempty"`
+	PatchPath              string              `json:"patchPath,omitempty"`
+	PullRequestURL         string              `json:"pullRequestUrl,omitempty"`
+	AgentsUsed             int                 `json:"agentsUsed"`
+	Turns                  int                 `json:"turns"`
+	TurnsByAgent           map[string]int      `json:"turnsByAgent"`
+	SkillAgents            int                 `json:"skillAgents,omitempty"`
+	SkillAgentsUsed        int                 `json:"skillAgentsUsed,omitempty"`
+	SkillTurns             int                 `json:"skillTurns,omitempty"`
+	SkillTurnsByAgent      map[string]int      `json:"skillTurnsByAgent,omitempty"`
+	StopReason             string              `json:"stopReason,omitempty"`
+	Usage                  *store.UsageSummary `json:"usage,omitempty"`
+	Phases                 *phaseSummary       `json:"phases,omitempty"`
+	Budget                 *budgetRunSummary   `json:"budget,omitempty"`
+	Error                  string              `json:"error,omitempty"`
+	FinishedAt             string              `json:"finishedAt,omitempty"`
 
 	// baseBranch is the target repository's checked-out branch captured when
 	// the run starts. Pull request publication must not derive it from the
@@ -139,14 +141,16 @@ type reviewAssignment struct {
 }
 
 type agentState struct {
-	id, cwd    string
-	turns      int
-	retired    bool
-	running    bool
-	request    *store.RecruitRequest
-	review     *reviewAssignment
-	notice     *reviewAssignment
-	reviewOnly bool
+	id, cwd       string
+	turns         int
+	retired       bool
+	running       bool
+	request       *store.RecruitRequest
+	review        *reviewAssignment
+	notice        *reviewAssignment
+	reviewOnly    bool
+	partitionWait bool
+	assignedItem  *store.WorkItem
 }
 
 type roster struct {
@@ -225,7 +229,7 @@ func mainHead(ctx context.Context, team string) (string, error) {
 	return strings.TrimSpace(head), err
 }
 
-func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, queuedAt time.Time, request *store.RecruitRequest, review, notice *reviewAssignment, dir, team, bin, task string, gate *wakeGate, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
+func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, turn int, queuedAt time.Time, request *store.RecruitRequest, review, notice *reviewAssignment, assigned *store.WorkItem, partitionPeers int, dir, team, bin, task string, gate *wakeGate, turns *turnRegistry, budget *budgetPolicy) (bool, error) {
 	snapshot, err := store.SnapshotForSlot(dir, id, id, turn == 1)
 	if err != nil {
 		return false, err
@@ -240,7 +244,7 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 	} else if notice != nil {
 		reviewContext = buildReviewDiffContext(ctx, team, head, notice.Branch, notice.Head)
 	}
-	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, reviewContext, snapshot)
+	prompt := agentPrompt(task, dir, head, c, id, cwd, turn == 1, request, review, notice, reviewContext, assigned, partitionPeers, snapshot)
 	// Read live usage after preparation, before committing to launch. A peer
 	// can exhaust the budget while this turn waits for Git or reads its prompt.
 	if err := budget.checkTurnBudget(dir); err != nil {
@@ -330,7 +334,7 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 			stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
 		}
 		attemptStarted := time.Now()
-		attemptFailure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
+		attemptFailure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir, c.buildCacheDir)
 		adapterElapsed += time.Since(attemptStarted)
 		var attemptLive piUsageResult
 		if stopFollowing != nil {
@@ -591,7 +595,7 @@ func reviewDispatchKey(branch, head string) string {
 
 func (r *roster) eligibleIdleReviewer(req integration.OpenRequest) *agentState {
 	for _, agent := range r.agents {
-		if agent.retired || agent.running || agent.reviewOnly || r.pendingAutoMergeAgents[agent.id] {
+		if agent.retired || agent.running || agent.reviewOnly || agent.partitionWait || r.pendingAutoMergeAgents[agent.id] {
 			continue
 		}
 		if agent.id == req.AuthorAccount || (req.AuthorSlot != "" && agent.id == req.AuthorSlot) {
@@ -873,6 +877,16 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		turn := agent.turns + 1
 		request := agent.request
 		review := agent.review
+		assigned := agent.assignedItem
+		agent.assignedItem = nil
+		partitionPeers := 0
+		if assigned == nil && request == nil && review == nil && turn == 1 {
+			for _, peer := range r.agents {
+				if peer.partitionWait && !peer.retired {
+					partitionPeers++
+				}
+			}
+		}
 		id, cwd := agent.id, agent.cwd
 		reviewOnly := agent.reviewOnly
 		delay := time.Duration(0)
@@ -902,7 +916,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				}
 			}
 			if err == nil {
-				executed, err = executeTurn(ctx, p, c, id, cwd, turn, queuedAt, request, review, notice, dir, team, bin, task, gate, r.turns, r.budget)
+				executed, err = executeTurn(ctx, p, c, id, cwd, turn, queuedAt, request, review, notice, assigned, partitionPeers, dir, team, bin, task, gate, r.turns, r.budget)
 			}
 			outcomes <- turnOutcome{agent: agent, turn: turn, executed: executed, err: err}
 		}()
@@ -918,7 +932,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		r.pendingAutoMergeAgents[agent.id] = true
 		p.log("Auto-merging approved %s branch=%s head=%s for %s\n", req.ID, req.Branch, req.Head, agent.id)
 		go func() {
-			result, err := integration.MergeWithResultContext(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks)
+			result, err := integration.MergeWithResultWithCache(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks, c.buildCacheDir)
 			// Always deliver the outcome so a cancelled run cannot leave a
 			// pending merge blocking quiescence.
 			mergeOutcomes <- autoMergeOutcome{agent: agent, request: req, result: result, err: err}
@@ -981,6 +995,98 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		p.log(")\n")
 	}
 
+	retireWaitingPartition := func(agent *agentState, reason string) error {
+		if agent.retired || !agent.partitionWait {
+			return nil
+		}
+		if _, _, err := store.RetireIdentity(dir, agent.id, agent.id, reason); err != nil {
+			return fmt.Errorf("retire waiting starter %s: %w", agent.id, err)
+		}
+		agent.retired, agent.partitionWait = true, false
+		p.log("Retired %s (%s)\n", agent.id, reason)
+		return nil
+	}
+
+	releasePartitionedAgents := func() (bool, error) {
+		waiting := false
+		for _, agent := range r.agents {
+			if agent.partitionWait && !agent.retired {
+				waiting = true
+				break
+			}
+		}
+		if !waiting {
+			return false, nil
+		}
+		items, err := store.ReadWorkItems(dir)
+		if err != nil {
+			return false, fmt.Errorf("read work items for initial partition: %w", err)
+		}
+		byID := make(map[string]store.WorkItem, len(items))
+		hasClaimed := false
+		var candidates []store.WorkItem
+		for _, item := range items {
+			byID[item.ID] = item
+			if item.Status == store.WorkItemClaimed {
+				hasClaimed = true
+			}
+		}
+		for _, item := range items {
+			if item.Status == store.WorkItemOpen && len(store.WorkItemBlockedBy(item, byID)) == 0 {
+				candidates = append(candidates, item)
+			}
+		}
+		primaryActive := false
+		for _, agent := range r.agents {
+			if !agent.partitionWait && !agent.retired && !agent.reviewOnly {
+				primaryActive = true
+				break
+			}
+		}
+		if len(items) == 0 {
+			if primaryActive {
+				return false, nil
+			}
+			retiredAny := false
+			for _, agent := range r.agents {
+				if agent.partitionWait && !agent.retired {
+					if err := retireWaitingPartition(agent, "No partitioned work remained"); err != nil {
+						return false, err
+					}
+					retiredAny = true
+				}
+			}
+			return retiredAny, nil
+		}
+		// Wait until the primary agent has claimed its own unit before handing
+		// remaining items to waiting starters, avoiding a race over the first item.
+		if len(candidates) > 0 && !hasClaimed && primaryActive {
+			return false, nil
+		}
+		released := false
+		for _, agent := range r.agents {
+			if agent.retired || !agent.partitionWait || agent.running {
+				continue
+			}
+			if len(candidates) == 0 {
+				break
+			}
+			for i, item := range candidates {
+				claimed, err := store.ClaimWorkItem(dir, store.AgentActor(agent.id), item.ID)
+				if err != nil {
+					continue
+				}
+				candidates = append(candidates[:i], candidates[i+1:]...)
+				agent.partitionWait = false
+				agent.assignedItem = &claimed
+				p.log("Assigned work item %s to %s (%s)\n", claimed.ID, agent.id, claimed.Title)
+				released = true
+				break
+			}
+		}
+		return released, nil
+	}
+
 	for {
 		wakeAtBoundary := running == 0
 		if failureErr == nil {
@@ -993,7 +1099,15 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 				recordError(err)
 			}
 		}
-		wakeIdleNow := wakeAtBoundary
+		partitionReleased := false
+		if failureErr == nil && policyStop == nil && c.partitionInitialAgentsEnabled() {
+			var err error
+			partitionReleased, err = releasePartitionedAgents()
+			if err != nil {
+				recordError(err)
+			}
+		}
+		wakeIdleNow := wakeAtBoundary || partitionReleased
 		// Keep regular recruitment on its own poll during active turns. A
 		// completed turn can free capacity while a failed outcome is in flight.
 		if failureErr == nil && policyStop == nil && (wakeAtBoundary || recruitPoll) {
@@ -1097,7 +1211,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 					if failureErr != nil {
 						break
 					}
-					if agent.retired || agent.running || r.pendingAutoMergeAgents[agent.id] {
+					if agent.retired || agent.running || agent.partitionWait || r.pendingAutoMergeAgents[agent.id] {
 						continue
 					}
 					runnable := agent.turns == 0
@@ -1122,6 +1236,16 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 			}
 			if policyStop != nil {
 				return r.processRecruitments(ctx, p, c.MaxAgents, dir, team, policyStop)
+			}
+			for _, agent := range r.agents {
+				if agent.partitionWait && !agent.retired {
+					if err := retireWaitingPartition(agent, "No partitioned work was assigned"); err != nil {
+						failureErr = errors.Join(failureErr, err)
+					}
+				}
+			}
+			if failureErr != nil {
+				return r.processRecruitments(ctx, p, c.MaxAgents, dir, team, failureErr)
 			}
 			// Check for requests queued between the last decision pass and
 			// quiescence. Don't wait for requests or defer rejected ones.
@@ -1330,6 +1454,11 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if err != nil {
 		return err
 	}
+	cacheDir, err := resolveBuildCacheDir(repo, dir, c.BuildCacheDir)
+	if err != nil {
+		return errors.Join(err, os.Remove(dir))
+	}
+	c.buildCacheDir = cacheDir
 	output, err := c.Output.resolve(ctx, repo, dir)
 	if err != nil {
 		return errors.Join(err, os.Remove(dir))
@@ -1337,7 +1466,8 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	runFile := filepath.Join(dir, "run.json")
 	record := runRecord{
 		Repo: repo, Base: base, baseBranch: baseBranch, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents, AgentLimitMode: "concurrent",
-		PeerReview: c.PeerReview, AutoMerge: c.autoMergeEnabled(), Checks: c.Checks, ClaimTTL: c.ClaimTTL,
+		PartitionInitialAgents: c.partitionInitialAgentsEnabled() && c.InitialAgents > 1,
+		PeerReview:             c.PeerReview, AutoMerge: c.autoMergeEnabled(), Checks: c.Checks, BuildCache: c.buildCacheDir != "", ClaimTTL: c.ClaimTTL,
 		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int), OutputVersion: 1,
 	}
 	for _, entry := range c.Skills.Entries {
@@ -1368,6 +1498,9 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	}()
 	p := progress{out: out}
 	p.log("Run directory: %s\nBase commit: %s\n", dir, base)
+	if c.buildCacheDir != "" {
+		p.log("Build cache: %s\n", c.buildCacheDir)
+	}
 	paths, err := store.EnsureSharedLayout(dir)
 	if err != nil {
 		return err
@@ -1395,9 +1528,14 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	ids := newAgentAllocator()
 	team := roster{turns: newTurnRegistry(), budget: newBudgetPolicy(limits), ids: ids}
 	var runErr error
-	for range c.InitialAgents {
-		if _, runErr = team.onboard(ctx, dir, paths.TeamGit, nil); runErr != nil {
+	partitionStarters := c.partitionInitialAgentsEnabled() && c.InitialAgents > 1
+	for i := range c.InitialAgents {
+		var agent *agentState
+		if agent, runErr = team.onboard(ctx, dir, paths.TeamGit, nil); runErr != nil {
 			break
+		}
+		if partitionStarters && i > 0 {
+			agent.partitionWait = true
 		}
 	}
 	var skillCancel context.CancelFunc

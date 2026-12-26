@@ -31,14 +31,16 @@ func TestCheckCommandRunsOnceAndCachesExactTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	countPath := filepath.Join(t.TempDir(), "check-count")
-	checks := `printf x >> '` + countPath + `'; test -f file.txt`
+	cacheEnvPath := filepath.Join(t.TempDir(), "check-cache-env")
+	checks := `printf '%s' "$NEIL_BUILD_CACHE_DIR" > '` + cacheEnvPath + `'; printf x >> '` + countPath + `'; test -f file.txt`
 	if err := os.WriteFile(filepath.Join(runDir, "run.json"), []byte(`{"initialAgents":1,"maxAgents":2,"peerReview":false,"checks":`+quoteJSON(checks)+`}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.OnboardAgent(runDir, "agent-1"); err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{"NEIL_RUN": runDir, "NEIL_AGENT": "agent-1"}
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	env := map[string]string{"NEIL_RUN": runDir, "NEIL_AGENT": "agent-1", "NEIL_BUILD_CACHE_DIR": cacheDir}
 	invoke := func() (string, error) {
 		return cli.Main([]string{"check"}, func(key string) string { return env[key] }, repo)
 	}
@@ -61,6 +63,9 @@ func TestCheckCommandRunsOnceAndCachesExactTree(t *testing.T) {
 	}
 	if data, err := os.ReadFile(countPath); err != nil || string(data) != "x" {
 		t.Fatalf("check count = %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(cacheEnvPath); err != nil || string(data) != cacheDir {
+		t.Fatalf("check cache env = %q, %v; want %q", data, err, cacheDir)
 	}
 }
 
