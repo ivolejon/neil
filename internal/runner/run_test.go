@@ -388,7 +388,7 @@ esac`, map[string]any{"maxTurnsPerAgent": 1, "peerReview": false, "maxAgents": 1
 	if reply := read(t, dir, "queue-reply"); !strings.Contains(strings.ToLower(reply), "queued") || strings.Contains(strings.ToLower(reply), "accepted:") {
 		t.Errorf("ambiguous queue reply: %s", reply)
 	}
-	contains(t, read(t, dir, "recruit-prompt"), "Add a small file through the team and merge it.", "Delegated task from agent-1", "Test the greeting behavior", "Shared context board (recent)", "Use greeting.txt as the baseline", "agent-1 is retiring.")
+	contains(t, read(t, dir, "recruit-prompt"), "Add a small file through the team and merge it.", "Delegated task from agent-1", "Test the greeting behavior", "Shared context board (recent)", "Use greeting.txt as the baseline", "agent-1 is retiring.", "If the task names a structured work-item ID, claim that item with 'neil work claim <id>'", "do not repartition the overall task")
 	contains(t, read(t, dir, "shared/board.jsonl"), "Tested the greeting behavior")
 	assertRetirements(t, dir, map[string]string{"agent-1": "handover on the board", "agent-2": "done"})
 	if m := readMetrics(t, dir); m.InitialAgents != 1 || m.AgentsUsed != 2 || m.Turns != 2 ||
@@ -908,6 +908,23 @@ command -v neil
 	}
 }
 
+func checkEarlySplitPrompt(t *testing.T, prompt string) {
+	t.Helper()
+	contains(t, prompt,
+		"For a small or single-unit task, do it directly and skip inventory",
+		"If you own a repository-wide migration, rewrite, or other multi-module task",
+		"Before broad implementation, publish a short 'neil board write INVENTORY",
+		"any concrete reason not to recruit now",
+		"Use waiting starters first",
+		"another unowned, unblocked unit can start, use available capacity now",
+		"with its work-item ID, files, expected result and check",
+		"revisit recruitment as soon as the dependency clears",
+	)
+	if strings.Contains(strings.ToLower(prompt), "keep it solo") {
+		t.Error("the prompt should not default to solo work when parallelism is unclear")
+	}
+}
+
 func TestCompactReviewAuthorPromptKeepsSafetyRules(t *testing.T) {
 	f := setup(t)
 	f.write(f.task, "Update greeting.txt safely and merge after review.\n", 0600)
@@ -915,6 +932,7 @@ func TestCompactReviewAuthorPromptKeepsSafetyRules(t *testing.T) {
 		"peerReview": true, "initialAgents": 1, "maxAgents": 2, "output": legacyPatchOnly,
 	})
 	prompt := read(t, dir, "turns/agent-1/t1/prompt.md")
+	checkEarlySplitPrompt(t, prompt)
 	contains(t, prompt,
 		"Peer approval is required in this run",
 		"may not merge your own branch until another agent approves its exact current head",
@@ -944,6 +962,7 @@ func TestDefaultPromptEncouragesProactiveSelfScaling(t *testing.T) {
 	if strings.Contains(prompt, "Team roster (active peers)") {
 		t.Error("single-agent prompt should not include an empty team roster")
 	}
+	checkEarlySplitPrompt(t, prompt)
 	contains(t, prompt,
 		"Peer review is off in this run. Do not request review; verify your own work and merge directly.",
 		"Do not write a plan or progress message before your first tool call",

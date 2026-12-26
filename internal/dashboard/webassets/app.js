@@ -20,7 +20,7 @@ const eventKinds = (current = run) => {
     ...(events.some(event => event.kind === 'action') ? [actionKind] : []),
   ];
 };
-const palette = ['#7bdcc9', '#b9afff', '#91baff', '#f9bb80', '#eba8d0', '#bedb8b'];
+const palette = ['#75d58d', '#b9afff', '#91baff', '#f9bb80', '#eba8d0', '#bedb8b'];
 const stamp = Date.parse;
 const iso = ms => new Date(ms).toISOString();
 const clock = ms => `${iso(ms).slice(11, 23)} UTC`;
@@ -1420,11 +1420,115 @@ function codeBranchList(branches) {
   return list;
 }
 
+function liveEditTree(edits) {
+  const root = { folders: new Map(), files: [] };
+  for (const edit of edits) {
+    const parts = edit.path.split('/');
+    const name = parts.pop();
+    let folder = root;
+    for (const part of parts) {
+      if (!folder.folders.has(part)) folder.folders.set(part, { folders: new Map(), files: [] });
+      folder = folder.folders.get(part);
+    }
+    folder.files.push({ name, edit });
+  }
+  return root;
+}
+
+const codePanelState = new WeakMap();
+
+function codeDisclosure(state, previous, key, className, summary, initiallyOpen = false) {
+  const details = node('details', className);
+  details.append(summary);
+  const before = previous?.disclosures.get(key);
+  details.open = before ? before.open : initiallyOpen;
+  if (before && before.firstElementChild === document.activeElement) state.focus = summary;
+  state.disclosures.set(key, details);
+  return details;
+}
+
+function renderLiveEditTree(tree, state, previous, pulse, prefix = '') {
+  const list = node('ul', 'live-file-tree');
+  for (const [part, child] of [...tree.folders].sort(([a], [b]) => a.localeCompare(b))) {
+    let folder = child;
+    let label = part;
+    while (!folder.files.length && folder.folders.size === 1) {
+      const [[next, subfolder]] = folder.folders;
+      label += `/${next}`;
+      folder = subfolder;
+    }
+    const path = `${prefix}${label}/`;
+    const item = node('li');
+    const summary = node('summary', 'live-folder mono', `${label}/`);
+    const details = codeDisclosure(state, previous, `dir:${path}`, 'live-folder-disclosure', summary, true);
+    details.append(renderLiveEditTree(folder, state, previous, pulse, path));
+    item.append(details);
+    list.append(item);
+  }
+  for (const { name, edit } of [...tree.files].sort((a, b) => a.name.localeCompare(b.name))) {
+    const item = node('li');
+    const before = previous?.edits.get(edit.path);
+    if (pulse && (!before || codeTime(edit.updatedAt) > codeTime(before.updatedAt) ||
+      edit.diff !== before.diff || edit.status !== before.status || edit.binary !== before.binary ||
+      edit.additions !== before.additions || edit.deletions !== before.deletions)) {
+      item.className = 'live-file-changed';
+    }
+    const summary = node('summary', 'live-file-row');
+    const line = node('span', 'live-file-label');
+    const status = node('span', 'live-file-status code-file-status mono', edit.status || '·');
+    status.dataset.status = edit.status || '';
+    status.title = codeStatusLabel(edit.status);
+    status.setAttribute('aria-label', status.title);
+    const filename = node('span', 'code-path mono', name);
+    filename.title = edit.path;
+    line.append(status, filename);
+    summary.append(line);
+    const details = codeDisclosure(state, previous, `file:${edit.path}`, 'live-file', summary);
+    const info = node('div', 'live-file-info muted mono');
+    const counts = [];
+    if (Number.isFinite(edit.additions)) counts.push(`+${edit.additions}`);
+    if (Number.isFinite(edit.deletions)) counts.push(`-${edit.deletions}`);
+    if (counts.length) info.append(node('span', '', counts.join(' ')));
+    const updated = codeTime(edit.updatedAt);
+    if (Number.isFinite(updated)) {
+      const time = node('time', '', clock(updated));
+      time.dateTime = iso(updated);
+      info.append(time);
+    }
+    details.append(info);
+    if (edit.diff) {
+      const loadDiff = () => {
+        if (!details.open) return;
+        details.append(codeDiffPre(edit.diff));
+        details.removeEventListener('toggle', loadDiff);
+      };
+      details.addEventListener('toggle', loadDiff);
+      if (details.open) loadDiff();
+    } else {
+      details.append(node('p', 'empty', edit.binary ? 'Binary file' : 'Diff not available'));
+    }
+    item.append(details);
+    list.append(item);
+  }
+  return list;
+}
+
 function renderCode(code, position, finished) {
   const panel = $('code-panel');
   if (!panel) return;
   const scroll = panel.scrollTop || 0;
   const view = codeAt(code, position, finished);
+  const previous = codePanelState.get(panel);
+  const signature = JSON.stringify(view);
+  const pulse = follow && previous?.follow && previous.available && position >= previous.position;
+  if (previous?.signature === signature) {
+    previous.follow = follow;
+    previous.position = position;
+    return;
+  }
+  const edits = (view?.liveEdits || []).filter(edit => typeof edit.path === 'string' && edit.path);
+  const state = { signature, position, follow, available: view?.available, edits: new Map(edits.map(edit => [edit.path, edit])), disclosures: new Map() };
+  codePanelState.set(panel, state);
   if (!view) {
     panel.replaceChildren(node('p', 'muted hint', 'Code and Git details are hidden. Restart without --no-show-code to inspect committed files, branches and live code changes in real time.'));
     panel.scrollTop = scroll;
@@ -1435,6 +1539,18 @@ function renderCode(code, position, finished) {
     panel.scrollTop = scroll;
     return;
   }
+  const liveSection = node('div', 'live-edits-section');
+  const heading = node('div', 'live-edits-heading');
+  heading.append(node('h3', '', 'Live changes'), node('span', 'chip', edits.length));
+  if (view.liveTruncated) {
+    const partial = node('span', 'chip muted', 'Partial');
+    partial.title = 'Some files or diffs were omitted';
+    heading.append(partial);
+  }
+  liveSection.append(heading);
+  if (edits.length) liveSection.append(renderLiveEditTree(liveEditTree(edits), state, previous, pulse));
+  else liveSection.append(node('p', 'empty', 'No live changes at this point.'));
+
   const children = [];
   const summary = node('div', 'code-summary');
   const addSummary = (label, value, title) => {
@@ -1449,37 +1565,6 @@ function renderCode(code, position, finished) {
   addSummary('Head', view.head ? codeShortSha(view.head) : 'unknown', view.head);
   if (view.truncated) summary.append(node('span', 'chip', 'Truncated response'));
   children.push(summary);
-  const liveSection = node('div', 'code-section live-edits-section');
-  liveSection.append(node('h3', '', 'Live file changes'));
-  if (view.liveTruncated) liveSection.append(node('p', 'muted hint', 'Live edit list or diffs are truncated.'));
-  if (view.liveEdits.length) {
-    const liveList = node('ul', 'live-edit-list');
-    for (const edit of view.liveEdits) {
-      const item = node('li', 'live-edit');
-      const editHead = node('div', 'live-edit-head');
-      const badge = node('span', 'chip code-file-status', codeStatusLabel(edit.status));
-      badge.dataset.status = edit.status || '';
-      editHead.append(badge, node('span', 'code-path mono', typeof edit.path === 'string' ? edit.path : ''));
-      const counts = [];
-      if (Number.isFinite(edit.additions)) counts.push(`+${edit.additions}`);
-      if (Number.isFinite(edit.deletions)) counts.push(`-${edit.deletions}`);
-      if (edit.binary) counts.push('binary');
-      if (counts.length) editHead.append(node('span', 'code-counts muted mono', counts.join(' ')));
-      const editTime = codeTime(edit.updatedAt);
-      if (Number.isFinite(editTime)) {
-        const stampEl = node('time', 'mono muted', clock(editTime));
-        stampEl.dateTime = iso(editTime);
-        editHead.append(stampEl);
-      }
-      item.append(editHead);
-      if (edit.diff) item.append(codeDiffPre(edit.diff));
-      liveList.append(item);
-    }
-    liveSection.append(liveList);
-  } else {
-    liveSection.append(node('p', 'empty', 'No uncommitted working-tree file changes at this point.'));
-  }
-  children.push(liveSection);
   if (view.branches.length) {
     const section = node('div', 'code-section');
     section.append(node('h3', '', 'Branches'), codeBranchList(view.branches));
@@ -1516,7 +1601,11 @@ function renderCode(code, position, finished) {
     else diffSection.append(node('p', 'empty', 'No committed diff recorded.'));
     children.push(diffSection);
   }
-  panel.replaceChildren(...children);
+  const gitSummary = node('summary', 'git-disclosure-label', 'Git details');
+  const git = codeDisclosure(state, previous, 'git', 'git-disclosure', gitSummary);
+  git.append(...children);
+  panel.replaceChildren(liveSection, git);
+  state.focus?.focus({ preventScroll: true });
   panel.scrollTop = scroll;
 }
 

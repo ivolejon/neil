@@ -189,10 +189,25 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .merge-tab-panel > .event-list { flex: 1 1 0; min-height: 0; max-height: none; margin-top: 0; }
 .code-tab-panel { display: block; }
 .merge-tab-panel[hidden], .code-tab-panel[hidden] { display: none; }
-.live-edit-list { list-style: none; padding: 0; margin: .35rem 0 0; display: grid; gap: .4rem; }
-.live-edit { background: var(--inset); border: 1px solid var(--edge); border-left: 3px solid var(--amber); border-radius: .45rem; padding: .45rem .58rem; min-width: 0; }
-.live-edit-head { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .55rem; overflow-wrap: anywhere; }
-.live-edit .code-diff { max-height: 18rem; font-size: .68rem; }
+.live-edits-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: .45rem; }
+.live-file-tree { list-style: none; padding: 0; margin: 0; min-width: 0; }
+.live-edits-section > .live-file-tree { padding: .3rem; background: var(--inset); border: 1px solid var(--edge); border-radius: .45rem; }
+.live-folder-disclosure > .live-file-tree { margin-inline-start: .65rem; padding-inline-start: .45rem; border-inline-start: 1px solid var(--edge); }
+.live-file-tree summary, .git-disclosure-label { padding: .2rem .35rem; border-radius: .3rem; cursor: pointer; overflow-wrap: anywhere; font-size: .8rem; }
+.live-file-tree summary::marker, .git-disclosure-label::marker { color: var(--muted); }
+.live-file-tree summary:hover, .git-disclosure-label:hover { background: var(--panel); }
+.live-folder { color: var(--muted); }
+.live-file-label { display: inline-flex; gap: .45rem; max-width: 90%; vertical-align: middle; }
+.live-file-status { flex: none; width: 1.05rem; text-align: center; font-weight: 650; color: var(--muted); }
+.live-file-info { display: flex; flex-wrap: wrap; gap: .25rem .65rem; margin: .2rem .35rem 0; font-size: .72rem; }
+.live-file .code-diff { max-height: 18rem; margin: .3rem .35rem .45rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .live-file-changed > .live-file > summary,
+  .live-folder-disclosure:not([open]):has(.live-file-changed) > summary { animation: live-file-pulse .9s ease-out; }
+}
+@keyframes live-file-pulse { from { background: color-mix(in srgb, var(--accent) 25%, var(--inset)); } }
+.git-disclosure { margin-top: .65rem; border-top: 1px solid var(--edge); padding-top: .4rem; }
+.git-disclosure-label { color: var(--muted); }
 .code-branch-diff { margin-top: .4rem; }
 .code-branch-diff summary { cursor: pointer; color: var(--accent); font-size: .76rem; }
 .code-branch-diff .code-diff { max-height: 18rem; font-size: .68rem; }

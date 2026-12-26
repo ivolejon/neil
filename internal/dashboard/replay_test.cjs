@@ -31,6 +31,11 @@ const identity = (slot, account, created, retired) => ({
 });
 const turn = (slot, account, started) => ({ slot, account, startedAt: time(started), durationMs: 1 });
 
+test('agent palette excludes the reserved UI accent', () => {
+  const colors = vm.runInContext('palette', context);
+  assert.ok(colors.every(color => color.toLowerCase() !== '#7bdcc9'));
+});
+
 test('team counts include idle agents, honor retirement, and can exceed the cap in total', () => {
   const counts = replay([
     identity('agent-1', 'agent-1', 0),
@@ -590,7 +595,7 @@ function createRenderContext() {
   const makeElement = tag => ({
     tagName: String(tag).toUpperCase(), className: '', id: '', hidden: false,
     dataset: {}, style: { setProperty: noop }, children: [], textContent: '',
-    attributes: new Map(),
+    attributes: new Map(), listeners: new Map(),
     append(...children) {
       for (const child of children) {
         this.children.push(child);
@@ -600,7 +605,9 @@ function createRenderContext() {
     replaceChildren(...children) { this.children = []; this.append(...children); },
     setAttribute(name, value) { this.attributes.set(name, String(value)); },
     removeAttribute(name) { this.attributes.delete(name); },
-    addEventListener: noop, toggleAttribute: noop, contains: () => false,
+    addEventListener(name, callback) { this.listeners.set(name, callback); },
+    removeEventListener(name) { this.listeners.delete(name); },
+    toggleAttribute: noop, contains: () => false,
   });
   const byId = new Map();
   const document = {
@@ -643,6 +650,46 @@ test('Recorded event types use pills and event text renders literally as code', 
     assert.equal(code.tagName, 'CODE');
     assert.equal(code.textContent, event.text);
   }
+});
+
+test('live tree groups paths, opens diffs on demand, and only pulses changes while following', () => {
+  const { document, renderContext } = createRenderContext();
+  const renderCode = vm.runInContext('renderCode', renderContext);
+  const panel = document.getElementById('code-panel');
+  const state = vm.runInContext('panel => codePanelState.get(panel)', renderContext);
+  const file = (path, ms, diff) => ({ path, updatedAt: time(ms), status: 'M', diff });
+  const a = file('src/lib/a.rs', 5, '+fn first() {}');
+  const b = file('src/lib/b.rs', 5, '+fn second() {}');
+  const snapshot = edits => ({ available: true, liveEdits: edits });
+  const render = (edits, ms) => renderCode(snapshot(edits), Date.parse(time(ms)), NaN);
+  const get = key => state(panel).disclosures.get(key);
+  render([a, b], 10);
+  const aDetails = get(`file:${a.path}`);
+  assert.equal(get('dir:src/lib/').children[0].textContent, 'src/lib/');
+  assert.equal(aDetails.open, false);
+  assert.equal(aDetails.parentNode.className, '');
+  aDetails.open = true;
+  aDetails.listeners.get('toggle')();
+  assert.equal(aDetails.children.at(-1).tagName, 'PRE');
+  assert.equal(aDetails.children.at(-1).children[0].textContent, a.diff);
+  render([a, b], 11);
+  assert.equal(get(`file:${a.path}`), aDetails);
+
+  const changed = file(a.path, 12, '+fn changed() {}');
+  get('dir:src/lib/').open = false;
+  render([changed, b], 12);
+  assert.equal(get('dir:src/lib/').open, false);
+  assert.equal(get(`file:${a.path}`).open, true);
+  assert.equal(get(`file:${a.path}`).parentNode.className, 'live-file-changed');
+  assert.equal(get(`file:${b.path}`).parentNode.className, '');
+  assert.equal(get(`file:${a.path}`).children.at(-1).children[0].textContent, changed.diff);
+
+  vm.runInContext('follow = false', renderContext);
+  render([changed, b], 6);
+  assert.equal(get(`file:${a.path}`), undefined);
+  vm.runInContext('follow = true', renderContext);
+  render([changed, b], 12);
+  assert.equal(get(`file:${a.path}`).parentNode.className, '');
 });
 
 test('renderCode hides the panel with flag off and renders safe DOM-only code details', () => {
@@ -693,12 +740,14 @@ test('renderCode hides the panel with flag off and renders safe DOM-only code de
   };
   renderCode(code, Date.parse(time(5)), Date.parse(time(10)));
   const liveText = textOf(panel);
-  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Live file changes', 'live.go']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
+  for (const expected of ['DIFF_SECRET', 'COMMIT_SECRET', 'Live changes', 'live.go']) assert.ok(liveText.includes(expected), `live code panel missing ${expected}`);
+  assert.ok(!liveText.includes('OLD_LIVE')); // Live diffs are lazy and closed by default.
+  assert.equal(panel.children[1].open, false); // Git details start collapsed.
 
   renderCode(code, Date.parse(time(10)), Date.parse(time(10)));
   const fullText = textOf(panel);
   for (const expected of ['feat/demo', 'bbbbbbbbbbbb', 'hhhhhhhhhhhh', 'Team branch', 'Merged', 'Committed changes on team branch',
-    'COMMIT_SECRET', 'agent-1', 'one.txt', 'Modified', '+1 -1', 'DIFF_SECRET', 'Truncated response', 'Live file changes', 'live.go']) {
+    'COMMIT_SECRET', 'agent-1', 'one.txt', 'Modified', '+1 -1', 'DIFF_SECRET', 'Truncated response', 'Live changes', 'live.go']) {
     assert.ok(fullText.includes(expected), `rendered code panel missing ${expected}`);
   }
   const pre = findTag(panel, 'PRE');
