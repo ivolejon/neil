@@ -1047,6 +1047,30 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
+func TestFirstTurnPreloadsTaskNamedFiles(t *testing.T) {
+	f := setup(t)
+	f.write(f.task, "Change greeting.txt and internal/missing.txt; ignore ../outside.txt and /etc/passwd.\n", 0600)
+	dir, output, err := f.run(`neil retire --reason "prompt inspected"`, map[string]any{
+		"peerReview": false, "initialAgents": 1, "maxAgents": 1, "output": legacyPatchOnly,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
+	prompt := read(t, dir, "turns/agent-1/t1/prompt.md")
+	contains(t, prompt, "## Preloaded files from team main", "### greeting.txt", "hello",
+		"without spending shell rounds re-reading unchanged files")
+	if strings.Contains(prompt, "uncommitted source edit") {
+		t.Error("preloaded uncommitted source instead of committed team main content")
+	}
+	if strings.Contains(prompt, "root:") {
+		t.Error("preloaded a path outside the repository")
+	}
+	if strings.Contains(prompt, "### internal/missing.txt") {
+		t.Error("missing file appeared in preloaded section")
+	}
+	f.sourceUntouched()
+}
+
 func TestPartitionedInitialAgentsRetireUnneededStarter(t *testing.T) {
 	f := setup(t)
 	dir, output, err := f.run(`
