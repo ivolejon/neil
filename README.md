@@ -115,6 +115,7 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). A minimal config look
 | `wakeStaggerSeconds` | Delay between agent starts within a round (default `0`). |
 | `claimTtlSeconds` | How long a board claim remains active (default 3600 s). |
 | `buildCacheDir` | Optional trusted directory for cross-run build caches, absolute or `~/...`. Must resolve outside the target repository and run directory, must not be group/world writable, and is scoped by canonical repository identity in a private `0700` subdirectory. Exposed to adapters and checks as `NEIL_BUILD_CACHE_DIR`. Disabled by default. |
+| `sandbox` | Optional opt-in Docker isolation for agent turns and checks: `{ "mode": "docker", "image": "...", "network": "none\|bridge\|allowlist", ... }`. Off by default; verified on Linux only. See the [advanced reference](docs/advanced.md#sandboxed-agent-containers). |
 | `review` | Optional `{ "wakeIdle": bool, "autoReviewer": bool, "autoMerge": bool }`. `wakeIdle` defaults to `true`; `autoReviewer` defaults to `peerReview`; `autoMerge` defaults to `true`. |
 | `output` | Optional `{ "branch": "...", "patch": "...", "pullRequest": "draft\|ready\|false" }`. Defaults: local `chore/{runId}` branch, no patch, draft PR when `origin` and `gh` are available. |
 | `skills`, `hooks`, `budget`, `wake`, `skillAgents` | Optional runtime features: liveness skills, hooks, specialist testers, usage limits, wake ramp/backoff and event-driven automation. See the [advanced reference](docs/advanced.md). |

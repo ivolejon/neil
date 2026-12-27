@@ -1,0 +1,66 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// DoctorCheck is one sandbox prerequisite result for `neil doctor`.
+type DoctorCheck struct {
+	Level  string
+	Name   string
+	Detail string
+}
+
+// Doctor inspects Docker and the configured sandbox image without starting a
+// run. It never fails the doctor command; missing prerequisites are reported.
+func Doctor(ctx context.Context, cfg Config, version string) []DoctorCheck {
+	if !cfg.Enabled() {
+		return nil
+	}
+	var checks []DoctorCheck
+	add := func(level, name, detail string) {
+		checks = append(checks, DoctorCheck{Level: level, Name: name, Detail: detail})
+	}
+	if !boundaryPlatform() {
+		add("warn", "sandbox platform", "verified on Linux only; current host is "+runtime.GOOS)
+	}
+	bin, err := exec.LookPath("docker")
+	if err != nil {
+		add("fail", "sandbox docker", "docker CLI not found on PATH")
+		return checks
+	}
+	add("ok", "sandbox docker", bin)
+	r := &Runtime{cfg: cfg, dockerBin: bin, version: version}
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	serverVersion, err := r.docker(probeCtx, "version", "--format", "{{.Server.Version}}")
+	if err != nil {
+		add("fail", "sandbox daemon", strings.TrimSpace(serverVersion+err.Error()))
+		return checks
+	}
+	add("ok", "sandbox daemon", strings.TrimSpace(serverVersion))
+	if security, err := r.docker(probeCtx, "info", "--format", "{{json .SecurityOptions}}"); err == nil {
+		if strings.Contains(strings.ToLower(security), "rootless") {
+			add("ok", "sandbox daemon mode", "rootless")
+		} else {
+			add("info", "sandbox daemon mode", "rootful (the Docker socket is root-equivalent; Neil never mounts it)")
+		}
+	}
+	if info, err := r.docker(probeCtx, "image", "inspect", "--format", "{{.Os}}|{{.Architecture}}", cfg.Image); err != nil {
+		add("fail", "sandbox image", fmt.Sprintf("%s not available locally; pull it first", cfg.Image))
+		return checks
+	} else {
+		add("ok", "sandbox image", fmt.Sprintf("%s (%s)", cfg.Image, strings.TrimSpace(info)))
+	}
+	if err := r.probeImage(ctx); err != nil {
+		add("fail", "sandbox image probe", err.Error())
+	} else {
+		add("ok", "sandbox image probe", "git and matching neil found")
+	}
+	return checks
+}

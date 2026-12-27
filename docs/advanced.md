@@ -47,6 +47,46 @@ Adapters, `neil check`, merge checks and auto-merge checks receive `NEIL_BUILD_C
 
 `review.autoMerge` defaults to `true`. When an idle author's review request has a valid exact-head approval, the runner merges it through the same approval and configured-check gate, writes `PATCH_SUMMARY` from the real merged files and check evidence, completes the author's claimed work items, and retires the author when no other open claim, unmerged request or claimed item remains. The author is woken only when the merge fails or other work remains. On a failed auto-merge, the author receives a direct failure reason. If auto-merge is disabled or a branch is approved without runner auto-merge, `neil finish <branch> --idea "..."` performs the same gate and finish steps manually; `neil merge <branch>` remains available for explicit merges.
 
+## Sandboxed agent containers
+
+`sandbox` is opt-in and disabled by default (`"mode": "off"`). With `"mode": "docker"`, agent adapter turns and configured checks run in a container instead of directly on the host. Without Docker configured, Neil behaves exactly as before and has no Docker dependency.
+
+```json
+{
+  "sandbox": {
+    "mode": "docker",
+    "image": "ghcr.io/me/neil-dev@sha256:...",
+    "network": "none",
+    "cpus": 2,
+    "memoryMb": 4096,
+    "pidsLimit": 512,
+    "env": ["ANTHROPIC_API_KEY"],
+    "readOnlyMounts": [
+      { "host": "~/.pi/agent", "container": "/tmp/.pi/agent" }
+    ]
+  }
+}
+```
+
+- **Platform.** Container sandboxing is verified on Linux only. On macOS and other hosts `sandbox.mode: "docker"` fails at run start with a clear error until that platform has been tested. `run.json` records the resolved sandbox (mode, image, network, limits) plus `boundaryVerified` and `networkVerified` flags so a run can be audited afterwards. Only Linux with `network: "none"` or `"allowlist"` is recorded as verified; `"bridge"` is process/filesystem isolation without an egress boundary.
+- **Image.** Neil never pulls images. The image must already exist locally as `linux/<host-arch>` and provide `/bin/sh`, `git`, and a `neil` binary matching the runner's version (`neil --version` is compared before any agent starts). Build it from a release binary, for example:
+
+  ```dockerfile
+  FROM alpine:3.20
+  RUN apk add --no-cache git ca-certificates
+  COPY neil /usr/local/bin/neil
+  COPY pi /usr/local/bin/pi
+  ```
+- **Mounts and paths.** The run directory is bind-mounted read-write at the same absolute path inside the container, so checkouts, `shared/team.git`, logs, usage files and `neil` agent commands work unchanged. `readOnlyMounts` adds explicit read-only host paths for agent CLI config or credentials; the Docker socket and parents of the run directory or target repository are rejected. Agent containers never see the target repository or your home directory unless listed.
+- **Environment.** The container receives only `HOME=/tmp`, `LANG`, `LC_ALL`, `TERM`, `TZ`, `NEIL_*` and the variables explicitly listed in `sandbox.env`. Host PATH and the rest of the host environment are not inherited. An unset `sandbox.env` variable fails the run before any agent starts. `HOME` is a writable tmpfs, so mount agent config under `/tmp` (for example `/tmp/.pi/agent`).
+- **Hardening.** Containers run with `--read-only`, a tmpfs `/tmp`, `--cap-drop ALL`, `--security-opt no-new-privileges`, the host uid/gid, and the configured CPU, memory and PID limits. Timeouts and cancellations remove the container explicitly; stale containers from crashed runs are cleaned up on the next sandboxed run. Docker never falls back to local execution: a missing daemon, image, architecture or `neil` version fails the run.
+- **Checks.** Both runner-side checks (auto-merge, `neil finish`, `neil merge`) and the agent's `neil check` run in the same image. Inside the container (`NEIL_SANDBOX_INNER=1`) the CLI runs checks natively. `buildCacheDir` is mounted read-write at the same path and `NEIL_BUILD_CACHE_DIR` keeps working.
+- **Network.** `network` is required: `"none"` blocks all egress, `"bridge"` allows unrestricted Docker bridge traffic, and `"allowlist"` routes agents and checks through a per-run proxy sidecar on an internal Docker network. The proxy allows only the host names in `sandbox.allowHosts` (a name also covers its subdomains), checks TLS SNI on port 443, and appends blocked attempts to `shared/sandbox-network.jsonl` (capped at 1 MiB); `run.json` reports the blocked count. Include your model API host in `allowHosts` or model calls will be blocked. The allowlist proxy is the only mode with an egress boundary; `bridge` is not one.
+- **Limits of the boundary.** Containers share the kernel with the host; this is filesystem, environment and network isolation, not protection against a container escape. Rootless Docker is recommended because the Docker socket on the host is root-equivalent and is never mounted into agent containers. An agent can still write board entries, messages, reviews and commits that Neil trusts, and hooks and external skills still run on the host.
+- **Doctor.** `neil doctor` reports Docker CLI, daemon version, rootless or rootful mode, image architecture and the image probe (git and matching `neil`) when the project config enables the sandbox.
+
+Docker integration tests are opt-in with `NEIL_DOCKER_TEST=1`; unit tests use a fake Docker CLI so the normal `go test ./...` suite runs without Docker.
+
 ## Runtime scheduling, hooks and skills
 
 ### Wake ramp and backoff

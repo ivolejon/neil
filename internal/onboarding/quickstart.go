@@ -12,7 +12,7 @@ import (
 )
 
 // Quickstart guides a user through choosing a repository, prompt, and checks command.
-func Quickstart(ctx context.Context, args []string, in io.Reader, out io.Writer, executable, cwd string, getenv func(string) string) error {
+func Quickstart(ctx context.Context, args []string, in io.Reader, out io.Writer, executable, cwd, version string, getenv func(string) string) error {
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprintln(out, "Usage: neil quickstart [repo]")
 		return nil
@@ -80,5 +80,5 @@ func Quickstart(ctx context.Context, args []string, in io.Reader, out io.Writer,
 	} else {
 		fmt.Fprintf(out, "\nStarting Neil with checks: %s\n", checks)
 	}
-	return runPrepared(ctx, repo, prompt, "", "", &checks, out, executable, cwd, getenv)
+	return runPrepared(ctx, repo, prompt, "", "", &checks, out, executable, cwd, version, getenv)
 }

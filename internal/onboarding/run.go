@@ -93,7 +93,7 @@ func writeGeneratedConfig(dir, checks string) (string, error) {
 	return path, nil
 }
 
-func runPrepared(ctx context.Context, repo, prompt, taskFile, configPath string, checkOverride *string, out io.Writer, executable, cwd string, getenv func(string) string) error {
+func runPrepared(ctx context.Context, repo, prompt, taskFile, configPath string, checkOverride *string, out io.Writer, executable, cwd, version string, getenv func(string) string) error {
 	dir, err := os.MkdirTemp("", "neil-task-")
 	if err != nil {
 		return err
@@ -139,11 +139,11 @@ func runPrepared(ctx context.Context, repo, prompt, taskFile, configPath string,
 		return fmt.Errorf("read config file: %w", err)
 	}
 	output := &runOutput{out: out, executable: executable}
-	return runner.Run(ctx, []string{repo, taskFile, configPath}, output, executable)
+	return runner.Run(ctx, []string{repo, taskFile, configPath}, output, executable, version)
 }
 
 // RunPrompt implements the natural-language CLI entry point.
-func RunPrompt(ctx context.Context, args []string, out io.Writer, executable, cwd string, getenv func(string) string) error {
+func RunPrompt(ctx context.Context, args []string, out io.Writer, executable, cwd, version string, getenv func(string) string) error {
 	opts, err := parsePromptArgs(args, cwd)
 	if err != nil {
 		return err
@@ -168,5 +168,5 @@ func RunPrompt(ctx context.Context, args []string, out io.Writer, executable, cw
 			return errors.New("--check cannot be combined with --config; edit the config file instead")
 		}
 	}
-	return runPrepared(ctx, opts.repo, opts.prompt, taskFile, configPath, opts.checkOverride, out, executable, cwd, getenv)
+	return runPrepared(ctx, opts.repo, opts.prompt, taskFile, configPath, opts.checkOverride, out, executable, cwd, version, getenv)
 }

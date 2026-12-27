@@ -129,7 +129,7 @@ func (f fixture) runContext(ctx context.Context, script string, overrides map[st
 		f.t.Fatal(err)
 	}
 	var out bytes.Buffer
-	err = runner.Run(ctx, []string{f.repo, f.task, configPath}, io.MultiWriter(&out, progress), exe)
+	err = runner.Run(ctx, []string{f.repo, f.task, configPath}, io.MultiWriter(&out, progress), exe, "test")
 	output = out.String()
 	if line, _, _ := strings.Cut(output, "\n"); strings.HasPrefix(line, "Run directory: ") {
 		dir = strings.TrimPrefix(line, "Run directory: ")

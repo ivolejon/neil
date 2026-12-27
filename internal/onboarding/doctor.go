@@ -2,6 +2,7 @@ package onboarding
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/ivolejon/neil/internal/gitutil"
 	"github.com/ivolejon/neil/internal/harness"
+	"github.com/ivolejon/neil/internal/sandbox"
 )
 
 func statusLine(out io.Writer, level, name, detail string) {
@@ -18,7 +20,7 @@ func statusLine(out io.Writer, level, name, detail string) {
 }
 
 // Doctor reports the local prerequisites and useful project context.
-func Doctor(args []string, getenv func(string) string, out io.Writer, cwd string) error {
+func Doctor(args []string, getenv func(string) string, out io.Writer, cwd, version string) error {
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprintln(out, "Usage: neil doctor")
 		return nil
@@ -81,11 +83,13 @@ func Doctor(args []string, getenv func(string) string, out io.Writer, cwd string
 	} else {
 		statusLine(out, "warn", "detected checks", "none detected; set checks in the Neil config")
 	}
-	if config := findConfig(repo, getenv, cwd); config != "" {
-		if _, err := os.Stat(config); err == nil {
-			statusLine(out, "ok", "config", config)
+	configPath := findConfig(repo, getenv, cwd)
+	if configPath != "" {
+		if data, err := os.ReadFile(configPath); err == nil {
+			statusLine(out, "ok", "config", configPath)
+			doctorSandbox(ctx, out, data, version)
 		} else {
-			statusLine(out, "warn", "config", config+" (not found)")
+			statusLine(out, "warn", "config", configPath+" (not found)")
 		}
 	} else {
 		statusLine(out, "warn", "config", "none found; a temporary default config will be used")
@@ -101,6 +105,35 @@ func Doctor(args []string, getenv func(string) string, out io.Writer, cwd string
 	}
 	fmt.Fprintln(out, "Run 'neil install' to install harness integrations.")
 	return nil
+}
+
+// doctorSandbox reports Docker and image readiness when the project config
+// enables sandbox.mode "docker". Configs without a sandbox section keep the
+// historical doctor output unchanged.
+func doctorSandbox(ctx context.Context, out io.Writer, data []byte, version string) {
+	var raw struct {
+		Sandbox json.RawMessage `json:"sandbox"`
+	}
+	if json.Unmarshal(data, &raw) != nil || len(raw.Sandbox) == 0 || string(raw.Sandbox) == "null" {
+		return
+	}
+	var value any
+	if json.Unmarshal(raw.Sandbox, &value) != nil {
+		statusLine(out, "fail", "sandbox config", "sandbox must be a JSON object")
+		return
+	}
+	cfg, err := sandbox.Parse(value)
+	if err != nil {
+		statusLine(out, "fail", "sandbox config", err.Error())
+		return
+	}
+	if !cfg.Enabled() {
+		return
+	}
+	statusLine(out, "ok", "sandbox config", fmt.Sprintf("mode=docker image=%s network=%s", cfg.Image, cfg.Network))
+	for _, check := range sandbox.Doctor(ctx, cfg, version) {
+		statusLine(out, check.Level, check.Name, check.Detail)
+	}
 }
 
 func absPath(cwd, value string) string {
