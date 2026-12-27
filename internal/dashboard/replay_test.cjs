@@ -104,6 +104,35 @@ test('a result branch is shown only in the completed replay state', () => {
   assert.equal(statusText({ ...run, resultBranch: undefined }, 40), 'Run completed');
 });
 
+test('sandbox badge reports verified, bridge and unverified sandboxes', () => {
+  const sandboxBadge = vm.runInContext('sandboxBadge', context);
+  assert.equal(sandboxBadge(undefined, 0), null);
+  assert.equal(sandboxBadge({ mode: 'off' }, 0), null);
+  const verified = sandboxBadge({
+    mode: 'docker', image: 'ghcr.io/me/dev:tag', network: 'none',
+    boundaryVerified: true, networkVerified: true,
+    dockerDesktop: 'Docker Desktop 4.93.0 (240920)', dockerDesktopVerified: true, lockProtocol: 'directory-v1',
+  }, 2);
+  assert.equal(verified.label, 'Sandbox · Docker · none · verified');
+  assert.equal(verified.state, 'verified');
+  assert.match(verified.detail, /image ghcr\.io\/me\/dev:tag/);
+  assert.match(verified.detail, /Docker Desktop 4\.93\.0 \(240920\) \(verified\)/);
+  assert.match(verified.detail, /locks directory-v1/);
+  assert.match(verified.detail, /2 blocked network attempts/);
+  const bridge = sandboxBadge({ mode: 'docker', image: 'img', network: 'bridge', boundaryVerified: true, networkVerified: false }, 0);
+  assert.equal(bridge.label, 'Sandbox · Docker · bridge · no egress boundary');
+  assert.equal(bridge.state, 'warn');
+  const unverified = sandboxBadge({
+    mode: 'docker', image: 'img', network: 'allowlist',
+    boundaryVerified: false, networkVerified: false,
+    dockerDesktop: 'Docker Desktop 4.94.0 (1)', dockerDesktopVerified: false,
+  }, 1);
+  assert.equal(unverified.label, 'Sandbox · Docker · allowlist · unverified');
+  assert.equal(unverified.state, 'warn');
+  assert.match(unverified.detail, /\(unverified\)/);
+  assert.match(unverified.detail, /1 blocked network attempt$/);
+});
+
 test('message pills distinguish pending, delivered and explicitly acked receipts', () => {
   const summary = (event, position) => ({ ...vm.runInContext('ackSummary', context)(event, position) });
   const later = Date.UTC(2026, 1, 1, 10, 0, 5);
