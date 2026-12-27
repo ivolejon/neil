@@ -18,6 +18,7 @@ import (
 
 	"github.com/ivolejon/neil/internal/gitutil"
 	"github.com/ivolejon/neil/internal/integration"
+	"github.com/ivolejon/neil/internal/sandbox"
 	"github.com/ivolejon/neil/internal/store"
 )
 
@@ -130,15 +131,17 @@ type session struct {
 	// The shared board and review schemas reuse both identity envelope fields.
 	runDir, slot, account, cwd string
 	buildCacheDir              string
+	sandbox                    *sandbox.Runtime
 	stable                     bool
 }
 
 type runConfig struct {
-	PeerReview    *bool  `json:"peerReview"`
-	Checks        string `json:"checks"`
-	InitialAgents *int   `json:"initialAgents"`
-	MaxAgents     int    `json:"maxAgents"`
-	AutoMerge     *bool  `json:"autoMerge"`
+	PeerReview    *bool           `json:"peerReview"`
+	Checks        string          `json:"checks"`
+	InitialAgents *int            `json:"initialAgents"`
+	MaxAgents     int             `json:"maxAgents"`
+	AutoMerge     *bool           `json:"autoMerge"`
+	Sandbox       *sandbox.Record `json:"sandbox"`
 }
 
 // Main dispatches an agent command. The executable handles run and dashboard.
@@ -165,6 +168,27 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 	config, err := loadRunConfig(w.runDir)
 	if err != nil {
 		return "", err
+	}
+	if config.Sandbox != nil && config.Sandbox.LockProtocol != "" {
+		if config.Sandbox.LockProtocol != store.DirectoryLockProtocol {
+			return "", fmt.Errorf("unsupported run lock protocol %q", config.Sandbox.LockProtocol)
+		}
+		enabled, err := store.DirectoryLocksEnabled(w.runDir)
+		if err != nil {
+			return "", err
+		}
+		if !enabled {
+			return "", errors.New("sandbox run is missing its directory locking marker")
+		}
+	}
+	if config.Sandbox != nil && config.Sandbox.Mode == "docker" && getenv("NEIL_SANDBOX_INNER") != "1" {
+		// Host-side CLI commands wrap configured checks in the same sandbox
+		// recorded in run.json. Inside the sandbox the CLI runs checks
+		// natively in that container and must not nest another Docker.
+		w.sandbox, err = sandbox.NewChecksRuntime(*config.Sandbox, w.runDir)
+		if err != nil {
+			return "", err
+		}
 	}
 	agent := getenv("NEIL_AGENT")
 	if config.InitialAgents != nil || agent != "" {
@@ -238,7 +262,7 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 		if len(pos) != 1 {
 			return "", errors.New("merge requires <branch>")
 		}
-		result, err := integration.MergeWithResultWithCache(context.Background(), w.runDir, w.cwd, w.slot, w.account, pos[0], config.PeerReview == nil || *config.PeerReview, config.Checks, w.buildCacheDir)
+		result, err := integration.MergeWithResultWithSandbox(context.Background(), w.runDir, w.cwd, w.slot, w.account, pos[0], config.PeerReview == nil || *config.PeerReview, config.Checks, w.buildCacheDir, w.sandbox)
 		return result.Summary, err
 	case "finish":
 		return w.finish(args, config)
@@ -269,7 +293,7 @@ func (w session) finish(args []string, config runConfig) (string, error) {
 	}
 	branch := pos[0]
 	peerReview := config.PeerReview == nil || *config.PeerReview
-	result, err := integration.MergeWithResultWithCache(context.Background(), w.runDir, w.cwd, w.slot, w.account, branch, peerReview, config.Checks, w.buildCacheDir)
+	result, err := integration.MergeWithResultWithSandbox(context.Background(), w.runDir, w.cwd, w.slot, w.account, branch, peerReview, config.Checks, w.buildCacheDir, w.sandbox)
 	if err != nil {
 		return "", err
 	}
@@ -349,7 +373,7 @@ func (w session) check(args []string, config runConfig) (string, error) {
 	} else if cached != nil {
 		return fmt.Sprintf("check already passed for tree %s", short), nil
 	}
-	output, err := integration.RunChecksWithCache(context.Background(), w.cwd, checks, w.buildCacheDir)
+	output, err := integration.RunChecksWithSandbox(context.Background(), w.sandbox, w.cwd, checks, w.buildCacheDir)
 	if err != nil {
 		return "", fmt.Errorf("check failed for tree %s: %w", short, err)
 	}

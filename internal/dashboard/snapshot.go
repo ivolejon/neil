@@ -31,6 +31,24 @@ type runRecord struct {
 	StartedAt      time.Time      `json:"startedAt"`
 	FinishedAt     *time.Time     `json:"finishedAt,omitempty"`
 	Phases         *phaseSummary  `json:"phases,omitempty"`
+	Sandbox        *sandboxInfo   `json:"sandbox,omitempty"`
+	// SandboxBlockedAttempts is the top-level run.json counter of egress
+	// attempts denied by the allowlist proxy.
+	SandboxBlockedAttempts int `json:"sandboxBlockedAttempts,omitempty"`
+}
+
+// sandboxInfo is the dashboard's read-only projection of run.json sandbox
+// metadata. It deliberately carries only audit fields, never environment
+// values or mount sources.
+type sandboxInfo struct {
+	Mode                  string `json:"mode"`
+	Image                 string `json:"image,omitempty"`
+	Network               string `json:"network,omitempty"`
+	BoundaryVerified      bool   `json:"boundaryVerified"`
+	NetworkVerified       bool   `json:"networkVerified"`
+	DockerDesktop         string `json:"dockerDesktop,omitempty"`
+	DockerDesktopVerified bool   `json:"dockerDesktopVerified,omitempty"`
+	LockProtocol          string `json:"lockProtocol,omitempty"`
 }
 
 type phaseSummary struct {
@@ -311,7 +329,49 @@ func (r runFiles) run() (runRecord, error) {
 		t := run.FinishedAt.UTC()
 		run.FinishedAt = &t
 	}
+	run.Sandbox = sanitizeSandbox(run.Sandbox)
+	if run.SandboxBlockedAttempts < 0 {
+		run.SandboxBlockedAttempts = 0
+	}
 	return run, nil
+}
+
+// sanitizeSandbox keeps only a bounded, well-formed sandbox projection so a
+// malformed or hand-edited run.json cannot inject arbitrary text or flags.
+func sanitizeSandbox(s *sandboxInfo) *sandboxInfo {
+	if s == nil || s.Mode != "docker" || strings.TrimSpace(s.Image) == "" {
+		return nil
+	}
+	out := &sandboxInfo{
+		Mode:                  "docker",
+		Image:                 truncateText(strings.TrimSpace(s.Image), 300),
+		Network:               s.Network,
+		BoundaryVerified:      s.BoundaryVerified,
+		NetworkVerified:       s.NetworkVerified,
+		DockerDesktop:         truncateText(strings.TrimSpace(s.DockerDesktop), 160),
+		DockerDesktopVerified: s.DockerDesktopVerified,
+		LockProtocol:          truncateText(strings.TrimSpace(s.LockProtocol), 64),
+	}
+	switch out.Network {
+	case "none", "bridge", "allowlist":
+	default:
+		out.Network = "unknown"
+	}
+	if !out.BoundaryVerified {
+		out.NetworkVerified = false
+	}
+	if out.DockerDesktop == "" {
+		out.DockerDesktopVerified = false
+	}
+	return out
+}
+
+func truncateText(value string, max int) string {
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max])
 }
 
 var (

@@ -99,7 +99,7 @@ func TestNaturalPromptRunUsesGeneratedConfig(t *testing.T) {
 	t.Setenv("PI_MODEL", "")
 	t.Setenv("PI_PROVIDER", "")
 	var out bytes.Buffer
-	if err := RunPrompt(context.Background(), []string{"--repo", repo, "Do", "the", "thing"}, &out, fakeExecutable(t), t.TempDir(), os.Getenv); err != nil {
+	if err := RunPrompt(context.Background(), []string{"--repo", repo, "Do", "the", "thing"}, &out, fakeExecutable(t), t.TempDir(), "test", os.Getenv); err != nil {
 		t.Fatalf("RunPrompt: %v\n%s", err, out.String())
 	}
 	data, err := os.ReadFile(marker)
@@ -129,14 +129,14 @@ func TestQuickstartAndDoctor(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var out bytes.Buffer
-	if err := Quickstart(context.Background(), []string{repo}, strings.NewReader("Do quick work\n\n\n"), &out, fakeExecutable(t), t.TempDir(), os.Getenv); err != nil {
+	if err := Quickstart(context.Background(), []string{repo}, strings.NewReader("Do quick work\n\n\n"), &out, fakeExecutable(t), t.TempDir(), "test", os.Getenv); err != nil {
 		t.Fatalf("Quickstart: %v\n%s", err, out.String())
 	}
 	if data, err := os.ReadFile(marker); err != nil || !strings.Contains(string(data), "Do quick work") {
 		t.Fatalf("quickstart agent was not called with prompt: %v %q", err, data)
 	}
 	out.Reset()
-	if err := Doctor(nil, os.Getenv, &out, repo); err != nil {
+	if err := Doctor(nil, os.Getenv, &out, repo, "test"); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Neil doctor", "repository", repo, "harnesses", "config"} {

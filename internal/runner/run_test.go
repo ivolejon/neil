@@ -129,7 +129,7 @@ func (f fixture) runContext(ctx context.Context, script string, overrides map[st
 		f.t.Fatal(err)
 	}
 	var out bytes.Buffer
-	err = runner.Run(ctx, []string{f.repo, f.task, configPath}, io.MultiWriter(&out, progress), exe)
+	err = runner.Run(ctx, []string{f.repo, f.task, configPath}, io.MultiWriter(&out, progress), exe, "test")
 	output = out.String()
 	if line, _, _ := strings.Cut(output, "\n"); strings.HasPrefix(line, "Run directory: ") {
 		dir = strings.TrimPrefix(line, "Run directory: ")
@@ -1076,8 +1076,12 @@ neil retire --reason "cache test done"
 	if agentCache == "" || agentCache != checkCache {
 		t.Fatalf("cache env mismatch: agent=%q check=%q", agentCache, checkCache)
 	}
-	if !strings.HasPrefix(agentCache, cacheRoot+string(filepath.Separator)) {
-		t.Fatalf("cache dir %q is not under configured root %q", agentCache, cacheRoot)
+	canonicalRoot, err := filepath.EvalSymlinks(cacheRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(agentCache, canonicalRoot+string(filepath.Separator)) {
+		t.Fatalf("cache dir %q is not under configured root %q", agentCache, canonicalRoot)
 	}
 	info, err := os.Stat(agentCache)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {

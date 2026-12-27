@@ -35,6 +35,8 @@ h3 { font-size: 1rem; }
 .badge[data-state="running"] { border-color: var(--amber); color: var(--amber); }
 .badge[data-state="completed"] { border-color: var(--accent); color: var(--accent); overflow-wrap: anywhere; min-width: 0; }
 .badge[data-state="failed"], .notice[data-error="true"] { border-color: var(--error); color: var(--error); }
+.badge[data-state="verified"] { border-color: var(--accent); color: var(--accent); }
+.badge[data-state="warn"] { border-color: var(--amber); color: var(--amber); border-style: dashed; }
 .mode { color: var(--muted); font: .76rem var(--mono); }
 .notice { padding: .75rem 1rem; margin-bottom: 1rem; background: var(--inset); border: 1px solid var(--edge); border-radius: .55rem; }
 .panel, .metric { background: var(--panel); border: 1px solid var(--edge); border-radius: .8rem; }

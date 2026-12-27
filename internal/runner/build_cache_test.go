@@ -34,6 +34,13 @@ func TestBuildCacheConfigAndResolution(t *testing.T) {
 	if got, err := resolveBuildCacheDir(repo, runDir, ""); err != nil || got != "" {
 		t.Fatalf("empty cache dir = %q, %v", got, err)
 	}
+	alias := filepath.Join(base, "run-alias")
+	if err := os.Symlink(runDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveBuildCacheDir(repo, alias, filepath.Join(runDir, "cache")); err == nil {
+		t.Fatal("accepted a cache inside a symlinked run directory")
+	}
 	for _, bad := range []string{"relative/cache", filepath.Join(repo, "cache"), filepath.Join(runDir, "cache")} {
 		if _, err := resolveBuildCacheDir(repo, runDir, bad); err == nil {
 			t.Fatalf("unsafe buildCacheDir %q accepted", bad)
@@ -44,8 +51,12 @@ func TestBuildCacheConfigAndResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(scoped, root+string(filepath.Separator)) {
-		t.Fatalf("scope %q is not under root %q", scoped, root)
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(scoped, canonicalRoot+string(filepath.Separator)) {
+		t.Fatalf("scope %q is not under root %q", scoped, canonicalRoot)
 	}
 	info, err := os.Stat(scoped)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {

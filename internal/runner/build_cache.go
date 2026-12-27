@@ -40,8 +40,14 @@ func resolveBuildCacheDir(repo, runDir, configured string) (string, error) {
 	if isWithinPath(root, repo) {
 		return "", fmt.Errorf("buildCacheDir must be outside the target repository")
 	}
-	if runDir != "" && isWithinPath(root, runDir) {
-		return "", fmt.Errorf("buildCacheDir must be outside the run directory")
+	if runDir != "" {
+		canonicalRun, err := canonicalPathAllowMissing(runDir)
+		if err != nil {
+			return "", fmt.Errorf("resolve run directory for buildCacheDir: %w", err)
+		}
+		if isWithinPath(root, canonicalRun) {
+			return "", fmt.Errorf("buildCacheDir must be outside the run directory")
+		}
 	}
 	canonicalRepo := repo
 	if resolved, err := filepath.EvalSymlinks(repo); err == nil {

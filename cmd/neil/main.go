@@ -15,6 +15,7 @@ import (
 	"github.com/ivolejon/neil/internal/mcp"
 	"github.com/ivolejon/neil/internal/onboarding"
 	"github.com/ivolejon/neil/internal/runner"
+	"github.com/ivolejon/neil/internal/sandbox"
 	"github.com/ivolejon/neil/internal/updater"
 )
 
@@ -91,7 +92,7 @@ func execute(args []string) int {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			if len(args) == 4 {
-				err = runner.Run(ctx, args[1:], os.Stdout, executable)
+				err = runner.Run(ctx, args[1:], os.Stdout, executable, version)
 			} else {
 				var cwd string
 				cwd, err = os.Getwd()
@@ -100,7 +101,7 @@ func execute(args []string) int {
 					if len(args) == 3 {
 						promptArgs = []string{"--repo", args[1], args[2]}
 					}
-					err = onboarding.RunPrompt(ctx, promptArgs, os.Stdout, executable, cwd, os.Getenv)
+					err = onboarding.RunPrompt(ctx, promptArgs, os.Stdout, executable, cwd, version, os.Getenv)
 				}
 			}
 		}
@@ -118,7 +119,7 @@ func execute(args []string) int {
 		var cwd string
 		cwd, err = os.Getwd()
 		if err == nil {
-			err = onboarding.Doctor(args[1:], os.Getenv, os.Stdout, cwd)
+			err = onboarding.Doctor(args[1:], os.Getenv, os.Stdout, cwd, version)
 		}
 	case len(args) > 0 && args[0] == "quickstart":
 		var executable, cwd string
@@ -129,7 +130,7 @@ func execute(args []string) int {
 		if err == nil {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			err = onboarding.Quickstart(ctx, args[1:], os.Stdin, os.Stdout, executable, cwd, os.Getenv)
+			err = onboarding.Quickstart(ctx, args[1:], os.Stdin, os.Stdout, executable, cwd, version, os.Getenv)
 		}
 	case len(args) > 0 && args[0] == "mcp":
 		const usage = "Usage: neil mcp"
@@ -148,6 +149,10 @@ func execute(args []string) int {
 			defer cancel()
 			err = mcp.Serve(ctx, os.Stdin, os.Stdout, version, os.Getenv, cwd)
 		}
+	case len(args) > 0 && args[0] == "sandbox-proxy":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		err = sandbox.RunProxy(ctx, args[1:], os.Stdout)
 	case len(args) > 0 && args[0] == "dashboard":
 		const usage = "Usage: neil dashboard [--show-code|--no-show-code] <run-directory>"
 		dir, showCode, help, ok := parseDashboardArgs(args[1:])
@@ -178,7 +183,7 @@ func execute(args []string) int {
 				if err == nil {
 					ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 					defer cancel()
-					err = onboarding.RunPrompt(ctx, args, os.Stdout, executable, cwd, os.Getenv)
+					err = onboarding.RunPrompt(ctx, args, os.Stdout, executable, cwd, version, os.Getenv)
 				}
 			}
 		}

@@ -59,6 +59,8 @@ case "$NEIL_AGENT" in
   agent-1)
     wait_for_condition 'grep -q "test suite=unit status=passed" "$NEIL_RUN/shared/board.jsonl" 2>/dev/null'
     wait_for_condition 'grep -q "test suite=judge status=passed" "$NEIL_RUN/shared/board.jsonl" 2>/dev/null'
+    wait_for_condition 'grep -q "suite=unit status=passed agent=agent-2" "$NEIL_RUN/shared/messages.jsonl" 2>/dev/null'
+    wait_for_condition 'grep -q "suite=judge status=passed agent=agent-3" "$NEIL_RUN/shared/messages.jsonl" 2>/dev/null'
     grep -q 'test suite=unit status=passed' "$NEIL_RUN/shared/board.jsonl" || exit 51
     grep -q 'test suite=judge status=passed' "$NEIL_RUN/shared/board.jsonl" || exit 52
     grep -q 'suite=unit status=passed agent=agent-2' "$NEIL_RUN/shared/messages.jsonl" || exit 53

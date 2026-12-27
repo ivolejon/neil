@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ivolejon/neil/internal/gitutil"
+	"github.com/ivolejon/neil/internal/sandbox"
 	"github.com/ivolejon/neil/internal/store"
 )
 
@@ -39,17 +40,23 @@ func MergeWithResult(runDir, cwd, slot, account, branch string, peerReview bool,
 // MergeWithResultContext is MergeWithResult bound to a caller context so a
 // background auto-merge stops promptly when its run is cancelled.
 func MergeWithResultContext(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks string) (MergeResult, error) {
-	return mergeWithResult(parentCtx, runDir, cwd, slot, account, branch, peerReview, checks, "")
+	return mergeWithResult(parentCtx, runDir, cwd, slot, account, branch, peerReview, checks, "", nil)
 }
 
 // MergeWithResultWithCache is MergeWithResultContext with the resolved,
 // repository-scoped build cache directory exposed to checks via
 // NEIL_BUILD_CACHE_DIR.
 func MergeWithResultWithCache(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks, cacheDir string) (MergeResult, error) {
-	return mergeWithResult(parentCtx, runDir, cwd, slot, account, branch, peerReview, checks, cacheDir)
+	return mergeWithResult(parentCtx, runDir, cwd, slot, account, branch, peerReview, checks, cacheDir, nil)
 }
 
-func mergeWithResult(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks, cacheDir string) (MergeResult, error) {
+// MergeWithResultWithSandbox additionally runs configured checks inside the
+// sandbox container when a sandbox runtime is provided.
+func MergeWithResultWithSandbox(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks, cacheDir string, sb *sandbox.Runtime) (MergeResult, error) {
+	return mergeWithResult(parentCtx, runDir, cwd, slot, account, branch, peerReview, checks, cacheDir, sb)
+}
+
+func mergeWithResult(parentCtx context.Context, runDir, cwd, slot, account, branch string, peerReview bool, checks, cacheDir string, sb *sandbox.Runtime) (MergeResult, error) {
 	mergeStarted := time.Now()
 	var result MergeResult
 	runDir, err := filepath.Abs(runDir)
@@ -150,7 +157,7 @@ func mergeWithResult(parentCtx context.Context, runDir, cwd, slot, account, bran
 				checkOutput = "checks passed (reused exact-tree result)"
 			} else {
 				checkStarted := time.Now()
-				checkOutput, err = runChecks(ctx, checkout, checks, buildCacheEnv(cacheDir)...)
+				checkOutput, err = runChecksWithSandbox(ctx, sb, checkout, checks, cacheDir)
 				result.CheckMs = time.Since(checkStarted).Milliseconds()
 				if err != nil {
 					return fmt.Errorf("checks failed for %s: %s", branch, diagnostic(err.Error()))
@@ -248,6 +255,31 @@ func RunChecks(ctx context.Context, dir, checks string) (string, error) {
 // RunChecksWithCache is RunChecks with NEIL_BUILD_CACHE_DIR set for the check.
 func RunChecksWithCache(ctx context.Context, dir, checks, cacheDir string) (string, error) {
 	return runChecks(ctx, dir, checks, buildCacheEnv(cacheDir)...)
+}
+
+// RunChecksWithSandbox runs the configured check inside the sandbox container
+// when sb is non-nil, otherwise locally with the build cache exposed.
+func RunChecksWithSandbox(ctx context.Context, sb *sandbox.Runtime, dir, checks, cacheDir string) (string, error) {
+	return runChecksWithSandbox(ctx, sb, dir, checks, cacheDir)
+}
+
+func runChecksWithSandbox(ctx context.Context, sb *sandbox.Runtime, dir, checks, cacheDir string) (string, error) {
+	if sb == nil {
+		return runChecks(ctx, dir, checks, buildCacheEnv(cacheDir)...)
+	}
+	if checks == "" {
+		return "", nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	output, err := sb.RunChecks(checkCtx, dir, checks, cacheDir)
+	if err != nil {
+		if checkCtx.Err() != nil {
+			err = checkCtx.Err()
+		}
+		return "", fmt.Errorf("%w\n%s", err, diagnostic(strings.TrimSpace(output)))
+	}
+	return strings.TrimSpace(output), nil
 }
 
 // Keep checks in the worker's process group so the runner can kill their

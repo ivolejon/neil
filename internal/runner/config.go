@@ -6,6 +6,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"github.com/ivolejon/neil/internal/sandbox"
 )
 
 type config struct {
@@ -19,6 +21,8 @@ type config struct {
 	Checks                           string
 	BuildCacheDir                    string
 	buildCacheDir                    string
+	Sandbox                          sandbox.Config
+	sandboxRuntime                   *sandbox.Runtime
 	PeerReview                       bool
 	Output                           outputConfig
 	Skills                           skillSettings
@@ -143,6 +147,12 @@ func parseConfig(data []byte) (config, error) {
 		var ok bool
 		if c.BuildCacheDir, ok = v.(string); !ok || strings.ContainsRune(c.BuildCacheDir, '\x00') {
 			return c, fmt.Errorf("buildCacheDir must be a string")
+		}
+	}
+	if v, present := fields["sandbox"]; present && v != nil {
+		c.Sandbox, err = sandbox.Parse(v)
+		if err != nil {
+			return c, err
 		}
 	}
 	c.PeerReview = true

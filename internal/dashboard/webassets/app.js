@@ -1598,6 +1598,42 @@ function renderCode(code, position, finished) {
   panel.scrollTop = scroll;
 }
 
+function sandboxBadge(sandbox, blockedAttempts) {
+  if (!sandbox || sandbox.mode !== 'docker') return null;
+  const network = typeof sandbox.network === 'string' && sandbox.network ? sandbox.network : 'unknown';
+  const boundary = sandbox.boundaryVerified === true;
+  const networkVerified = boundary && sandbox.networkVerified === true;
+  const state = boundary && networkVerified ? 'verified' : 'warn';
+  const suffix = state === 'verified' ? 'verified' : boundary ? 'no egress boundary' : 'unverified';
+  const details = [];
+  if (sandbox.image) details.push(`image ${sandbox.image}`);
+  if (sandbox.dockerDesktop) {
+    details.push(`Docker Desktop ${sandbox.dockerDesktop}${sandbox.dockerDesktopVerified === true ? ' (verified)' : ' (unverified)'}`);
+  }
+  if (sandbox.lockProtocol) details.push(`locks ${sandbox.lockProtocol}`);
+  if (Number.isFinite(blockedAttempts) && blockedAttempts > 0) {
+    details.push(`${blockedAttempts} blocked network ${blockedAttempts === 1 ? 'attempt' : 'attempts'}`);
+  }
+  return { label: `Sandbox · Docker · ${network} · ${suffix}`, state, detail: details.join(' · ') };
+}
+
+function renderSandboxBadge(run) {
+  const el = $('sandbox-badge');
+  const badge = sandboxBadge(run.sandbox, run.sandboxBlockedAttempts);
+  el.hidden = !badge;
+  if (!badge) {
+    el.textContent = '';
+    el.title = '';
+    el.removeAttribute('aria-label');
+    delete el.dataset.state;
+    return;
+  }
+  el.dataset.state = badge.state;
+  el.textContent = badge.label;
+  el.title = badge.detail;
+  el.setAttribute('aria-label', badge.detail ? `${badge.label} · ${badge.detail}` : badge.label);
+}
+
 function runStatusText(run, position) {
   if (position < run.finished) return 'Before recorded finish';
   switch (run.status) {
@@ -1632,6 +1668,7 @@ function render() {
     : `${run.workers} configured ${run.workers === 1 ? 'slot' : 'slots'}`;
   $('run-meta').textContent = `Local run · read-only · ${team}${run.base ? ` · base ${run.base.slice(0, 12)}` : ''}`;
   $('run-meta').title = run.base || '';
+  renderSandboxBadge(run);
   const status = $('run-status');
   status.dataset.state = position < finished ? 'historical' : run.status;
   status.textContent = runStatusText(run, position);

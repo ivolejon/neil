@@ -15,6 +15,7 @@ import (
 
 	"github.com/ivolejon/neil/internal/gitutil"
 	"github.com/ivolejon/neil/internal/integration"
+	"github.com/ivolejon/neil/internal/sandbox"
 	"github.com/ivolejon/neil/internal/store"
 )
 
@@ -45,6 +46,8 @@ type runRecord struct {
 	AutoMerge              bool                `json:"autoMerge"`
 	Checks                 string              `json:"checks"`
 	BuildCache             bool                `json:"buildCache,omitempty"`
+	Sandbox                *sandbox.Record     `json:"sandbox,omitempty"`
+	SandboxBlocked         int                 `json:"sandboxBlockedAttempts,omitempty"`
 	ClaimTTL               int                 `json:"claimTtlSeconds"`
 	Status                 string              `json:"status"`
 	StartedAt              string              `json:"startedAt"`
@@ -348,7 +351,7 @@ func executeTurn(ctx context.Context, p *progress, c config, id, cwd string, tur
 			stopFollowing = followPiUsage(filepath.Join(turnDir, "stdout.txt"), UsageMeta{Agent: id, Turn: turn}, appendUsage)
 		}
 		attemptStarted := time.Now()
-		attemptFailure := runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir, c.buildCacheDir)
+		attemptFailure := c.runAdapter(turnCtx, c.Agent, c.Timeout, cwd, dir, bin, id, prompt, turnDir)
 		adapterElapsed += time.Since(attemptStarted)
 		var attemptLive piUsageResult
 		if stopFollowing != nil {
@@ -961,7 +964,7 @@ func (r *roster) runRounds(ctx context.Context, p *progress, c config, dir, team
 		r.pendingAutoMergeAgents[agent.id] = true
 		p.log("Auto-merging approved %s branch=%s head=%s for %s\n", req.ID, req.Branch, req.Head, agent.id)
 		go func() {
-			result, err := integration.MergeWithResultWithCache(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks, c.buildCacheDir)
+			result, err := integration.MergeWithResultWithSandbox(ctx, dir, agent.cwd, agent.id, agent.id, req.Branch, c.PeerReview, c.Checks, c.buildCacheDir, c.sandboxRuntime)
 			// Always deliver the outcome so a cancelled run cannot leave a
 			// pending merge blocking quiescence.
 			mergeOutcomes <- autoMergeOutcome{agent: agent, request: req, result: result, err: err}
@@ -1448,9 +1451,18 @@ func (r *roster) processRecruitments(ctx context.Context, p *progress, maxAgents
 	return roundErr
 }
 
+// runAdapter dispatches an agent turn to the sandbox container when enabled,
+// otherwise to the historical local process runner.
+func (c config) runAdapter(ctx context.Context, args []string, timeout time.Duration, cwd, runDir, binDir, agent, prompt, logDir string) error {
+	if c.sandboxRuntime != nil {
+		return c.sandboxRuntime.RunAdapter(ctx, args, timeout, cwd, runDir, binDir, agent, prompt, logDir, c.buildCacheDir)
+	}
+	return runAdapter(ctx, args, timeout, cwd, runDir, binDir, agent, prompt, logDir, c.buildCacheDir)
+}
+
 // Run starts a run for repo, task and config. executable is the current neil
 // binary, which will also serve the agent commands.
-func Run(ctx context.Context, args []string, out io.Writer, executable string) (result error) {
+func Run(ctx context.Context, args []string, out io.Writer, executable, version string) (result error) {
 	if len(args) != 3 {
 		return errors.New("usage: neil run <repo> <task.md> <config.json>")
 	}
@@ -1505,7 +1517,7 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	record := runRecord{
 		Repo: repo, Base: base, baseBranch: baseBranch, InitialAgents: c.InitialAgents, MaxAgents: c.MaxAgents, AgentLimitMode: "concurrent",
 		PartitionInitialAgents: c.partitionInitialAgentsEnabled() && c.InitialAgents > 1,
-		PeerReview:             c.PeerReview, AutoMerge: c.autoMergeEnabled(), Checks: c.Checks, BuildCache: c.buildCacheDir != "", ClaimTTL: c.ClaimTTL,
+		PeerReview:             c.PeerReview, AutoMerge: c.autoMergeEnabled(), Checks: c.Checks, BuildCache: c.buildCacheDir != "", Sandbox: c.Sandbox.Record(), ClaimTTL: c.ClaimTTL,
 		Status: "running", StartedAt: time.Now().UTC().Format(dateFormat), TurnsByAgent: make(map[string]int), OutputVersion: 1,
 	}
 	for _, entry := range c.Skills.Entries {
@@ -1539,6 +1551,23 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	if c.buildCacheDir != "" {
 		p.log("Build cache: %s\n", c.buildCacheDir)
 	}
+	if c.Sandbox.Enabled() {
+		rt, sandboxErr := sandbox.NewRuntime(ctx, c.Sandbox, dir, repo, version, p.log)
+		if sandboxErr != nil {
+			return sandboxErr
+		}
+		c.sandboxRuntime = rt
+		record.Sandbox = rt.Record()
+		if record.Sandbox.DockerDesktop != "" {
+			// Publish the checked lock protocol before any agent commands can
+			// open the run. The initial (unverified) setup record stays false
+			// if the mount probe fails.
+			if err := writeJSON(runFile, record); err != nil {
+				return err
+			}
+		}
+		p.log("Sandbox: image=%s network=%s cpus=%d memoryMb=%d pidsLimit=%d\n", c.Sandbox.Image, c.Sandbox.Network, c.Sandbox.CPUs, c.Sandbox.MemoryMB, c.Sandbox.PidsLimit)
+	}
 	paths, err := store.EnsureSharedLayout(dir)
 	if err != nil {
 		return err
@@ -1561,6 +1590,12 @@ func Run(ctx context.Context, args []string, out io.Writer, executable string) (
 	}
 	if err := os.Symlink(executable, filepath.Join(paths.Bin, "neil")); err != nil {
 		return err
+	}
+	if c.sandboxRuntime != nil {
+		if err := c.sandboxRuntime.StartForRun(ctx); err != nil {
+			return err
+		}
+		defer c.sandboxRuntime.Close()
 	}
 	limits := store.BudgetLimits{MaxTokens: c.Budget.MaxTokens, MaxCostUSD: c.Budget.MaxCostUSD, WarnAtPercent: c.Budget.WarnAtPercent}
 	ids := newAgentAllocator()
@@ -1723,6 +1758,12 @@ func finalizeRunWith(ctx, runCtx context.Context, p *progress, dir, team string,
 		record.Status, record.Error = "failed", runErr.Error()
 	}
 	record.Phases = collectPhases(dir)
+	if record.Sandbox != nil {
+		if blocked := sandbox.BlockedCount(dir); blocked > 0 {
+			record.SandboxBlocked = blocked
+			p.log("Sandbox: %d blocked network attempt(s) recorded in shared/sandbox-network.jsonl\n", blocked)
+		}
+	}
 	record.FinishedAt = time.Now().UTC().Format(dateFormat)
 	metadataErr := writeMetadata(runFile, record)
 	if metadataErr != nil {

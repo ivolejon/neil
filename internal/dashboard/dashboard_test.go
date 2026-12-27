@@ -703,3 +703,49 @@ func TestTestResultSnapshotProjection(t *testing.T) {
 		}
 	})
 }
+
+func TestSnapshotProjectsSandboxMetadata(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "run.json", `{"base":"abc123","initialAgents":1,"maxAgents":2,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:06Z","sandboxBlockedAttempts":3,
+		"sandbox":{"mode":"docker","image":"ghcr.io/me/dev@sha256:abc","network":"allowlist","cpus":2,"env":["PRIVATE_ENV_NAME"],"readOnlyMounts":[{"host":"/PRIVATE_HOST","container":"/private"}],"boundaryVerified":true,"networkVerified":true,"dockerDesktop":"Docker Desktop 4.93.0 (240920)","dockerDesktopVerified":true,"lockProtocol":"directory-v1","extra":"PRIVATE_EXTRA"}}`)
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Sandbox == nil || s.Sandbox.Mode != "docker" || s.Sandbox.Image != "ghcr.io/me/dev@sha256:abc" || s.Sandbox.Network != "allowlist" || !s.Sandbox.BoundaryVerified || !s.Sandbox.NetworkVerified || s.Sandbox.DockerDesktop != "Docker Desktop 4.93.0 (240920)" || !s.Sandbox.DockerDesktopVerified || s.Sandbox.LockProtocol != "directory-v1" || s.SandboxBlockedAttempts != 3 {
+		t.Fatalf("unexpected sandbox projection: %+v blocked=%d", s.Sandbox, s.SandboxBlockedAttempts)
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "PRIVATE_") {
+		t.Fatalf("sandbox projection leaked private fields: %s", b)
+	}
+
+	// Legacy runs without sandbox stay unchanged.
+	legacyDir := t.TempDir()
+	publish(t, legacyDir, "run.json", agentRun)
+	legacy, err := runFiles(legacyDir).snapshot()
+	if err != nil || legacy.Sandbox != nil || legacy.SandboxBlockedAttempts != 0 {
+		t.Fatalf("legacy sandbox projection: %+v, %v", legacy.Sandbox, err)
+	}
+
+	// Malformed sandbox metadata is ignored or normalized, never rendered raw.
+	badDir := t.TempDir()
+	publish(t, badDir, "run.json", `{"base":"abc123","initialAgents":1,"maxAgents":2,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:06Z","sandboxBlockedAttempts":-5,
+		"sandbox":{"mode":"docker","image":"`+strings.Repeat("x", 400)+`","network":"host","boundaryVerified":false,"networkVerified":true,"dockerDesktopVerified":true}}`)
+	bad, err := runFiles(badDir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad.Sandbox == nil || bad.Sandbox.Network != "unknown" || bad.Sandbox.BoundaryVerified || bad.Sandbox.NetworkVerified || bad.Sandbox.DockerDesktopVerified || len([]rune(bad.Sandbox.Image)) != 300 || bad.SandboxBlockedAttempts != 0 {
+		t.Fatalf("unexpected sanitized sandbox: %+v blocked=%d", bad.Sandbox, bad.SandboxBlockedAttempts)
+	}
+	offDir := t.TempDir()
+	publish(t, offDir, "run.json", `{"base":"abc123","initialAgents":1,"maxAgents":2,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:06Z","sandbox":{"mode":"off","image":"img"}}`)
+	off, err := runFiles(offDir).snapshot()
+	if err != nil || off.Sandbox != nil {
+		t.Fatalf("mode off sandbox should be omitted: %+v, %v", off.Sandbox, err)
+	}
+}
