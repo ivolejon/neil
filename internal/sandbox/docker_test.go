@@ -16,7 +16,9 @@ set -eu
 log() { printf '%s\n' "$*" >> "$CAPTURE_DIR/calls.log"; }
 log "$@"
 case "${1:-}" in
-version) echo 29.0; exit 0;;
+version)
+  if [[ "$*" == *".Server.Platform.Name"* ]]; then echo "${FAKE_DESKTOP_BUILD:-other}"; else echo 29.0; fi
+  exit 0;;
 info) echo '["name=rootless"]'; exit 0;;
 image) echo "linux|${FAKE_ARCH:-amd64}"; exit 0;;
 ps) exit 0;;
@@ -61,6 +63,7 @@ if [ -n "$envfile" ]; then
 fi
 cd "${workdir:-$PWD}"
 if [ "${1:-}" = "/bin/sh" ] && [ "${2:-}" = "-c" ]; then
+  if [[ "${FAKE_LOCK_PROBE_FAIL:-}" == 1 && "$3" == *'test -f shared/locks/'* ]]; then exit 70; fi
   env -i "${envs[@]}" PATH="${FAKE_PATH:-$PATH}" sh -c "$3"
 else
   env -i "${envs[@]}" PATH="${FAKE_PATH:-$PATH}" GORACE="${GORACE:-}" "$@"
@@ -129,7 +132,7 @@ func TestNewRuntimeProbesAndCleanup(t *testing.T) {
 		CPUs: 2, MemoryMB: 1024, PidsLimit: 256,
 		ReadOnlyMounts: []Mount{{Host: configDir, Container: "/config"}},
 	}
-	rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil)
+	rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, false)
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
@@ -141,13 +144,13 @@ func TestNewRuntimeProbesAndCleanup(t *testing.T) {
 	}
 	// Version mismatch fails closed.
 	t.Setenv("FAKE_NEIL_VERSION", "other")
-	if _, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil); err == nil || !strings.Contains(err.Error(), "provides \"neil other\"") {
+	if _, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, false); err == nil || !strings.Contains(err.Error(), "provides \"neil other\"") {
 		t.Fatalf("version mismatch error = %v", err)
 	}
 	t.Setenv("FAKE_NEIL_VERSION", "test")
 	// Wrong architecture fails closed.
 	t.Setenv("FAKE_ARCH", "arm64-other")
-	if _, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil); err == nil || !strings.Contains(err.Error(), "linux/") {
+	if _, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, false); err == nil || !strings.Contains(err.Error(), "linux/") {
 		t.Fatalf("arch mismatch error = %v", err)
 	}
 	t.Setenv("FAKE_ARCH", archName())
@@ -157,7 +160,7 @@ func TestNewRuntimeMissingSandboxEnv(t *testing.T) {
 	newFakeDocker(t)
 	cfg := Config{Mode: "docker", Image: "img", Network: "none", CPUs: 1, MemoryMB: 128, PidsLimit: 16, Env: []string{"NEIL_TEST_UNSET_VAR"}}
 	os.Unsetenv("NEIL_TEST_UNSET_VAR")
-	if _, err := newRuntime(context.Background(), cfg, t.TempDir(), t.TempDir(), "test", nil); err == nil || !strings.Contains(err.Error(), "NEIL_TEST_UNSET_VAR is not set") {
+	if _, err := newRuntime(context.Background(), cfg, t.TempDir(), t.TempDir(), "test", nil, false); err == nil || !strings.Contains(err.Error(), "NEIL_TEST_UNSET_VAR is not set") {
 		t.Fatalf("missing env error = %v", err)
 	}
 }
@@ -169,15 +172,44 @@ func TestUnsupportedPlatformFailsClosed(t *testing.T) {
 	f := newFakeDocker(t)
 	for _, network := range []string{"none", "allowlist", "bridge"} {
 		cfg := Config{Mode: "docker", Image: "img", Network: network}
-		if rt, err := NewRuntime(context.Background(), cfg, "", "", "test", nil); rt != nil || err == nil || !strings.Contains(err.Error(), "only verified on Linux") {
-			t.Fatalf("NewRuntime for %s: %v, %v", network, rt, err)
+		if !desktopCandidate(runtime.GOOS, runtime.GOARCH, network) {
+			if rt, err := NewRuntime(context.Background(), cfg, "", "", "test", nil); rt != nil || err == nil || !strings.Contains(err.Error(), "not verified") {
+				t.Fatalf("NewRuntime for %s: %v, %v", network, rt, err)
+			}
 		}
-		if rt := NewChecksRuntime(cfg, ""); rt != nil {
-			t.Fatalf("NewChecksRuntime allowed %s", network)
+		if rt, err := NewChecksRuntime(*cfg.Record(), ""); rt != nil || err == nil {
+			t.Fatalf("NewChecksRuntime allowed unverified run %s: %v, %v", network, rt, err)
 		}
 	}
 	if f.calls() != "" {
 		t.Fatalf("unsupported sandbox contacted Docker: %s", f.calls())
+	}
+}
+
+func TestDesktopRuntimeChecksBuildAndSharedLockBeforeVerification(t *testing.T) {
+	f := newFakeDocker(t)
+	cfg := Config{Mode: "docker", Image: "img", Network: "allowlist", CPUs: 1, MemoryMB: 128, PidsLimit: 16}
+	runDir, repo := t.TempDir(), t.TempDir()
+	if rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, true); rt != nil || err == nil || !strings.Contains(err.Error(), "requires verified") {
+		t.Fatalf("unverified Docker Desktop result: %v, %v", rt, err)
+	}
+	if strings.Contains(f.calls(), "image inspect") || strings.Contains(f.calls(), "\nrun ") {
+		t.Fatalf("unverified Docker Desktop should not start containers: %s", f.calls())
+	}
+	t.Setenv("FAKE_DESKTOP_BUILD", verifiedDesktopBuild)
+	rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record := rt.Record(); !record.BoundaryVerified || !record.NetworkVerified || record.LockProtocol == "" || record.DockerDesktop != verifiedDesktopBuild {
+		t.Fatalf("unexpected runtime record: %+v", record)
+	}
+	if strings.Contains(f.calls(), "network create") || strings.Count(f.calls(), "--network none") != 3 {
+		t.Fatalf("preflight should run two lock probes and the image probe without egress: %s", f.calls())
+	}
+	t.Setenv("FAKE_LOCK_PROBE_FAIL", "1")
+	if rt, err := newRuntime(context.Background(), cfg, t.TempDir(), repo, "test", nil, true); rt != nil || err == nil || !strings.Contains(err.Error(), "failed the shared lock probe") {
+		t.Fatalf("failed Desktop lock probe should not return a runtime: %v, %v", rt, err)
 	}
 }
 

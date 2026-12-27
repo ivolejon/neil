@@ -1,6 +1,6 @@
 # Opt-in container-sandbox för agenter
 
-Status: Faser 1–4 implementerade. Fas 5 har testats på Apple Silicon med Docker Desktop; macOS förblir avstängt eftersom lås mellan värd och container inte samordnas. Ersätter den parkerade `11-sandbox-senare.md` som togs bort i `a4c104a`.
+Status: Faser 1–4 implementerade. Fas 5 verifierad för Docker Desktop 4.93.0 (240920) på Apple Silicon med `none` och `allowlist`, efter byte från `flock` till atomiska låskataloger för dessa runs. Ersätter den parkerade `11-sandbox-senare.md` som togs bort i `a4c104a`.
 
 ## Bakgrund
 
@@ -122,7 +122,7 @@ Ska stå i dokumentationen, inte bara här:
 
 - Enhetstester för configparsning: okända fält, saknad `image`/`network`, ogiltiga resursgränser, avvisade mount-sökvägar (Docker-socket, förälder till run-katalog eller målrepo).
 - Enhetstester med fake-`docker`-skript som fångar exakta argument: inga sockets, read-only rootfs, uid-matchning, filtrerad miljö, samma-sökväg-mountar, rensning vid timeout.
-- Riktigt Docker-test (`NEIL_DOCKER_TEST=1 go test ./internal/sandbox -run TestRealDockerBoundary -v`). När testet har valts är saknad Docker eller misslyckade gränskontroller testfel, inte skip. På en kandidatplattform använder testet samma Docker-runtime utan att öppna produktionsspärren. Vanliga tester täcker också att runner och värd-CLI vägrar starta sandboxen på en plattform som inte stöds.
+- Riktigt Docker-test (`NEIL_DOCKER_TEST=1 go test ./internal/sandbox -run TestRealDockerBoundary -v`). När testet har valts är saknad Docker eller misslyckade gränskontroller testfel, inte skip. Testet kör produktionsspärren och riktig Neil på värden och i containern. Vanliga tester täcker också att runner och värd-CLI vägrar använda en plattform eller ett run som inte verifierats.
 - CI: enhetstesterna kör alltid. Den riktiga Docker-sviten kan köras i en separat jobb på ubuntu-latest när image finns tillgänglig eller byggs i testet; annars dokumenteras manuell verifieringskommandorad.
 - Säkerhetsgränsen får bara kallas verifierad för de plattformar och den nätverksmodell som faktiskt har gått igenom testerna.
 
@@ -132,7 +132,7 @@ Ska stå i dokumentationen, inte bara här:
 2. **Adapter i container (Linux).** Klar. Per-turn-container, samma-sökväg-mount av run-katalogen, resursgränser, härdning, miljöfilter, `readOnlyMounts`, `neil`- och verktygsprobe, timeout- och orphanstädning, `network: "none"` och `"bridge"`. Integrationstester och dokumentation av vad gränsen täcker.
 3. **Checks i container.** Klar. Runnerns checks, auto-merge och agentens `neil check` via samma image; build-cache-mount; cachetrust oförändrad.
 4. **Nätverksallowlist med proxy och loggning.** Klar. Internt nät, proxy-sidecar, allowlist för modell-API och user-hostar, blockerade försök i logg/events, verifiering av att inget annat når ut.
-5. **Plattformsverifiering och säkerhetsgenomgång.** Utförd på en Apple Silicon-konfiguration. Gränsen är inte verifierad på macOS; den plattformen förblir fail-closed.
+5. **Plattformsverifiering och säkerhetsgenomgång.** Utförd på en Apple Silicon-konfiguration. Stödet är begränsat till den provade Desktop-versionen och nätverkslägena; varje run måste också klara sin egen låsprobe.
 
 ## Fas 5: macOS med Docker Desktop
 
@@ -142,22 +142,24 @@ Testmiljö: Mac15,6 (Apple M3 Pro), macOS 26.6.2 (25G83), Docker Desktop 4.93.0 
 | --- | --- |
 | Samma sökväg för run-katalog på värd och i container | Godkänt med standard-`TMPDIR` (`/var/folders/.../T`), `/tmp` och `/private/tmp`. |
 | UID/GID och Git | `--user 501:20`. Agenten skrev i checkout och run-katalog; värdens UID och filrättigheter stämde. macOS ärvde grupp från föräldrakatalogen (20 i standard-`TMPDIR`, 0 i `/tmp` och `/private/tmp`). Git status, commit, push och merge fungerade utan extra `safe.directory`. |
-| `store.WithLock` / `flock` i `shared/locks` | **Underkänt i båda riktningarna på alla tre sökvägar.** Gästens `flock -n` lyckades medan värden höll låset. Värdens `WithLockTimeout` lyckades även medan gästen höll låset. Båda kunde också ta låset efter att motparten släppt det, så felet var utebliven ömsesidig uteslutning, inte ett obrukbart låsanrop. |
+| Delade lås i `shared/locks` | `flock` och POSIX-filsystemlås via `fcntl` underkändes i båda riktningarna. Med `directory-v1` blockerades värdens och gästens riktiga `store.WithLock` av motpartens lås på alla tre sökvägar, inga samtidiga räknaruppdateringar försvann, och värd och gäst vägrade ta över låset efter att gästen hade dödats. |
 | Agent och checks | Den omonterade testfilen och ej vidarebefordrade värdvariabler var osynliga; explicit `sandbox.env` nådde agenten. Värdinitierade checks och riktiga `neil check` och `neil merge` med `NEIL_SANDBOX_INNER=1` körde checks i Linux och skrev till samma build-cache. Merge använde en ny Git-tree och kunde inte återanvända föregående checkresultat. |
 | `none` | Direkt HTTPS till en känd publik IP och extern DNS-uppslagning nekades. Samma HTTPS-mål var nåbart med vanlig Docker-bridge. |
 | `allowlist` | Proxy-sidecaren startade på ett internt nät med separat bridge-anslutning. HTTPS till `example.com` passerade, `blocked.invalid` fick CONNECT 403 och loggades i `shared/sandbox-network.jsonl`. Direkt HTTPS utan proxy och extern DNS-uppslagning nekades. Det här är testade vägar, inte ett bevis för alla former av nätverkstrafik. |
 | Timeout/avbrott | Båda avbröt bevisligen startade agentcontainrar. `docker ps -a --filter label=neil.run=…` var tom efter varje avbrott. Sidecar och internt nät försvann vid normal stängning. |
-| Image och `neil doctor` | Riktig image med `/bin/sh`, `git` och `neil` för `linux/arm64` med samma version som värdbinären. `neil doctor` med sandbox-config hittade dem och varnade om den avstängda plattformen. |
+| Image och `neil doctor` | Riktig image med `/bin/sh`, `git` och `neil` för `linux/arm64` med samma version som värdbinären. `neil doctor` hittade dem och rapporterade den kontrollerade Desktop-versionen. Låsproben körs först vid run-start. |
 
-Docker Desktop måste kunna dela run-katalogen och alla övriga bind-mount-källor (**Settings → Resources → File sharing**). Ingen extra delning behövdes i den testade installationen. `TMPDIR=/private/tmp` väljer den fysiska sökvägen istället för symlänken `/tmp` om den behövs för en mountdiagnos; det löser inte låsningen. Aktivera inte bredare fildelning i ett försök att få låsen att fungera.
+Docker Desktop måste kunna dela run-katalogen och alla övriga bind-mount-källor (**Settings → Resources → File sharing**). Ingen extra delning behövdes i den testade installationen. `TMPDIR=/private/tmp` väljer den fysiska sökvägen istället för symlänken `/tmp` om den behövs för en mountdiagnos. Det gör inte att `flock` fungerar. Vid värdinitierade checks kan macOS returnera en kanonisk arbetskatalog under `/private/var` när run-katalogen monterats under `/var`. Neil mappar därför tillbaka sökvägen till den faktiska containermounten och nekar arbetskataloger utanför runnet.
 
-En separat engångsbuild med Go-overlay öppnade spärren bara för testbinären. Hela `neil run` med en kontrollerad agent, `neil check`, `neil merge` och patchutdata fungerade i både `none` och `allowlist` utan samtidiga skrivare. Den vanliga binären vägrade båda körningarna.
+Apple Silicon med Docker Desktop 4.93.0 (240920) tillåts i `none` och `allowlist`. Hela `neil run` med riktig produktionsbinär, kontrollerad agent, `neil check`, `neil merge` och patchutdata fungerade i båda lägena. `bridge` nekades och dess verifieringsflaggor var falska. Andra Desktop-buildar och Intel nekas. Ingen tyst lokal fallback.
 
-Låsfelet gäller oberoende av nätverksläge. `boundaryVerified` och `networkVerified` är därför båda `false` för macOS, och varken runner eller värd-CLI får falla tillbaka till lokal körning. Det riktiga opt-in-testet ska rapportera låsfelen tills en fungerande lösning har verifierats. Att bara flytta run-katalogen är inte en sådan lösning.
+Desktop-run använder en gemensam `directory-v1`-markör och atomiskt `mkdir` för låset. Värden verifierar båda låsriktningarna i den faktiska run-mounten före agentstart. Vid lyckad probe skrivs `lockProtocol`, `dockerDesktop`, `boundaryVerified` och `networkVerified` till `run.json`. Linux fortsätter med `flock`. De två protokollen använder samma namn: en äldre binär kan inte öppna en låskatalog som en skrivbar fil, och den nya kan inte ersätta en gammal låsfil med en katalog.
+
+Låskataloger kan inte automatiskt släppas när en innehavare dödas. Neil tar aldrig över ett övergivet lås; utgången är timeout istället för osamordnade ändringar. Stoppa det gamla runnet och starta ett nytt. Ta inte bort låskatalogen eller protokollmarkören under pågående run.
 
 ## Öppna frågor
 
 - Ska hooks och skills kunna sandboxas opt-in i ett senare steg, eller vara permanent utanför?
 - Ska `readOnlyMounts` vara generella eller bara namngivna profiler (till exempel `agentConfig: "pi"`) för att minska risken för att någon mountar in för mycket?
 - Ska `allowlist` tillåta godtyckliga domäner eller bara ett fast stöd för kända modell-API:er plus en uttrycklig lista?
-- Hur kan macOS dela run-tillstånd med en container utan att förlora garanterad serialisering mellan värd och container?
+- Vilka andra Docker Desktop-versioner och värdarkitekturer kan verifieras? Kan övergivna kataloglås hanteras operativt utan att en pågående skrivare kan kringgås?

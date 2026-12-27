@@ -90,7 +90,7 @@ func TestHostCLIWrapsChecksInRecordedSandboxUnlessInner(t *testing.T) {
 	env := map[string]string{"NEIL_RUN": runDir, "NEIL_AGENT": "agent-1"}
 	out, err := cli.Main([]string{"check"}, func(key string) string { return env[key] }, repo)
 	if runtime.GOOS != "linux" {
-		if err == nil || !strings.Contains(err.Error(), "only verified on Linux") {
+		if err == nil || !strings.Contains(err.Error(), "verified") {
 			t.Fatalf("host must reject sandboxed check, got %q, %v", out, err)
 		}
 		if _, err := os.Stat(filepath.Join(capture, "calls.log")); !os.IsNotExist(err) {

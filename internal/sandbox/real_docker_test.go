@@ -21,8 +21,8 @@ import (
 
 const realDockerVersion = "sandbox-boundary-test"
 
-// TestRealDockerBoundary deliberately probes candidate hosts, without changing
-// the production platform gate. A failed probe is a failed test, not a skip.
+// TestRealDockerBoundary runs the production path against an actual Docker
+// daemon. A failed probe is a failed test, not a skip.
 func TestRealDockerBoundary(t *testing.T) {
 	if os.Getenv("NEIL_DOCKER_TEST") != "1" {
 		t.Skip("set NEIL_DOCKER_TEST=1 to run real Docker sandbox tests")
@@ -44,7 +44,12 @@ func TestRealDockerBoundary(t *testing.T) {
 		}
 	}
 	buildNeil("linux", "neil-linux")
-	writeRealFixture(t, filepath.Join(contextDir, "Dockerfile"), "FROM "+base+"\nCOPY neil-linux /usr/local/bin/neil\nRUN command -v git && command -v curl && command -v flock\n")
+	worker := exec.Command("go", "test", "-c", "-o", filepath.Join(contextDir, "lock-worker"), ".")
+	worker.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	if out, err := worker.CombinedOutput(); err != nil {
+		t.Fatalf("build Linux lock worker: %v\n%s", err, out)
+	}
+	writeRealFixture(t, filepath.Join(contextDir, "Dockerfile"), "FROM "+base+"\nCOPY neil-linux /usr/local/bin/neil\nCOPY lock-worker /usr/local/bin/lock-worker\nRUN command -v git && command -v curl && command -v flock\n")
 	tag := "neil-sandbox-test:" + randomHex(4)
 	dockerReal(t, 3*time.Minute, "build", "-q", "--platform", "linux/"+runtime.GOARCH, "-t", tag, contextDir)
 	t.Cleanup(func() { dockerReal(t, 30*time.Second, "image", "rm", tag) })
@@ -101,7 +106,13 @@ func TestRealDockerBoundary(t *testing.T) {
 					checkRealDocker(t, rt, runDir, check, "")
 					assertRealOwner(t, filepath.Join(runDir, "guest-marker"))
 				})
-				t.Run("flock", func(t *testing.T) { testRealDockerFlock(t, rt) })
+				t.Run("locks", func(t *testing.T) {
+					if rt.desktop != "" {
+						testRealDockerDirectoryLocks(t, rt)
+					} else {
+						testRealDockerFlock(t, rt)
+					}
+				})
 			})
 		}
 	})
@@ -134,8 +145,8 @@ func TestRealDockerBoundary(t *testing.T) {
 		git(checkout, "config", "user.email", "agent-1@example.invalid")
 		git(checkout, "config", "commit.gpgsign", "false")
 		isolation := fmt.Sprintf(`test ! -e %q; test -z "${HOST_ONLY_SECRET+x}${NEIL_HOST_ONLY+x}"; test ! -S /var/run/docker.sock`, hostSecret)
-		checks := "set -eu; " + isolation + `; test "$(uname -s)" = Linux; test -n "$NEIL_BUILD_CACHE_DIR"; printf '%s\n' "$PWD" >> "$NEIL_BUILD_CACHE_DIR/checks"`
-		data, err := json.Marshal(map[string]any{"sandbox": cfg.Record(), "checks": checks, "initialAgents": 1, "peerReview": false})
+		checks := "set -eu; " + isolation + `; test -s agent.txt; test "$(uname -s)" = Linux; test -n "$NEIL_BUILD_CACHE_DIR"; printf '%s\n' "$PWD" >> "$NEIL_BUILD_CACHE_DIR/checks"`
+		data, err := json.Marshal(map[string]any{"sandbox": rt.Record(), "checks": checks, "initialAgents": 1, "peerReview": false})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +178,19 @@ func TestRealDockerBoundary(t *testing.T) {
 		if got := git(paths.TeamGit, "show", "main:agent.txt"); !strings.Contains(got, "merged") {
 			t.Fatalf("agent merge did not update main: %q", got)
 		}
-		checkRealDocker(t, rt, checkout, checks, cacheDir)
+		// A different tree prevents the host CLI from reusing a passing check
+		// written by the guest. The wrapper must actually run a container.
+		writeRealFixture(t, filepath.Join(checkout, "host-check.txt"), "host checkout\n")
+		git(checkout, "add", "host-check.txt")
+		git(checkout, "commit", "-qm", "host check")
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, filepath.Join(contextDir, "neil"), "check")
+		cmd.Dir = checkout
+		cmd.Env = append(os.Environ(), "NEIL_RUN="+runDir, "NEIL_AGENT=agent-1", "NEIL_BUILD_CACHE_DIR="+cacheDir, "NEIL_SANDBOX_INNER=")
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "check passed for tree") {
+			t.Fatalf("host CLI check: %v\n%s", err, out)
+		}
 		pathsChecked := strings.Fields(string(mustRead(t, filepath.Join(cacheDir, "checks"))))
 		if len(pathsChecked) != 3 || pathsChecked[0] != checkout || !strings.HasPrefix(pathsChecked[1], filepath.Join(runDir, "merge-")) || pathsChecked[2] != checkout {
 			t.Fatalf("expected inner check, inner merge check, and host-dispatched check: %q", pathsChecked)
@@ -318,11 +341,7 @@ func realDockerRuntime(t *testing.T, cfg Config, runDir, repo string) *Runtime {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	construct := NewRuntime
-	if !platformSupport(runtime.GOOS, cfg.Network).supported {
-		construct = newRuntime
-	}
-	rt, err := construct(ctx, cfg, runDir, repo, realDockerVersion, nil)
+	rt, err := NewRuntime(ctx, cfg, runDir, repo, realDockerVersion, nil)
 	if err != nil {
 		t.Fatalf("sandbox runtime: %v", err)
 	}

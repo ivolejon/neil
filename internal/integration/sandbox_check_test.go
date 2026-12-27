@@ -52,17 +52,17 @@ func TestRunChecksWithSandboxUsesContainer(t *testing.T) {
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rt := sandbox.NewChecksRuntime(sandbox.Config{
+	rt, err := sandbox.NewChecksRuntime(sandbox.Record{
 		Mode: "docker", Image: "img", Network: "none", CPUs: 1, MemoryMB: 256, PidsLimit: 64,
 	}, runDir)
 	if runtime.GOOS != "linux" {
-		if rt != nil {
-			t.Fatal("unexpected checks runtime on unsupported platform")
+		if rt != nil || err == nil {
+			t.Fatal("unexpected checks runtime for an unverified run")
 		}
-		return // the CLI tests assert that a rejected runtime cannot fall back to host checks
+		return
 	}
-	if rt == nil {
-		t.Fatal("expected a checks runtime")
+	if err != nil || rt == nil {
+		t.Fatalf("expected a checks runtime: %v", err)
 	}
 	out, err := RunChecksWithSandbox(context.Background(), rt, work, `pwd; echo cache=$NEIL_BUILD_CACHE_DIR`, "/cache/here")
 	if err != nil {

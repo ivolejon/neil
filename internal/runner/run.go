@@ -1557,6 +1557,15 @@ func Run(ctx context.Context, args []string, out io.Writer, executable, version 
 			return sandboxErr
 		}
 		c.sandboxRuntime = rt
+		record.Sandbox = rt.Record()
+		if record.Sandbox.DockerDesktop != "" {
+			// Publish the checked lock protocol before any agent commands can
+			// open the run. The initial (unverified) setup record stays false
+			// if the mount probe fails.
+			if err := writeJSON(runFile, record); err != nil {
+				return err
+			}
+		}
 		p.log("Sandbox: image=%s network=%s cpus=%d memoryMb=%d pidsLimit=%d\n", c.Sandbox.Image, c.Sandbox.Network, c.Sandbox.CPUs, c.Sandbox.MemoryMB, c.Sandbox.PidsLimit)
 	}
 	paths, err := store.EnsureSharedLayout(dir)

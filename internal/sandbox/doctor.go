@@ -26,12 +26,9 @@ func Doctor(ctx context.Context, cfg Config, version string) []DoctorCheck {
 	add := func(level, name, detail string) {
 		checks = append(checks, DoctorCheck{Level: level, Name: name, Detail: detail})
 	}
-	if !platformSupport(runtime.GOOS, cfg.Network).supported {
-		detail := "verified on Linux only; current host is " + runtime.GOOS
-		if runtime.GOOS == "darwin" {
-			detail += " (Docker Desktop bind mounts did not serialize host/container flock)"
-		}
-		add("warn", "sandbox platform", detail)
+	desktop := desktopCandidate(runtime.GOOS, runtime.GOARCH, cfg.Network)
+	if !desktop && !platformSupport(runtime.GOOS, cfg.Network).supported {
+		add("warn", "sandbox platform", unsupportedPlatform(cfg.Network).Error())
 	}
 	bin, err := exec.LookPath("docker")
 	if err != nil {
@@ -48,6 +45,13 @@ func Doctor(ctx context.Context, cfg Config, version string) []DoctorCheck {
 		return checks
 	}
 	add("ok", "sandbox daemon", strings.TrimSpace(serverVersion))
+	if desktop {
+		if err := r.requireVerifiedDesktop(probeCtx); err != nil {
+			add("fail", "sandbox platform", err.Error())
+			return checks
+		}
+		add("ok", "sandbox platform", verifiedDesktopBuild+"; run directory lock probe is performed at run start")
+	}
 	if security, err := r.docker(probeCtx, "info", "--format", "{{json .SecurityOptions}}"); err == nil {
 		if strings.Contains(strings.ToLower(security), "rootless") {
 			add("ok", "sandbox daemon mode", "rootless")

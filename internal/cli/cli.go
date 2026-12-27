@@ -169,17 +169,25 @@ func Main(argv []string, getenv func(string) string, cwd string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	if config.Sandbox != nil && config.Sandbox.LockProtocol != "" {
+		if config.Sandbox.LockProtocol != store.DirectoryLockProtocol {
+			return "", fmt.Errorf("unsupported run lock protocol %q", config.Sandbox.LockProtocol)
+		}
+		enabled, err := store.DirectoryLocksEnabled(w.runDir)
+		if err != nil {
+			return "", err
+		}
+		if !enabled {
+			return "", errors.New("sandbox run is missing its directory locking marker")
+		}
+	}
 	if config.Sandbox != nil && config.Sandbox.Mode == "docker" && getenv("NEIL_SANDBOX_INNER") != "1" {
 		// Host-side CLI commands wrap configured checks in the same sandbox
 		// recorded in run.json. Inside the sandbox the CLI runs checks
 		// natively in that container and must not nest another Docker.
-		w.sandbox = sandbox.NewChecksRuntime(sandbox.Config{
-			Mode: config.Sandbox.Mode, Image: config.Sandbox.Image, Network: config.Sandbox.Network,
-			CPUs: config.Sandbox.CPUs, MemoryMB: config.Sandbox.MemoryMB, PidsLimit: config.Sandbox.PidsLimit,
-			AllowHosts: config.Sandbox.AllowHosts,
-		}, w.runDir)
-		if w.sandbox == nil {
-			return "", fmt.Errorf("sandbox.mode \"docker\" is only verified on Linux; cannot run sandboxed checks here")
+		w.sandbox, err = sandbox.NewChecksRuntime(*config.Sandbox, w.runDir)
+		if err != nil {
+			return "", err
 		}
 	}
 	agent := getenv("NEIL_AGENT")

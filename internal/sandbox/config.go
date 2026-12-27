@@ -46,6 +46,8 @@ type Record struct {
 	AllowHosts       []string `json:"allowHosts,omitempty"`
 	BoundaryVerified bool     `json:"boundaryVerified"`
 	NetworkVerified  bool     `json:"networkVerified"`
+	LockProtocol     string   `json:"lockProtocol,omitempty"`
+	DockerDesktop    string   `json:"dockerDesktop,omitempty"`
 }
 
 // Defaults for resource limits when sandbox.mode is "docker".
@@ -229,8 +231,8 @@ type support struct {
 }
 
 // platformSupport records the supported boundary per host OS and network mode.
-// Docker Desktop on Darwin does not synchronize host and guest flock locks on
-// the shared run directory. Keep every mode disabled there (see the phase 5 plan).
+// This is the static Linux baseline. Docker Desktop verification is attached
+// to the runtime record only after probing its actual run directory.
 func platformSupport(goos, network string) support {
 	switch goos {
 	case "linux":

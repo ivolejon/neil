@@ -43,9 +43,10 @@ func EnsureSharedLayout(dir string) (Paths, error) {
 	return p, nil
 }
 
-// WithLock serializes writers in this run, even across processes. Lock files
-// stay in place to keep all contenders on the same inode. The kernel releases
-// the lock when its owner exits, including when an agent is killed mid-turn.
+// WithLock serializes writers in this run, even across processes. The default
+// protocol uses flock and the kernel releases it when the owner exits. Runs
+// explicitly marked for cross-kernel directory locks cannot recover a lock
+// abandoned by a killed process; they time out instead of stealing the lock.
 func WithLock(dir, name string, action func() error) error {
 	return WithLockTimeout(dir, name, 30*time.Second, action)
 }
@@ -57,7 +58,15 @@ func WithLockTimeout(dir, name string, timeout time.Duration, action func() erro
 	if err := os.MkdirAll(locks, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(locks, name+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	path := filepath.Join(locks, name+".lock")
+	directory, err := DirectoryLocksEnabled(dir)
+	if err != nil {
+		return err
+	}
+	if directory {
+		return withDirectoryLock(path, name, timeout, action)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}

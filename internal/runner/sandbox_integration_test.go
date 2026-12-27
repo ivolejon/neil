@@ -15,7 +15,9 @@ set -eu
 log() { printf '%s\n' "$*" >> "$CAPTURE_DIR/calls.log"; }
 log "$@"
 case "${1:-}" in
-version) echo 29.0; exit 0;;
+version)
+  if [[ "$*" == *".Server.Platform.Name"* ]]; then echo 'Docker Desktop 4.93.0 (240920)'; else echo 29.0; fi
+  exit 0;;
 info) echo '["name=rootless"]'; exit 0;;
 image) echo "linux|${FAKE_ARCH:-amd64}"; exit 0;;
 ps) exit 0;;
@@ -114,7 +116,7 @@ neil retire --reason "single merged"
 		"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false, "output": legacyPatchOnly,
 		"sandbox": map[string]any{"mode": "docker", "image": "ghcr.io/me/dev:test", "network": "none", "env": []string{"MODEL_KEY"}},
 	})
-	if runtime.GOOS != "linux" {
+	if !supportsSandboxFixtureHost() {
 		assertSandboxRejected(t, capture, err)
 		return
 	}
@@ -160,9 +162,13 @@ neil retire --reason "single merged"
 	}
 }
 
+func supportsSandboxFixtureHost() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"
+}
+
 func assertSandboxRejected(t *testing.T, capture string, err error) {
 	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "only verified on Linux") {
+	if err == nil || !strings.Contains(err.Error(), "not verified") {
 		t.Fatalf("expected fail-closed platform error, got %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(capture, "calls.log")); !os.IsNotExist(err) {
@@ -180,7 +186,7 @@ sleep 5
 		"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false, "timeoutSeconds": 1,
 		"sandbox": map[string]any{"mode": "docker", "image": "img", "network": "none"},
 	})
-	if runtime.GOOS != "linux" {
+	if !supportsSandboxFixtureHost() {
 		assertSandboxRejected(t, capture, err)
 		return
 	}

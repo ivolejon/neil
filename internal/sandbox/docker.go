@@ -39,6 +39,8 @@ type Runtime struct {
 
 	proxyToken    string
 	ownsAllowlist bool
+	desktop       string // verified Docker Desktop build, empty on the Linux baseline
+	reopened      bool   // host CLI reconstructed this runtime from run.json
 }
 
 // NewRuntime validates the sandbox configuration against the host, verifies
@@ -48,15 +50,17 @@ func NewRuntime(ctx context.Context, cfg Config, runDir, repo, version string, l
 	if !cfg.Enabled() {
 		return nil, nil
 	}
-	if !platformSupport(runtime.GOOS, cfg.Network).supported {
-		return nil, fmt.Errorf("sandbox.mode \"docker\" is only verified on Linux; use sandbox.mode \"off\" on %s", runtime.GOOS)
+	if platformSupport(runtime.GOOS, cfg.Network).supported {
+		return newRuntime(ctx, cfg, runDir, repo, version, logf, false)
 	}
-	return newRuntime(ctx, cfg, runDir, repo, version, logf)
+	if desktopCandidate(runtime.GOOS, runtime.GOARCH, cfg.Network) {
+		return newRuntime(ctx, cfg, runDir, repo, version, logf, true)
+	}
+	return nil, unsupportedPlatform(cfg.Network)
 }
 
-// newRuntime is also used by the real Docker tests to measure candidate hosts
-// without making them available to production callers.
-func newRuntime(ctx context.Context, cfg Config, runDir, repo, version string, logf func(string, ...any)) (*Runtime, error) {
+// newRuntime is also exercised by platform-independent tests with a fake CLI.
+func newRuntime(ctx context.Context, cfg Config, runDir, repo, version string, logf func(string, ...any), desktop bool) (*Runtime, error) {
 	mounts, err := cfg.Resolve(runDir, repo)
 	if err != nil {
 		return nil, err
@@ -81,6 +85,11 @@ func newRuntime(ctx context.Context, cfg Config, runDir, repo, version string, l
 	if _, err := r.docker(probeCtx, "version", "--format", "{{.Server.Version}}"); err != nil {
 		return nil, fmt.Errorf("sandbox.mode \"docker\" requires a reachable Docker daemon: %w", err)
 	}
+	if desktop {
+		if err := r.requireVerifiedDesktop(probeCtx); err != nil {
+			return nil, err
+		}
+	}
 	inspectCtx, inspectCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer inspectCancel()
 	info, err := r.docker(inspectCtx, "image", "inspect", "--format", "{{.Os}}|{{.Architecture}}", cfg.Image)
@@ -94,18 +103,32 @@ func newRuntime(ctx context.Context, cfg Config, runDir, repo, version string, l
 	if err := r.probeImage(ctx); err != nil {
 		return nil, err
 	}
+	if desktop {
+		if err := r.verifyDesktopLocks(ctx); err != nil {
+			return nil, err
+		}
+		r.desktop = verifiedDesktopBuild
+	}
 	r.cleanupOrphans(ctx, logf)
 	return r, nil
 }
 
-// NewChecksRuntime constructs the minimal runtime used by the host-side CLI
-// to run configured checks in the sandbox recorded in run.json. It performs
-// no probes; RunChecks fails with a clear Docker error if Docker is unavailable.
-func NewChecksRuntime(cfg Config, runDir string) *Runtime {
-	if !cfg.Enabled() || !platformSupport(runtime.GOOS, cfg.Network).supported {
-		return nil
+// NewChecksRuntime constructs the host-side check runtime from run.json.
+// A Darwin CLI must not reuse an old Linux-only or failed sandbox record.
+func NewChecksRuntime(record Record, runDir string) (*Runtime, error) {
+	cfg := Config{Mode: record.Mode, Image: record.Image, Network: record.Network,
+		CPUs: record.CPUs, MemoryMB: record.MemoryMB, PidsLimit: record.PidsLimit, AllowHosts: record.AllowHosts}
+	if !cfg.Enabled() {
+		return nil, nil
 	}
-	r := &Runtime{cfg: cfg, runDir: runDir}
+	r := &Runtime{cfg: cfg, runDir: runDir, reopened: true}
+	if runtime.GOOS != "linux" || record.DockerDesktop != "" || record.LockProtocol != "" {
+		if err := r.validateDesktopRecord(record); err != nil {
+			return nil, err
+		}
+	} else if !platformSupport(runtime.GOOS, cfg.Network).supported {
+		return nil, unsupportedPlatform(cfg.Network)
+	}
 	absRun, err := filepath.Abs(runDir)
 	if err != nil {
 		absRun = runDir
@@ -115,7 +138,7 @@ func NewChecksRuntime(cfg Config, runDir string) *Runtime {
 	if bin, err := exec.LookPath("docker"); err == nil {
 		r.dockerBin = bin
 	}
-	return r
+	return r, nil
 }
 
 func (r *Runtime) proxyName() string { return "neil-" + r.hash + "-proxy" }
@@ -628,6 +651,21 @@ func (r *Runtime) RunChecks(ctx context.Context, dir, checks, cacheDir string) (
 			return "", fmt.Errorf("sandbox.mode \"docker\" requires the docker CLI on PATH: %w", err)
 		}
 		r.dockerBin = bin
+	}
+	if r.desktop != "" {
+		var err error
+		dir, err = r.desktopWorkdir(dir)
+		if err != nil {
+			return "", err
+		}
+		if r.reopened {
+			probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			err := r.requireVerifiedDesktop(probeCtx)
+			cancel()
+			if err != nil {
+				return "", err
+			}
+		}
 	}
 	if r.cfg.Network == "allowlist" && !r.ownsAllowlist {
 		created, err := r.startAllowlist(ctx)
