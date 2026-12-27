@@ -2,6 +2,51 @@
 
 Detailed configuration and integration reference. Core usage lives in the [README](../README.md).
 
+## Team startup, peer coordination, and wakeups
+
+### Partitioned initial startup
+
+`partitionInitialAgents` defaults to `true`. With `initialAgents > 1`, only the first starter begins immediately. It publishes and claims structured work items; the runner then pre-claims one unowned, unblocked item per waiting starter and starts it with an explicit `Assigned work unit` prompt. If the first agent finishes a one-pass task without creating work items, waiting starters are retired without running a turn. Set `partitionInitialAgents: false` to start all configured agents concurrently.
+
+Each owner is expected to finish and merge its own work item directly. Agents are told not to wait for another agent's integration plan or permission, and not to sleep-poll their inbox.
+
+### Peer roster and direct coordination
+
+When other active agents exist, author prompts include a compact `Team roster (active peers)` section listing each peer's active work items, status, file scopes, open claims and dedicated-reviewer role. Agents are instructed to use direct `neil msg send <agent-N> "..."` messages for dependencies, overlaps, handoffs and blockers, to prefer direct peer messages over team broadcasts, and to reply/ack direct messages. Independent workers are asked to make a concrete first peer check-in to another worker rather than routing routine coordination through the coordinator. Single-agent runs omit the roster.
+
+`neil recruit` requests that name a claimed or done work item are rejected with a `work item` conflict reason, so waiting or finished work cannot spawn duplicate workers. Claims and recruits still use normalized near-duplicate checks.
+
+### Prompt context
+
+On the first author turn, the runner preloads bounded contents of safe relative file paths named in the task from team `main` (max 8 files, 8 KiB per file, 16 KiB total; missing, binary and oversized files are skipped). Reviewers receive a bounded diff from team `main` to the exact review head. Preloaded content is advisory context; agents still verify the exact head and run the configured check before approving or merging.
+
+### Idle wake policy
+
+An eligible idle agent wakes for targeted messages, review decisions, relevant work notes, an open review request, or a recruit that can start immediately while peers run. Informational `ONBOARD` and `RETIRE` board notes use `NoBoardWake` and do not wake idle peers on their own. Set `review.wakeIdle: false` to wait for the round to drain instead of waking idle agents mid-round. Dedicated reviewers are recruited read-only when no other active ordinary agent can review; after a changes-requested reviewer retires, a fresh dedicated reviewer may be recruited for a new head on the same branch.
+
+## Checks, build cache, and automatic merge
+
+### Authoritative check and exact-tree cache
+
+`neil check` runs the configured `checks` command once on a clean committed tree and records a passing result in `shared/check-results.jsonl` keyed by the exact tree object id and exact command. It reports an error if the working tree is dirty, so commit changes first. Failed checks are never cached. `neil merge`, `neil finish`, reviewer checks and auto-merge reuse a passing result only for the exact same tree and command; a changed tree runs the check again. The check command is always the authoritative merge gate.
+
+### Cross-run build cache
+
+`buildCacheDir` is opt-in and disabled by default. It accepts an absolute path or `~/...`. Neil canonicalizes existing symlinks, rejects paths inside the target repository or run directory, rejects non-directory roots and rejects group/world-writable roots. The cache is scoped by canonical repository identity (canonical `origin` URL when present, otherwise canonical repository path) in a private `0700` subdirectory, so unrelated repositories never share a cache and clones of the same repository do.
+
+Adapters, `neil check`, merge checks and auto-merge checks receive `NEIL_BUILD_CACHE_DIR` pointing at that scoped directory. Map it to tool-specific cache variables in `checks` or the adapter command, for example:
+
+```json
+{
+  "checks": "ZIG_LOCAL_CACHE_DIR=\"$NEIL_BUILD_CACHE_DIR/zig-local\" zig build test",
+  "buildCacheDir": "~/.cache/neil-build"
+}
+```
+
+### Automatic merge after review
+
+`review.autoMerge` defaults to `true`. When an idle author's review request has a valid exact-head approval, the runner merges it through the same approval and configured-check gate, writes `PATCH_SUMMARY` from the real merged files and check evidence, completes the author's claimed work items, and retires the author when no other open claim, unmerged request or claimed item remains. The author is woken only when the merge fails or other work remains. On a failed auto-merge, the author receives a direct failure reason. If auto-merge is disabled or a branch is approved without runner auto-merge, `neil finish <branch> --idea "..."` performs the same gate and finish steps manually; `neil merge <branch>` remains available for explicit merges.
+
 ## Runtime scheduling, hooks and skills
 
 ### Wake ramp and backoff
@@ -264,6 +309,9 @@ Open the printed run directory for `run.json` and the logs. `run.json` includes 
     recruit-requests.jsonl   Tasks queued for recruitment
     recruit-decisions.jsonl  Recruitment outcomes and any rejection reasons
     usage.jsonl              Reported tokens and cost by agent, turn, and model
+    work-items.jsonl         Append-only work item snapshots (open/claimed/done, owner, files, dependencies)
+    auto-reviewers.jsonl     Dedicated read-only reviewer assignments
+    auto-reviewer-outcomes.jsonl Reviewer submitted/skipped terminal outcomes
     team.git/                Local team repository
   turns/agent-1/t1/          Prompt, stdout, stderr, and turn metadata
 ```
@@ -305,7 +353,7 @@ Open the printed URL in a browser on the same machine. The server is read-only, 
 
 The view follows recorded turns, board entries and claims, messages, reviews, merges, and recruitment requests and decisions. Coordination & repository groups the panels as **Context** (board notes and claims), **Messages** (tabs for the message list and the zig-zag diagram), **Delivery** (tabs for Code & Git, Reviews and Merges; Code & Git is the default view) and **Team** (Recruitment), plus conditional Skill & hooks and Watchdog & hook actions panels. The **Turn timeline** panel has **Turns** and **Usage & cost** tabs sharing the same replay position and focus filter, and shows the recorded phase timing summary when present. Specialist test agents from the opt-in tester skill appear as separate lanes marked `Skill · <name>` and are excluded from the team's active and total counters. Bounded skill and hook lifecycle events and skill/watchdog actions from `shared/events.jsonl` appear as **Skill & hooks** and **Watchdog & hook actions** activity groups using whitelisted metadata only; older runs without that log are unchanged. It also shows an **Usage & cost** panel with known tokens and cost per agent and cumulatively over time, plus the number of unknown usage records/turns; missing usage is never rendered as zero, and legacy runs without `shared/usage.jsonl` show usage as unknown. Messages show sender → recipient with a protocol pill (`a2a` for a direct message, `broadcast` for the team) and a receipt pill. `Pending` means the message was not yet delivered at the selected time. `Delivered` means it was handed off in the recipient's next recorded turn. `Acked` means the recipient explicitly acknowledged it with `neil msg ack <id>`; `Ack X/Y` counts explicit acknowledgements for a team broadcast. Delivery and acknowledgement times are read from durable logs, with a conservative cursor fallback for older runs. Scrub or play the timeline to see activity at a selected time, filter by agent, or select **Jump to latest** to resume following new data. Select a timeline marker to show its event in a temporary toast; it auto-dismisses after a few seconds, closes on click elsewhere or Escape, and never stays pinned. An idle agent counts as active until its retirement marker, even in a completed replay. Older runs retain their original identities and filters; stable-agent runs without `agentLimitMode` still show a lifetime agent budget, and a legacy run without a finish marker may have an unknown state.
 
-**Code and Git view.** `neil dashboard [--show-code|--no-show-code] <run-directory>` shows committed code and Git details by default inside the **Delivery** panel in Coordination & repository, as the first and default **Code & Git** tab beside **Reviews** and **Merges** (either flag may appear before or after the run directory; the default is on). With `--no-show-code`, no `code` projection is present in the snapshot or API, no repository objects are read, and the tab shows only a short disabled hint. With code enabled, the tab updates live while the run is running: it shows committed branches with merge status, branch commits and contributors, changed files, and bounded unified diffs for active unmerged branches before merge; after merges it also shows team-branch commits with files and the aggregate files and unified diff from the run's recorded `base` to the committed team branch of `shared/team.git`. The dashboard labels this branch **Team branch** rather than `main`, so it is not mistaken for the target repository's `main` branch. A **Live file changes** log shows uncommitted working-tree file changes from validated `agents/agent-N/checkout` directories as one newest-first stream (file path, status, `+/-`, updated time and bounded diff), without per-agent grouping; changes are pushed over `/api/events` as files are written. Replay cuts commits, branches, branch diffs/files, live working-tree entries and the aggregate diff by the selected time; future changes are not shown. `neil dashboard` never checks out a branch or serves an arbitrary file: committed content comes only from the verified bare team repository, and live files are read only from regular files inside validated agent checkouts with symlinks rejected and output bounded; prompts, stdout/stderr, repository metadata outside those checkouts and arbitrary paths are never read. Branch names and committed text are rendered with DOM text nodes only and code text uses a compact monospace font. Output is bounded and sets `truncated: true` when capped (diff bytes, commits, branches, files). Missing/unsafe team repositories or legacy runs without one show a safe unavailable message instead of failing the dashboard. The existing loopback binding, exact Host check, CSP and symlink protections apply unchanged.
+**Code and Git view.** `neil dashboard [--show-code|--no-show-code] <run-directory>` shows committed code and Git details by default inside the **Delivery** panel in Coordination & repository, as the first and default **Code & Git** tab beside **Reviews** and **Merges** (either flag may appear before or after the run directory; the default is on). With `--no-show-code`, no `code` projection is present in the snapshot or API, no repository objects are read, and the tab shows only a short disabled hint. With code enabled, the tab updates live while the run is running: it shows committed branches with merge status, branch commits and contributors, changed files, and bounded unified diffs for active unmerged branches before merge; after merges it also shows team-branch commits with files and the aggregate files and unified diff from the run's recorded `base` to the committed team branch of `shared/team.git`. The dashboard labels this branch **Team branch** rather than `main`, so it is not mistaken for the target repository's `main` branch. A **Live changes** tree shows uncommitted working-tree file changes from validated `agents/agent-N/checkout` directories grouped into collapsible folders and files (path, status, `+/-`, updated time and lazy-loaded bounded diff); recently changed files receive a visual pulse and services are not grouped per agent. Git details (committed branches, commits, files and diffs) sit in a collapsible disclosure below it. Changes are pushed over `/api/events` as files are written. Replay cuts commits, branches, branch diffs/files, live working-tree entries and the aggregate diff by the selected time; future changes are not shown. `neil dashboard` never checks out a branch or serves an arbitrary file: committed content comes only from the verified bare team repository, and live files are read only from regular files inside validated agent checkouts with symlinks rejected and output bounded; prompts, stdout/stderr, repository metadata outside those checkouts and arbitrary paths are never read. Branch names and committed text are rendered with DOM text nodes only and code text uses a compact monospace font. Output is bounded and sets `truncated: true` when capped (diff bytes, commits, branches, files). Missing/unsafe team repositories or legacy runs without one show a safe unavailable message instead of failing the dashboard. The existing loopback binding, exact Host check, CSP and symlink protections apply unchanged.
 
 The dashboard shows records, not agent thoughts or process liveness: an abruptly stopped run can leave a turn marked open. It shows the result branch at the completed point in the timeline, if one was published. It doesn't serve patch paths, prompts, adapter output, or repository files; the code view (on by default, disabled with `--no-show-code`) is the only exception and exposes bounded committed branch and team-branch objects and live uncommitted files/diffs from validated agent checkouts. Board entries, messages, and recruitment tasks may still contain sensitive local text, so don't forward the server or share its content indiscriminately.
 
