@@ -46,11 +46,20 @@ func Doctor(ctx context.Context, cfg Config, version string) []DoctorCheck {
 	}
 	add("ok", "sandbox daemon", strings.TrimSpace(serverVersion))
 	if desktop {
-		if err := r.requireVerifiedDesktop(probeCtx); err != nil {
+		build, err := r.daemonDesktopBuild(probeCtx)
+		if err != nil {
 			add("fail", "sandbox platform", err.Error())
 			return checks
 		}
-		add("ok", "sandbox platform", verifiedDesktopBuild+"; run directory lock probe is performed at run start")
+		switch {
+		case isVerifiedDesktopBuild(build):
+			add("ok", "sandbox platform", build+" (verified); run directory lock probe is performed at run start")
+		case cfg.AllowUnverifiedDesktop:
+			add("warn", "sandbox platform", fmt.Sprintf("%s is not a verified Docker Desktop build (%s); runtime probes still run and run.json records boundaryVerified=false", build, verifiedDesktopDetail()))
+		default:
+			add("fail", "sandbox platform", unverifiedDesktopError(build).Error())
+			return checks
+		}
 	}
 	if security, err := r.docker(probeCtx, "info", "--format", "{{json .SecurityOptions}}"); err == nil {
 		if strings.Contains(strings.ToLower(security), "rootless") {

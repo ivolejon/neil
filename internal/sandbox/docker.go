@@ -37,10 +37,11 @@ type Runtime struct {
 	mounts    []Mount
 	env       map[string]string
 
-	proxyToken    string
-	ownsAllowlist bool
-	desktop       string // verified Docker Desktop build, empty on the Linux baseline
-	reopened      bool   // host CLI reconstructed this runtime from run.json
+	proxyToken      string
+	ownsAllowlist   bool
+	desktop         string // Docker Desktop build in use, empty on the Linux baseline
+	desktopVerified bool   // true only for a build in verifiedDesktopBuilds
+	reopened        bool   // host CLI reconstructed this runtime from run.json
 }
 
 // NewRuntime validates the sandbox configuration against the host, verifies
@@ -85,10 +86,18 @@ func newRuntime(ctx context.Context, cfg Config, runDir, repo, version string, l
 	if _, err := r.docker(probeCtx, "version", "--format", "{{.Server.Version}}"); err != nil {
 		return nil, fmt.Errorf("sandbox.mode \"docker\" requires a reachable Docker daemon: %w", err)
 	}
+	var desktopBuild string
+	desktopVerified := false
 	if desktop {
-		if err := r.requireVerifiedDesktop(probeCtx); err != nil {
+		build, err := r.daemonDesktopBuild(probeCtx)
+		if err != nil {
 			return nil, err
 		}
+		desktopVerified = isVerifiedDesktopBuild(build)
+		if !desktopVerified && !cfg.AllowUnverifiedDesktop {
+			return nil, unverifiedDesktopError(build)
+		}
+		desktopBuild = build
 	}
 	inspectCtx, inspectCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer inspectCancel()
@@ -107,7 +116,8 @@ func newRuntime(ctx context.Context, cfg Config, runDir, repo, version string, l
 		if err := r.verifyDesktopLocks(ctx); err != nil {
 			return nil, err
 		}
-		r.desktop = verifiedDesktopBuild
+		r.desktop = desktopBuild
+		r.desktopVerified = desktopVerified
 	}
 	r.cleanupOrphans(ctx, logf)
 	return r, nil
@@ -660,10 +670,13 @@ func (r *Runtime) RunChecks(ctx context.Context, dir, checks, cacheDir string) (
 		}
 		if r.reopened {
 			probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			err := r.requireVerifiedDesktop(probeCtx)
+			actual, err := r.daemonDesktopBuild(probeCtx)
 			cancel()
 			if err != nil {
 				return "", err
+			}
+			if actual != r.desktop {
+				return "", fmt.Errorf("sandbox run was recorded with Docker Desktop %q, but the daemon reports %q", r.desktop, actual)
 			}
 		}
 	}

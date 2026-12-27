@@ -1,6 +1,6 @@
 # Opt-in container-sandbox för agenter
 
-Status: Faser 1–4 implementerade. Fas 5 verifierad för Docker Desktop 4.93.0 (240920) på Apple Silicon med `none` och `allowlist`, efter byte från `flock` till atomiska låskataloger för dessa runs. Ersätter den parkerade `11-sandbox-senare.md` som togs bort i `a4c104a`.
+Status: Faser 1–4 implementerade. Fas 5 verifierad för Docker Desktop 4.93.0 (240920) på Apple Silicon med `none` och `allowlist`, efter byte från `flock` till atomiska låskataloger för dessa runs. Verifierade Desktop-builds hålls i en lista; andra builds kräver uttrycklig opt-in och redovisas som overifierade. Ersätter den parkerade `11-sandbox-senare.md` som togs bort i `a4c104a`.
 
 ## Bakgrund
 
@@ -151,7 +151,7 @@ Testmiljö: Mac15,6 (Apple M3 Pro), macOS 26.6.2 (25G83), Docker Desktop 4.93.0 
 
 Docker Desktop måste kunna dela run-katalogen och alla övriga bind-mount-källor (**Settings → Resources → File sharing**). Ingen extra delning behövdes i den testade installationen. `TMPDIR=/private/tmp` väljer den fysiska sökvägen istället för symlänken `/tmp` om den behövs för en mountdiagnos. Det gör inte att `flock` fungerar. Vid värdinitierade checks kan macOS returnera en kanonisk arbetskatalog under `/private/var` när run-katalogen monterats under `/var`. Neil mappar därför tillbaka sökvägen till den faktiska containermounten och nekar arbetskataloger utanför runnet.
 
-Apple Silicon med Docker Desktop 4.93.0 (240920) tillåts i `none` och `allowlist`. Hela `neil run` med riktig produktionsbinär, kontrollerad agent, `neil check`, `neil merge` och patchutdata fungerade i båda lägena. `bridge` nekades och dess verifieringsflaggor var falska. Andra Desktop-buildar och Intel nekas. Ingen tyst lokal fallback.
+Apple Silicon med Docker Desktop 4.93.0 (240920) tillåts i `none` och `allowlist`. Hela `neil run` med riktig produktionsbinär, kontrollerad agent, `neil check`, `neil merge` och patchutdata fungerade i båda lägena. `bridge` nekades och dess verifieringsflaggor var falska. Andra Desktop-buildar och Intel nekas som standard. Fler verifierade byggen läggs till i listan utan kodändring. Med `sandbox.allowUnverifiedDesktop: true` släpps ett annat Apple Silicon-bygge igenom efter samma runtime-probes, men `run.json` sätter `boundaryVerified` och `networkVerified` till false och utelämnar `dockerDesktopVerified`; värd-CLI kräver att daemonens bygge matchar det inspelade bygget.
 
 Desktop-run använder en gemensam `directory-v1`-markör och atomiskt `mkdir` för låset. Värden verifierar båda låsriktningarna i den faktiska run-mounten före agentstart. Vid lyckad probe skrivs `lockProtocol`, `dockerDesktop`, `boundaryVerified` och `networkVerified` till `run.json`. Linux fortsätter med `flock`. De två protokollen använder samma namn: en äldre binär kan inte öppna en låskatalog som en skrivbar fil, och den nya kan inte ersätta en gammal låsfil med en katalog.
 
@@ -162,4 +162,4 @@ Låskataloger kan inte automatiskt släppas när en innehavare dödas. Neil tar 
 - Ska hooks och skills kunna sandboxas opt-in i ett senare steg, eller vara permanent utanför?
 - Ska `readOnlyMounts` vara generella eller bara namngivna profiler (till exempel `agentConfig: "pi"`) för att minska risken för att någon mountar in för mycket?
 - Ska `allowlist` tillåta godtyckliga domäner eller bara ett fast stöd för kända modell-API:er plus en uttrycklig lista?
-- Vilka andra Docker Desktop-versioner och värdarkitekturer kan verifieras? Kan övergivna kataloglås hanteras operativt utan att en pågående skrivare kan kringgås?
+- Vilka andra Docker Desktop-versioner och värdarkitekturer ska föras in i listan över verifierade byggen? Kan övergivna kataloglås hanteras operativt utan att en pågående skrivare kan kringgås?

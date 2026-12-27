@@ -16,15 +16,16 @@ import (
 
 // Config is the parsed sandbox object from a Neil config file.
 type Config struct {
-	Mode           string   `json:"mode"`
-	Image          string   `json:"image,omitempty"`
-	Network        string   `json:"network,omitempty"`
-	CPUs           int      `json:"cpus,omitempty"`
-	MemoryMB       int      `json:"memoryMb,omitempty"`
-	PidsLimit      int      `json:"pidsLimit,omitempty"`
-	Env            []string `json:"env,omitempty"`
-	ReadOnlyMounts []Mount  `json:"readOnlyMounts,omitempty"`
-	AllowHosts     []string `json:"allowHosts,omitempty"`
+	Mode                   string   `json:"mode"`
+	Image                  string   `json:"image,omitempty"`
+	Network                string   `json:"network,omitempty"`
+	CPUs                   int      `json:"cpus,omitempty"`
+	MemoryMB               int      `json:"memoryMb,omitempty"`
+	PidsLimit              int      `json:"pidsLimit,omitempty"`
+	Env                    []string `json:"env,omitempty"`
+	ReadOnlyMounts         []Mount  `json:"readOnlyMounts,omitempty"`
+	AllowHosts             []string `json:"allowHosts,omitempty"`
+	AllowUnverifiedDesktop bool     `json:"allowUnverifiedDesktop,omitempty"`
 }
 
 // Mount is one explicit read-only host path exposed inside the container.
@@ -37,17 +38,18 @@ type Mount struct {
 // needed to describe and reproduce the check environment, never environment
 // values or mount sources.
 type Record struct {
-	Mode             string   `json:"mode"`
-	Image            string   `json:"image,omitempty"`
-	Network          string   `json:"network,omitempty"`
-	CPUs             int      `json:"cpus,omitempty"`
-	MemoryMB         int      `json:"memoryMb,omitempty"`
-	PidsLimit        int      `json:"pidsLimit,omitempty"`
-	AllowHosts       []string `json:"allowHosts,omitempty"`
-	BoundaryVerified bool     `json:"boundaryVerified"`
-	NetworkVerified  bool     `json:"networkVerified"`
-	LockProtocol     string   `json:"lockProtocol,omitempty"`
-	DockerDesktop    string   `json:"dockerDesktop,omitempty"`
+	Mode                  string   `json:"mode"`
+	Image                 string   `json:"image,omitempty"`
+	Network               string   `json:"network,omitempty"`
+	CPUs                  int      `json:"cpus,omitempty"`
+	MemoryMB              int      `json:"memoryMb,omitempty"`
+	PidsLimit             int      `json:"pidsLimit,omitempty"`
+	AllowHosts            []string `json:"allowHosts,omitempty"`
+	BoundaryVerified      bool     `json:"boundaryVerified"`
+	NetworkVerified       bool     `json:"networkVerified"`
+	LockProtocol          string   `json:"lockProtocol,omitempty"`
+	DockerDesktop         string   `json:"dockerDesktop,omitempty"`
+	DockerDesktopVerified bool     `json:"dockerDesktopVerified,omitempty"`
 }
 
 // Defaults for resource limits when sandbox.mode is "docker".
@@ -76,6 +78,7 @@ func Parse(raw any) (Config, error) {
 	known := map[string]bool{
 		"mode": true, "image": true, "network": true, "cpus": true, "memoryMb": true,
 		"pidsLimit": true, "env": true, "readOnlyMounts": true, "allowHosts": true,
+		"allowUnverifiedDesktop": true,
 	}
 	for key := range obj {
 		if !known[key] {
@@ -113,6 +116,13 @@ func Parse(raw any) (Config, error) {
 		return Config{}, fmt.Errorf("sandbox.network must be \"none\", \"bridge\" or \"allowlist\"")
 	}
 	c.Network = network
+	if v, present := obj["allowUnverifiedDesktop"]; present && v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			return Config{}, fmt.Errorf("sandbox.allowUnverifiedDesktop must be a boolean")
+		}
+		c.AllowUnverifiedDesktop = b
+	}
 	integer := func(name string, fallback, min, max int) (int, error) {
 		v, present := obj[name]
 		if !present || v == nil {

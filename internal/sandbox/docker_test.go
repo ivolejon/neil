@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ivolejon/neil/internal/store"
 )
 
 const fakeDockerScript = `#!/bin/bash
@@ -190,18 +192,19 @@ func TestDesktopRuntimeChecksBuildAndSharedLockBeforeVerification(t *testing.T) 
 	f := newFakeDocker(t)
 	cfg := Config{Mode: "docker", Image: "img", Network: "allowlist", CPUs: 1, MemoryMB: 128, PidsLimit: 16}
 	runDir, repo := t.TempDir(), t.TempDir()
-	if rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, true); rt != nil || err == nil || !strings.Contains(err.Error(), "requires verified") {
+	if rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, true); rt != nil || err == nil || !strings.Contains(err.Error(), "requires a verified Docker Desktop build") {
 		t.Fatalf("unverified Docker Desktop result: %v, %v", rt, err)
 	}
 	if strings.Contains(f.calls(), "image inspect") || strings.Contains(f.calls(), "\nrun ") {
 		t.Fatalf("unverified Docker Desktop should not start containers: %s", f.calls())
 	}
-	t.Setenv("FAKE_DESKTOP_BUILD", verifiedDesktopBuild)
+	verified := verifiedDesktopBuilds[0]
+	t.Setenv("FAKE_DESKTOP_BUILD", verified)
 	rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record := rt.Record(); !record.BoundaryVerified || !record.NetworkVerified || record.LockProtocol == "" || record.DockerDesktop != verifiedDesktopBuild {
+	if record := rt.Record(); !record.BoundaryVerified || !record.NetworkVerified || !record.DockerDesktopVerified || record.LockProtocol == "" || record.DockerDesktop != verified {
 		t.Fatalf("unexpected runtime record: %+v", record)
 	}
 	if strings.Contains(f.calls(), "network create") || strings.Count(f.calls(), "--network none") != 3 {
@@ -210,6 +213,40 @@ func TestDesktopRuntimeChecksBuildAndSharedLockBeforeVerification(t *testing.T) 
 	t.Setenv("FAKE_LOCK_PROBE_FAIL", "1")
 	if rt, err := newRuntime(context.Background(), cfg, t.TempDir(), repo, "test", nil, true); rt != nil || err == nil || !strings.Contains(err.Error(), "failed the shared lock probe") {
 		t.Fatalf("failed Desktop lock probe should not return a runtime: %v, %v", rt, err)
+	}
+}
+
+func TestVerifiedDesktopBuildList(t *testing.T) {
+	if !isVerifiedDesktopBuild("Docker Desktop 4.93.0 (240920)") {
+		t.Fatal("4.93.0 (240920) must be a verified Desktop build")
+	}
+	for _, build := range []string{"", "Docker Desktop 4.94.0 (1)", "Docker Desktop 4.93.0", "docker desktop 4.93.0 (240920)"} {
+		if isVerifiedDesktopBuild(build) {
+			t.Errorf("expected %q to be unverified", build)
+		}
+	}
+}
+
+func TestUnverifiedDesktopOptInProbesButRecordsUnverified(t *testing.T) {
+	f := newFakeDocker(t)
+	build := "Docker Desktop 4.94.0 (999999)"
+	t.Setenv("FAKE_DESKTOP_BUILD", build)
+	cfg := Config{Mode: "docker", Image: "img", Network: "none", CPUs: 1, MemoryMB: 128, PidsLimit: 16}
+	runDir, repo := t.TempDir(), t.TempDir()
+	if rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, true); rt != nil || err == nil || !strings.Contains(err.Error(), "allowUnverifiedDesktop") {
+		t.Fatalf("unverified build without opt-in: %v, %v", rt, err)
+	}
+	cfg.AllowUnverifiedDesktop = true
+	rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := rt.Record()
+	if record.BoundaryVerified || record.NetworkVerified || record.DockerDesktopVerified || record.DockerDesktop != build || record.LockProtocol != store.DirectoryLockProtocol {
+		t.Fatalf("unexpected unverified record: %+v", record)
+	}
+	if !strings.Contains(f.calls(), "image inspect") || strings.Count(f.calls(), "--network none") != 3 {
+		t.Fatalf("unverified opt-in must still run image and lock probes: %s", f.calls())
 	}
 }
 

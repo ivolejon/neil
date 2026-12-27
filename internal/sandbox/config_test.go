@@ -36,6 +36,10 @@ func TestParseDockerDefaults(t *testing.T) {
 	if !cfg.Enabled() || cfg.CPUs != DefaultCPUs || cfg.MemoryMB != DefaultMemoryMB || cfg.PidsLimit != DefaultPidsLimit {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
+	optIn, err := parse(t, `{"mode":"docker","image":"x","network":"none","allowUnverifiedDesktop":true}`)
+	if err != nil || !optIn.AllowUnverifiedDesktop {
+		t.Fatalf("allowUnverifiedDesktop opt-in = %+v, %v", optIn, err)
+	}
 	record := cfg.Record()
 	if record == nil || record.Mode != "docker" || record.Image != cfg.Image {
 		t.Fatalf("unexpected record: %+v", record)
@@ -75,6 +79,8 @@ func TestParseValidation(t *testing.T) {
 		{`{"mode":"docker","image":"--privileged","network":"none"}`, "sandbox.image must be"},
 		{`{"mode":"docker","image":"x"}`, "sandbox.network is required"},
 		{`{"mode":"docker","image":"x","network":"host"}`, "sandbox.network must be"},
+		{`{"mode":"docker","image":"x","network":"none","allowUnverifiedDesktop":"yes"}`, "sandbox.allowUnverifiedDesktop must be a boolean"},
+		{`{"mode":"docker","image":"x","network":"none","allowUnverifiedDesktop":1}`, "sandbox.allowUnverifiedDesktop must be a boolean"},
 		{`{"mode":"docker","image":"x","network":"none","cpus":0}`, "sandbox.cpus must be an integer"},
 		{`{"mode":"docker","image":"x","network":"none","cpus":1.5}`, "sandbox.cpus must be an integer"},
 		{`{"mode":"docker","image":"x","network":"none","memoryMb":64}`, "sandbox.memoryMb must be an integer"},

@@ -13,9 +13,27 @@ import (
 	"github.com/ivolejon/neil/internal/store"
 )
 
-// Only the tested Desktop build is admitted. In addition, each run must pass
-// a bidirectional lock probe on its actual file share before agents can start.
-const verifiedDesktopBuild = "Docker Desktop 4.93.0 (240920)"
+// verifiedDesktopBuilds lists the Docker Desktop server builds that passed the
+// macOS boundary verification. Every other build is rejected unless
+// sandbox.allowUnverifiedDesktop is set; even then all runtime probes still
+// run and run.json records boundaryVerified=false.
+var verifiedDesktopBuilds = []string{"Docker Desktop 4.93.0 (240920)"}
+
+func isVerifiedDesktopBuild(name string) bool {
+	name = strings.TrimSpace(name)
+	for _, build := range verifiedDesktopBuilds {
+		if name == build {
+			return true
+		}
+	}
+	return false
+}
+
+func verifiedDesktopDetail() string { return strings.Join(verifiedDesktopBuilds, ", ") }
+
+func unverifiedDesktopError(build string) error {
+	return fmt.Errorf("sandbox requires a verified Docker Desktop build on macOS (%s), got %q; set sandbox.allowUnverifiedDesktop true to run with every runtime probe but unverified boundary flags", verifiedDesktopDetail(), build)
+}
 
 func desktopCandidate(goos, arch, network string) bool {
 	return goos == "darwin" && arch == "arm64" && (network == "none" || network == "allowlist")
@@ -25,15 +43,16 @@ func unsupportedPlatform(network string) error {
 	return fmt.Errorf("sandbox.mode \"docker\" with network %q is not verified on %s/%s; supported hosts are Linux and the verified Apple Silicon Docker Desktop build (none or allowlist); use sandbox.mode \"off\"", network, runtime.GOOS, runtime.GOARCH)
 }
 
-func (r *Runtime) requireVerifiedDesktop(ctx context.Context) error {
+func (r *Runtime) daemonDesktopBuild(ctx context.Context) (string, error) {
 	name, err := r.docker(ctx, "version", "--format", "{{.Server.Platform.Name}}")
 	if err != nil {
-		return fmt.Errorf("identify Docker Desktop daemon: %w: %s", err, strings.TrimSpace(name))
+		return "", fmt.Errorf("identify Docker Desktop daemon: %w: %s", err, strings.TrimSpace(name))
 	}
-	if strings.TrimSpace(name) != verifiedDesktopBuild {
-		return fmt.Errorf("sandbox requires verified %s on macOS, got %q", verifiedDesktopBuild, strings.TrimSpace(name))
+	build := strings.TrimSpace(name)
+	if build == "" {
+		return "", errors.New("Docker Desktop daemon did not report a platform name")
 	}
-	return nil
+	return build, nil
 }
 
 // Record describes the checked runtime rather than inferring Desktop support
@@ -41,10 +60,11 @@ func (r *Runtime) requireVerifiedDesktop(ctx context.Context) error {
 func (r *Runtime) Record() *Record {
 	record := r.cfg.Record()
 	if r.desktop != "" {
-		record.BoundaryVerified = true
-		record.NetworkVerified = true
 		record.LockProtocol = store.DirectoryLockProtocol
 		record.DockerDesktop = r.desktop
+		record.DockerDesktopVerified = r.desktopVerified
+		record.BoundaryVerified = r.desktopVerified
+		record.NetworkVerified = r.desktopVerified
 	}
 	return record
 }
@@ -53,8 +73,15 @@ func (r *Runtime) validateDesktopRecord(record Record) error {
 	if !desktopCandidate(runtime.GOOS, runtime.GOARCH, record.Network) {
 		return unsupportedPlatform(record.Network)
 	}
-	if !record.BoundaryVerified || !record.NetworkVerified || record.DockerDesktop != verifiedDesktopBuild || record.LockProtocol != store.DirectoryLockProtocol {
-		return errors.New("sandbox run has no verified Docker Desktop lock record; cannot run host-side checks")
+	if record.LockProtocol != store.DirectoryLockProtocol {
+		return errors.New("sandbox run has no Docker Desktop lock record; cannot run host-side checks")
+	}
+	if record.DockerDesktop == "" {
+		return errors.New("sandbox run has no recorded Docker Desktop build; cannot run host-side checks")
+	}
+	verified := isVerifiedDesktopBuild(record.DockerDesktop)
+	if record.BoundaryVerified != verified || record.NetworkVerified != verified {
+		return fmt.Errorf("sandbox run boundary flags do not match Docker Desktop build %q", record.DockerDesktop)
 	}
 	ok, err := store.DirectoryLocksEnabled(r.runDir)
 	if err != nil {
@@ -64,6 +91,7 @@ func (r *Runtime) validateDesktopRecord(record Record) error {
 		return errors.New("sandbox run is missing its directory locking marker; cannot run host-side checks")
 	}
 	r.desktop = record.DockerDesktop
+	r.desktopVerified = verified
 	return nil
 }
 
