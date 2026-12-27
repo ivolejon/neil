@@ -283,8 +283,8 @@ func (r runFiles) run() (runRecord, error) {
 	}
 	if run.InitialAgents != nil {
 		initial := *run.InitialAgents
-		if run.Workers != 0 || initial < 1 || initial > 2 || run.MaxAgents < initial || run.MaxAgents > 256 {
-			return run, errors.New("invalid run.json: expected 1–2 initial agents within an agent limit of at most 256")
+		if run.Workers != 0 || initial < 1 || initial > run.MaxAgents || run.MaxAgents > 256 {
+			return run, errors.New("invalid run.json: expected 1..maxAgents initial agents within an agent limit of at most 256")
 		}
 		if run.AgentsUsed != nil && (*run.AgentsUsed < 0 || (run.AgentLimitMode != "concurrent" && *run.AgentsUsed > run.MaxAgents)) {
 			return run, errors.New("invalid run.json: agentsUsed out of range for this run")

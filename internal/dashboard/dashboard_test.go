@@ -79,6 +79,19 @@ func TestSnapshotProjectsPublishedActivity(t *testing.T) {
 
 const agentRun = `{"base":"abc123","initialAgents":1,"maxAgents":4,"agentsUsed":2,"turnsByAgent":{"agent-1":1,"agent-2":1},"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:06Z"}`
 
+func TestSnapshotAcceptsMoreThanTwoInitialAgents(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "run.json", `{"base":"abc123","initialAgents":6,"maxAgents":6,"agentsUsed":6,"status":"completed","startedAt":"2026-02-01T10:00:00Z","finishedAt":"2026-02-01T10:00:06Z"}`)
+	publish(t, dir, "turns/agent-6/t1/turn.json", `{"slot":"agent-6","account":"agent-6","turn":1,"startedAt":"2026-02-01T10:00:01Z","status":"completed","durationMs":1000}`)
+	s, err := runFiles(dir).snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.InitialAgents == nil || *s.InitialAgents != 6 || s.MaxAgents != 6 || len(s.Turns) != 1 {
+		t.Fatalf("unexpected snapshot: %+v", s.runRecord)
+	}
+}
+
 func TestStableAgentSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	publish(t, dir, "run.json", agentRun)

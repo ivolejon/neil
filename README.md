@@ -14,10 +14,11 @@ You provide a Git repository and a task. Agents share the same goal, choose what
 
 - Neil starts with **one agent** by default (`initialAgents: 1`). For a large task, agents can publish independent work items and recruit more agents with `neil recruit`, or you can start with more agents through `initialAgents`.
 - Each agent gets its own checkout cloned from a local bare team repository. Agents work on branches and push them back to the team repository.
-- Agents coordinate through a shared board, direct and team messages, and structured work items. Duplicate claims and recruitment requests are rejected with a clear conflict message.
-- Peer review is on by default (`peerReview: true`). A reviewer can approve the exact commit, and Neil recruits a dedicated read-only reviewer when no other agent can take the review.
-- With `review.autoMerge` enabled (the default), the runner merges an approved branch after the configured checks pass, writes `PATCH_SUMMARY`, completes the author's work items, and retires the author when no work remains. The author is woken only if the merge fails or more work remains. `neil finish` is the manual path.
-- A passing check is cached for the exact tree and command. `buildCacheDir` optionally shares tool-specific build caches between checkouts and runs.
+- Agents coordinate through a shared board, direct and team messages, and structured work items. Each prompt includes an active-peer roster with work items, file scopes and claims, and agents are asked to send targeted direct peer messages instead of routing routine coordination through one agent. Duplicate claims and recruitment requests for already claimed or done work items are rejected with a clear conflict message.
+- Peer review is on by default (`peerReview: true`). A reviewer can approve the exact commit, and Neil recruits a dedicated read-only reviewer when no other agent can take the review. Reviewers receive a bounded exact-head diff and normally approve or request changes plus retire in one chained shell call.
+- With `review.autoMerge` enabled (the default), the runner merges an approved branch after the configured checks pass, writes `PATCH_SUMMARY`, completes the author's work items, and retires the author when no work remains. The author is woken only if the merge fails, changes were requested or more work remains. `neil finish` is the manual path.
+- Idle agents wake for targeted messages, review decisions, relevant work notes and open review requests. Informational onboarding and retirement notes do not wake an idle peer on their own.
+- A passing check is cached for the exact tree and command. `buildCacheDir` optionally shares tool-specific build caches between checkouts and runs of the same repository in a private, repository-scoped directory.
 - A run completes when there are no runnable agents and no pending first turns. On a failed or timed-out run, Neil records the failure in `run.json` and does not publish a result branch (an explicitly requested patch is still exported if possible).
 
 ## Quickstart
@@ -108,12 +109,12 @@ Start with [`neil.pi.example.json`](neil.pi.example.json). A minimal config look
 | `peerReview` | Whether a peer must approve before merge (default `true`). Requires `maxAgents >= 2`. |
 | `maxAgents` | Concurrent active-agent cap (default `10`; range 1–256). Counts initial agents and recruits until retirement, including idle agents; specialist skill agents are counted separately. |
 | `initialAgents` | Number of agents started with the run (default `1`; 1–`maxAgents`). |
-| `partitionInitialAgents` | With `initialAgents > 1`, let the first agent create and claim work items before the other starters receive one unowned item each (default `true`). Set `false` to start all initial agents immediately. |
+| `partitionInitialAgents` | With `initialAgents > 1`, let the first agent create and claim work items before the other starters receive one unowned item each (default `true`); when the task stays a one-pass job, unnecessary starters are retired without running a turn. Set `false` to start all initial agents immediately. |
 | `maxTurnsPerAgent` | Maximum turns per agent (default `4`; 1–1000). Reaching the limit retires the identity. |
 | `timeoutSeconds` / `runTimeoutSeconds` | Per-turn timeout (default 3600 s) / whole-run timeout (default 3600 s). |
 | `wakeStaggerSeconds` | Delay between agent starts within a round (default `0`). |
 | `claimTtlSeconds` | How long a board claim remains active (default 3600 s). |
-| `buildCacheDir` | Optional trusted directory for cross-run build caches, absolute or `~/...`. Must be outside the target repository and run directory. Exposed to adapters and checks as `NEIL_BUILD_CACHE_DIR`. Disabled by default. |
+| `buildCacheDir` | Optional trusted directory for cross-run build caches, absolute or `~/...`. Must resolve outside the target repository and run directory, must not be group/world writable, and is scoped by canonical repository identity in a private `0700` subdirectory. Exposed to adapters and checks as `NEIL_BUILD_CACHE_DIR`. Disabled by default. |
 | `review` | Optional `{ "wakeIdle": bool, "autoReviewer": bool, "autoMerge": bool }`. `wakeIdle` defaults to `true`; `autoReviewer` defaults to `peerReview`; `autoMerge` defaults to `true`. |
 | `output` | Optional `{ "branch": "...", "patch": "...", "pullRequest": "draft\|ready\|false" }`. Defaults: local `chore/{runId}` branch, no patch, draft PR when `origin` and `gh` are available. |
 | `skills`, `hooks`, `budget`, `wake`, `skillAgents` | Optional runtime features: liveness skills, hooks, specialist testers, usage limits, wake ramp/backoff and event-driven automation. See the [advanced reference](docs/advanced.md). |
@@ -135,9 +136,9 @@ Agents run on `PATH`, with `NEIL_RUN` and `NEIL_AGENT` set. The main commands av
 | Verify and integrate | `neil check` · `neil merge <branch>` · `neil finish <branch> --idea "<one short line>"` |
 | Finish | `neil retire --reason "..."` |
 
-A review is tied to a specific commit; if the branch changes, request a new review. `neil check` runs the configured check once on a clean committed tree and records the passing result for reuse. `neil finish` enforces the same current-head approval and check gate, merges, writes `PATCH_SUMMARY` from the real diff and check evidence, completes the claimed work item, and retires the agent. Automatic merging of approved branches is governed by `review.autoMerge`.
+A review is tied to a specific commit; if the branch changes, request a new review. `neil check` runs the configured check once on a clean committed tree and records the passing result for reuse. `neil finish` enforces the same current-head approval and check gate, merges, writes `PATCH_SUMMARY` from the real diff and check evidence, completes the claimed work item, and retires the agent. Automatic merging of approved branches is governed by `review.autoMerge`. If a reviewer requests changes and retires, a fresh dedicated reviewer can be recruited for the new head.
 
-Claim and recruitment text is normalized before duplicate checks; near-duplicates against active claims or pending requests are rejected with the conflicting owner. Status recommendations for retirement are advisory only. See [advanced reference](docs/advanced.md) for exact note types, event types, and the skill/hook action protocol.
+Claim and recruitment text is normalized before duplicate checks; near-duplicates against active claims or pending requests, and recruits for already claimed or done work items, are rejected with the conflicting owner. Status recommendations for retirement are advisory only. See [advanced reference](docs/advanced.md) for exact note types, event types, wake policies, build-cache trust rules and the skill/hook action protocol.
 
 ## Inspect the result
 
@@ -167,7 +168,7 @@ The printed run directory contains `run.json` with `base`, `main`, `status`, `er
 ./neil dashboard --no-show-code /path/to/neil-run-directory
 ```
 
-Open the printed loopback URL in a browser on the same machine. The server is read-only and needs no internet connection, frontend build, or extra runtime. The view follows turns, board entries and claims, messages, reviews, merges, recruitment, usage/cost, live file changes, and committed code and Git diffs. Use the timeline to replay a run, filter by agent, or jump to the latest activity. Code and Git detail is on by default and is the only dashboard feature that reads repository content; disable it with `--no-show-code`. Board entries, messages, and recruitment tasks may contain sensitive local text, so treat the URL and shared content accordingly. Stop the dashboard with Ctrl+C; the run keeps going.
+Open the printed loopback URL in a browser on the same machine. The server is read-only and needs no internet connection, frontend build, or extra runtime. The view follows turns, board entries and claims, messages, reviews, merges, recruitment, usage/cost, live file changes as an expandable folder/file tree, and committed code and Git diffs in a collapsible Git details section. Use the timeline to replay a run, filter by agent, or jump to the latest activity. Code and Git detail is on by default and is the only dashboard feature that reads repository content; disable it with `--no-show-code`. Board entries, messages, and recruitment tasks may contain sensitive local text, so treat the URL and shared content accordingly. Stop the dashboard with Ctrl+C; the run keeps going.
 
 See [Dashboard details](docs/advanced.md#dashboard-details) for the panel layout, replay/streaming behavior, and code-view security boundaries.
 
