@@ -35,9 +35,6 @@ env -i "${envs[@]}" PATH="${FAKE_PATH:-$PATH}" "$@"
 `
 
 func TestRunChecksWithSandboxUsesContainer(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("sandbox is verified on Linux only")
-	}
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -58,6 +55,12 @@ func TestRunChecksWithSandboxUsesContainer(t *testing.T) {
 	rt := sandbox.NewChecksRuntime(sandbox.Config{
 		Mode: "docker", Image: "img", Network: "none", CPUs: 1, MemoryMB: 256, PidsLimit: 64,
 	}, runDir)
+	if runtime.GOOS != "linux" {
+		if rt != nil {
+			t.Fatal("unexpected checks runtime on unsupported platform")
+		}
+		return // the CLI tests assert that a rejected runtime cannot fall back to host checks
+	}
 	if rt == nil {
 		t.Fatal("expected a checks runtime")
 	}

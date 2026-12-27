@@ -123,7 +123,12 @@ func newSandboxProxy(c ProxyConfig) *sandboxProxy {
 	}
 	return &sandboxProxy{
 		allow: c.AllowHosts, token: c.Token, logger: &blockedLogger{path: c.LogPath},
-		client: &http.Client{Transport: transport},
+		client: &http.Client{
+			Transport: transport,
+			// Return redirects to the caller so the next request must pass
+			// the allowlist independently, rather than following it here.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 

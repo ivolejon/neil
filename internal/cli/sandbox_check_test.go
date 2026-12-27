@@ -44,9 +44,6 @@ env -i "${envs[@]}" PATH="${FAKE_PATH:-$PATH}" "$@"
 `
 
 func TestHostCLIWrapsChecksInRecordedSandboxUnlessInner(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("sandbox is verified on Linux only")
-	}
 	capture := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
@@ -92,19 +89,28 @@ func TestHostCLIWrapsChecksInRecordedSandboxUnlessInner(t *testing.T) {
 	runDir := prepare()
 	env := map[string]string{"NEIL_RUN": runDir, "NEIL_AGENT": "agent-1"}
 	out, err := cli.Main([]string{"check"}, func(key string) string { return env[key] }, repo)
-	if err != nil || !strings.Contains(out, "check passed for tree") {
-		t.Fatalf("sandboxed check = %q, %v", out, err)
-	}
-	calls, err := os.ReadFile(filepath.Join(capture, "calls.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(calls), "--network none") || !strings.Contains(string(calls), "--read-only") || !strings.Contains(string(calls), "--cap-drop ALL") {
-		t.Fatalf("host check did not use hardening flags:\n%s", calls)
-	}
-	envFile, _ := os.ReadFile(filepath.Join(capture, "last.env"))
-	if strings.Contains(string(envFile), "NEIL_SANDBOX_INNER") {
-		t.Fatalf("host check env must not mark an inner agent turn:\n%s", envFile)
+	if runtime.GOOS != "linux" {
+		if err == nil || !strings.Contains(err.Error(), "only verified on Linux") {
+			t.Fatalf("host must reject sandboxed check, got %q, %v", out, err)
+		}
+		if _, err := os.Stat(filepath.Join(capture, "calls.log")); !os.IsNotExist(err) {
+			t.Fatalf("unsupported sandbox should not contact Docker: %v", err)
+		}
+	} else {
+		if err != nil || !strings.Contains(out, "check passed for tree") {
+			t.Fatalf("sandboxed check = %q, %v", out, err)
+		}
+		calls, err := os.ReadFile(filepath.Join(capture, "calls.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(calls), "--network none") || !strings.Contains(string(calls), "--read-only") || !strings.Contains(string(calls), "--cap-drop ALL") {
+			t.Fatalf("host check did not use hardening flags:\n%s", calls)
+		}
+		envFile, _ := os.ReadFile(filepath.Join(capture, "last.env"))
+		if strings.Contains(string(envFile), "NEIL_SANDBOX_INNER") {
+			t.Fatalf("host check env must not mark an inner agent turn:\n%s", envFile)
+		}
 	}
 
 	// Inside the container (NEIL_SANDBOX_INNER=1) checks run natively and

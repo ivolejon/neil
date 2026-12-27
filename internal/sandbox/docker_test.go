@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -128,7 +129,7 @@ func TestNewRuntimeProbesAndCleanup(t *testing.T) {
 		CPUs: 2, MemoryMB: 1024, PidsLimit: 256,
 		ReadOnlyMounts: []Mount{{Host: configDir, Container: "/config"}},
 	}
-	rt, err := NewRuntime(context.Background(), cfg, runDir, repo, "test", nil)
+	rt, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil)
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
@@ -140,13 +141,13 @@ func TestNewRuntimeProbesAndCleanup(t *testing.T) {
 	}
 	// Version mismatch fails closed.
 	t.Setenv("FAKE_NEIL_VERSION", "other")
-	if _, err := NewRuntime(context.Background(), cfg, runDir, repo, "test", nil); err == nil || !strings.Contains(err.Error(), "provides \"neil other\"") {
+	if _, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil); err == nil || !strings.Contains(err.Error(), "provides \"neil other\"") {
 		t.Fatalf("version mismatch error = %v", err)
 	}
 	t.Setenv("FAKE_NEIL_VERSION", "test")
 	// Wrong architecture fails closed.
 	t.Setenv("FAKE_ARCH", "arm64-other")
-	if _, err := NewRuntime(context.Background(), cfg, runDir, repo, "test", nil); err == nil || !strings.Contains(err.Error(), "linux/") {
+	if _, err := newRuntime(context.Background(), cfg, runDir, repo, "test", nil); err == nil || !strings.Contains(err.Error(), "linux/") {
 		t.Fatalf("arch mismatch error = %v", err)
 	}
 	t.Setenv("FAKE_ARCH", archName())
@@ -156,8 +157,27 @@ func TestNewRuntimeMissingSandboxEnv(t *testing.T) {
 	newFakeDocker(t)
 	cfg := Config{Mode: "docker", Image: "img", Network: "none", CPUs: 1, MemoryMB: 128, PidsLimit: 16, Env: []string{"NEIL_TEST_UNSET_VAR"}}
 	os.Unsetenv("NEIL_TEST_UNSET_VAR")
-	if _, err := NewRuntime(context.Background(), cfg, t.TempDir(), t.TempDir(), "test", nil); err == nil || !strings.Contains(err.Error(), "NEIL_TEST_UNSET_VAR is not set") {
+	if _, err := newRuntime(context.Background(), cfg, t.TempDir(), t.TempDir(), "test", nil); err == nil || !strings.Contains(err.Error(), "NEIL_TEST_UNSET_VAR is not set") {
 		t.Fatalf("missing env error = %v", err)
+	}
+}
+
+func TestUnsupportedPlatformFailsClosed(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("Linux is supported")
+	}
+	f := newFakeDocker(t)
+	for _, network := range []string{"none", "allowlist", "bridge"} {
+		cfg := Config{Mode: "docker", Image: "img", Network: network}
+		if rt, err := NewRuntime(context.Background(), cfg, "", "", "test", nil); rt != nil || err == nil || !strings.Contains(err.Error(), "only verified on Linux") {
+			t.Fatalf("NewRuntime for %s: %v, %v", network, rt, err)
+		}
+		if rt := NewChecksRuntime(cfg, ""); rt != nil {
+			t.Fatalf("NewChecksRuntime allowed %s", network)
+		}
+	}
+	if f.calls() != "" {
+		t.Fatalf("unsupported sandbox contacted Docker: %s", f.calls())
 	}
 }
 

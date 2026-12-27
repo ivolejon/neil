@@ -41,8 +41,6 @@ type Runtime struct {
 	ownsAllowlist bool
 }
 
-func boundaryPlatform() bool { return runtime.GOOS == "linux" }
-
 // NewRuntime validates the sandbox configuration against the host, verifies
 // that Docker and the image are usable, and returns the runtime. A nil runtime
 // means sandboxing is off.
@@ -50,9 +48,15 @@ func NewRuntime(ctx context.Context, cfg Config, runDir, repo, version string, l
 	if !cfg.Enabled() {
 		return nil, nil
 	}
-	if !boundaryPlatform() {
+	if !platformSupport(runtime.GOOS, cfg.Network).supported {
 		return nil, fmt.Errorf("sandbox.mode \"docker\" is only verified on Linux; use sandbox.mode \"off\" on %s", runtime.GOOS)
 	}
+	return newRuntime(ctx, cfg, runDir, repo, version, logf)
+}
+
+// newRuntime is also used by the real Docker tests to measure candidate hosts
+// without making them available to production callers.
+func newRuntime(ctx context.Context, cfg Config, runDir, repo, version string, logf func(string, ...any)) (*Runtime, error) {
 	mounts, err := cfg.Resolve(runDir, repo)
 	if err != nil {
 		return nil, err
@@ -98,7 +102,7 @@ func NewRuntime(ctx context.Context, cfg Config, runDir, repo, version string, l
 // to run configured checks in the sandbox recorded in run.json. It performs
 // no probes; RunChecks fails with a clear Docker error if Docker is unavailable.
 func NewChecksRuntime(cfg Config, runDir string) *Runtime {
-	if !cfg.Enabled() || !boundaryPlatform() {
+	if !cfg.Enabled() || !platformSupport(runtime.GOOS, cfg.Network).supported {
 		return nil
 	}
 	r := &Runtime{cfg: cfg, runDir: runDir}

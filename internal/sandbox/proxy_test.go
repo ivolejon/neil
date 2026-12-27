@@ -152,6 +152,25 @@ func TestProxyHTTPAllowlist(t *testing.T) {
 	}
 }
 
+func TestProxyReturnsUpstreamRedirectToClient(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/next" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.Redirect(w, r, "/next", http.StatusFound)
+	}))
+	defer target.Close()
+	url := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+	req := httptest.NewRequest(http.MethodGet, url+"/", nil)
+	req.Header.Set("Proxy-Authorization", authHeader("agent-1", "token"))
+	resp := httptest.NewRecorder()
+	newSandboxProxy(ProxyConfig{Token: "token", AllowHosts: []string{"localhost"}}).ServeHTTP(resp, req)
+	if resp.Code != http.StatusFound || resp.Header().Get("Location") != "/next" {
+		t.Fatalf("expected the original redirect, got %d Location=%q", resp.Code, resp.Header().Get("Location"))
+	}
+}
+
 func TestProxyCONNECTAuthAndTunnel(t *testing.T) {
 	target, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

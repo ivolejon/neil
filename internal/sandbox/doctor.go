@@ -26,8 +26,12 @@ func Doctor(ctx context.Context, cfg Config, version string) []DoctorCheck {
 	add := func(level, name, detail string) {
 		checks = append(checks, DoctorCheck{Level: level, Name: name, Detail: detail})
 	}
-	if !boundaryPlatform() {
-		add("warn", "sandbox platform", "verified on Linux only; current host is "+runtime.GOOS)
+	if !platformSupport(runtime.GOOS, cfg.Network).supported {
+		detail := "verified on Linux only; current host is " + runtime.GOOS
+		if runtime.GOOS == "darwin" {
+			detail += " (Docker Desktop bind mounts did not serialize host/container flock)"
+		}
+		add("warn", "sandbox platform", detail)
 	}
 	bin, err := exec.LookPath("docker")
 	if err != nil {
@@ -54,8 +58,11 @@ func Doctor(ctx context.Context, cfg Config, version string) []DoctorCheck {
 	if info, err := r.docker(probeCtx, "image", "inspect", "--format", "{{.Os}}|{{.Architecture}}", cfg.Image); err != nil {
 		add("fail", "sandbox image", fmt.Sprintf("%s not available locally; pull it first", cfg.Image))
 		return checks
+	} else if arch := strings.TrimSpace(info); arch != "linux|"+runtime.GOARCH {
+		add("fail", "sandbox image", fmt.Sprintf("%s must be linux/%s, got %s", cfg.Image, runtime.GOARCH, arch))
+		return checks
 	} else {
-		add("ok", "sandbox image", fmt.Sprintf("%s (%s)", cfg.Image, strings.TrimSpace(info)))
+		add("ok", "sandbox image", fmt.Sprintf("%s (linux/%s)", cfg.Image, runtime.GOARCH))
 	}
 	if err := r.probeImage(ctx); err != nil {
 		add("fail", "sandbox image probe", err.Error())

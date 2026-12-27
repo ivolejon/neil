@@ -46,6 +46,26 @@ func TestParseDockerDefaults(t *testing.T) {
 	}
 }
 
+func TestPlatformSupport(t *testing.T) {
+	for _, tc := range []struct {
+		host, network string
+		want          support
+	}{
+		{"linux", "none", support{true, true, true}},
+		{"linux", "allowlist", support{true, true, true}},
+		{"linux", "bridge", support{true, true, false}},
+		{"linux", "host", support{}},
+		{"darwin", "none", support{}},
+		{"darwin", "allowlist", support{}},
+		{"darwin", "bridge", support{}},
+		{"freebsd", "none", support{}},
+	} {
+		if got := platformSupport(tc.host, tc.network); got != tc.want {
+			t.Errorf("%s/%s: %+v, want %+v", tc.host, tc.network, got, tc.want)
+		}
+	}
+}
+
 func TestParseValidation(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{`[]`, "sandbox must be an object"},
@@ -119,7 +139,11 @@ func TestResolveMountValidation(t *testing.T) {
 	}
 	cfg := Config{Mode: "docker", Image: "img", Network: "none", ReadOnlyMounts: []Mount{{Host: configDir, Container: "/config"}}}
 	mounts, err := cfg.Resolve(runDir, repo)
-	if err != nil || len(mounts) != 1 || mounts[0].Container != "/config" || mounts[0].Host != configDir {
+	canonicalConfigDir, canonErr := filepath.EvalSymlinks(configDir)
+	if canonErr != nil {
+		t.Fatal(canonErr)
+	}
+	if err != nil || len(mounts) != 1 || mounts[0].Container != "/config" || mounts[0].Host != canonicalConfigDir {
 		t.Fatalf("valid mount resolved to %+v, %v", mounts, err)
 	}
 	for _, tc := range []struct{ host, want string }{

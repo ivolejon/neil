@@ -97,14 +97,11 @@ func installFakeDocker(t *testing.T) string {
 }
 
 func TestSandboxedAgentTurnAndInnerCLI(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("sandbox is verified on Linux only")
-	}
 	f := setup(t)
 	capture := installFakeDocker(t)
 	t.Setenv("HOST_SECRET", "must-not-leak")
 	t.Setenv("MODEL_KEY", "key-123")
-	dir := f.runOK(adapterFunctions+`
+	dir, output, err := f.run(adapterFunctions+`
 test "$NEIL_SANDBOX_INNER" = 1
 test "$HOME" = /tmp
 test -z "${HOST_SECRET:-}"
@@ -117,6 +114,13 @@ neil retire --reason "single merged"
 		"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false, "output": legacyPatchOnly,
 		"sandbox": map[string]any{"mode": "docker", "image": "ghcr.io/me/dev:test", "network": "none", "env": []string{"MODEL_KEY"}},
 	})
+	if runtime.GOOS != "linux" {
+		assertSandboxRejected(t, capture, err)
+		return
+	}
+	if err != nil {
+		t.Fatalf("sandboxed run: %v\n%s\n%s", err, output, diagnostics(dir))
+	}
 	f.sourceUntouched()
 	if got := read(t, dir, "implementation.patch"); !strings.Contains(got, "single.txt") {
 		t.Fatalf("patch missing merged file:\n%s", got)
@@ -156,12 +160,19 @@ neil retire --reason "single merged"
 	}
 }
 
-func TestSandboxTurnTimeoutFailsRunWithoutFallback(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("sandbox is verified on Linux only")
+func assertSandboxRejected(t *testing.T, capture string, err error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "only verified on Linux") {
+		t.Fatalf("expected fail-closed platform error, got %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(capture, "calls.log")); !os.IsNotExist(err) {
+		t.Fatalf("unsupported sandbox should not contact Docker: %v", err)
+	}
+}
+
+func TestSandboxTurnTimeoutFailsRunWithoutFallback(t *testing.T) {
 	f := setup(t)
-	installFakeDocker(t)
+	capture := installFakeDocker(t)
 	_, output, err := f.run(`
 printf 'started\n' >&2
 sleep 5
@@ -169,6 +180,10 @@ sleep 5
 		"maxAgents": 1, "maxTurnsPerAgent": 1, "peerReview": false, "timeoutSeconds": 1,
 		"sandbox": map[string]any{"mode": "docker", "image": "img", "network": "none"},
 	})
+	if runtime.GOOS != "linux" {
+		assertSandboxRejected(t, capture, err)
+		return
+	}
 	if err == nil {
 		t.Fatalf("expected timeout failure, output:\n%s", output)
 	}

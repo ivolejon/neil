@@ -1076,8 +1076,12 @@ neil retire --reason "cache test done"
 	if agentCache == "" || agentCache != checkCache {
 		t.Fatalf("cache env mismatch: agent=%q check=%q", agentCache, checkCache)
 	}
-	if !strings.HasPrefix(agentCache, cacheRoot+string(filepath.Separator)) {
-		t.Fatalf("cache dir %q is not under configured root %q", agentCache, cacheRoot)
+	canonicalRoot, err := filepath.EvalSymlinks(cacheRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(agentCache, canonicalRoot+string(filepath.Separator)) {
+		t.Fatalf("cache dir %q is not under configured root %q", agentCache, canonicalRoot)
 	}
 	info, err := os.Stat(agentCache)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {

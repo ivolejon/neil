@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -223,17 +224,37 @@ func ValidAllowedHost(host string) bool {
 	return hostPattern.MatchString(host)
 }
 
+type support struct {
+	supported, boundaryVerified, networkVerified bool
+}
+
+// platformSupport records the supported boundary per host OS and network mode.
+// Docker Desktop on Darwin does not synchronize host and guest flock locks on
+// the shared run directory. Keep every mode disabled there (see the phase 5 plan).
+func platformSupport(goos, network string) support {
+	switch goos {
+	case "linux":
+		switch network {
+		case "none", "allowlist":
+			return support{supported: true, boundaryVerified: true, networkVerified: true}
+		case "bridge":
+			return support{supported: true, boundaryVerified: true}
+		}
+	}
+	return support{}
+}
+
 // Record summarizes the active sandbox for run.json.
 func (c Config) Record() *Record {
 	if !c.Enabled() {
 		return nil
 	}
-	verified := boundaryPlatform()
+	verified := platformSupport(runtime.GOOS, c.Network)
 	return &Record{
 		Mode: c.Mode, Image: c.Image, Network: c.Network, CPUs: c.CPUs, MemoryMB: c.MemoryMB,
 		PidsLimit: c.PidsLimit, AllowHosts: append([]string(nil), c.AllowHosts...),
-		BoundaryVerified: verified,
-		NetworkVerified:  verified && (c.Network == "none" || c.Network == "allowlist"),
+		BoundaryVerified: verified.boundaryVerified,
+		NetworkVerified:  verified.networkVerified,
 	}
 }
 
